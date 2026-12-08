@@ -219,7 +219,9 @@ impl DocSyntax {
 
     pub fn set_syntax(&mut self, syntax: usize) {
         self.syntax = syntax;
-        self.invalidate(0);
+        // Todo de nuevo: el estado de la primera línea era de la gramática anterior.
+        self.states.clear();
+        self.spans.clear();
     }
 
     pub fn invalidate(&mut self, line: usize) {

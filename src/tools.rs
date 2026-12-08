@@ -27,7 +27,8 @@ pub enum Tool {
 /// Cómo se comenta una línea en ese lenguaje: (prefijo, sufijo).
 pub fn comment_for(syntax: &str) -> (&'static str, &'static str) {
     let n = syntax.to_lowercase();
-    let any = |names: &[&str]| names.iter().any(|x| n.contains(x));
+    // Los nombres de una letra («r») valen como palabra entera, no como letra suelta dentro de otra.
+    let any = |names: &[&str]| names.iter().any(|x| if x.len() == 1 { n.split(|c: char| !c.is_alphanumeric()).any(|w| w == *x) } else { n.contains(x) });
     if any(&["html", "xml", "markdown", "svg", "vue"]) {
         ("<!-- ", " -->")
     } else if n == "css" {
@@ -40,7 +41,7 @@ pub fn comment_for(syntax: &str) -> (&'static str, &'static str) {
         ("-- ", "")
     } else if any(&["lisp", "scheme", "clojure", "assembly", "asm"]) {
         ("; ", "")
-    } else if any(&["tex", "erlang", "matlab", "prolog"]) {
+    } else if (any(&["tex"]) && !n.contains("text")) || any(&["erlang", "matlab", "prolog"]) {
         ("% ", "")
     } else if any(&["vim"]) {
         ("\" ", "")
@@ -93,7 +94,8 @@ impl Doc {
         let full: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
         let all = !full.is_empty() && full.iter().all(|l| l.trim_start().starts_with(p) && l.trim_end().ends_with(q));
         // La sangría común: ahí va el comentario.
-        let indent = full.iter().map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        // Solo espacios y tabuladores (un byte cada uno): el corte vale para todas las líneas.
+        let indent = full.iter().map(|l| l.len() - l.trim_start_matches([' ', '\t']).len()).min().unwrap_or(0);
         let out: Vec<String> = lines
             .iter()
             .map(|l| {
@@ -107,10 +109,11 @@ impl Doc {
                         rest.remove(0);
                     }
                     if !q.is_empty() {
-                        let cut = rest.trim_end().len() - q.len();
-                        rest.truncate(cut);
-                        if post.starts_with(' ') && rest.ends_with(' ') {
-                            rest.pop();
+                        if let Some(cut) = rest.trim_end().strip_suffix(q).map(str::len) {
+                            rest.truncate(cut);
+                            if post.starts_with(' ') && rest.ends_with(' ') {
+                                rest.pop();
+                            }
                         }
                     }
                     format!("{lead}{rest}")
@@ -453,6 +456,33 @@ mod tests {
         let mut d = Doc::untitled(1, 1, &syn);
         d.insert_text(text);
         d
+    }
+
+    #[test]
+    fn comment_markers_by_language() {
+        assert_eq!(comment_for("R").0, "# ");
+        assert_eq!(comment_for("Python").0, "# ");
+        // La «r» suelta dentro de otro nombre no cuenta.
+        for l in ["Dart", "Verilog", "Fortran (Modern)", "ActionScript", "Protocol Buffer"] {
+            assert_eq!(comment_for(l).0, "// ", "{l}");
+        }
+        assert_eq!(comment_for("Clojure").0, "; ");
+        assert_eq!(comment_for("Prolog").0, "% ");
+        assert_eq!(comment_for("LaTeX").0, "% ");
+        assert_eq!(comment_for("Plain Text").0, "// ");
+    }
+
+    #[test]
+    fn comment_with_wide_whitespace() {
+        // Una línea empieza por un espacio ideográfico (3 bytes) y la otra por uno normal.
+        let mut d = doc("\u{3000}uno\n dos");
+        d.anchor = 0;
+        d.caret = d.buf.len_chars();
+        d.toggle_comment("Rust");
+        assert_eq!(d.buf.text(), "// \u{3000}uno\n//  dos");
+        // Quitar un comentario de bloque que se solapa consigo mismo no rompe nada.
+        let mut d = doc("<!-->");
+        d.toggle_comment("HTML");
     }
 
     #[test]

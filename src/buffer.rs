@@ -76,6 +76,9 @@ impl Buffer {
     }
     /// Caracteres de la línea, sin su salto.
     pub fn line_len(&self, line: usize) -> usize {
+        if line >= self.len_lines() {
+            return 0; // una línea que ya no existe (el texto se acortó) está vacía
+        }
         let l = self.rope.line(line);
         let n = l.len_chars();
         if n > 0 && l.char(n - 1) == '\n' {
@@ -88,6 +91,9 @@ impl Buffer {
         self.line_start(line) + self.line_len(line)
     }
     pub fn line_text(&self, line: usize) -> String {
+        if line >= self.len_lines() {
+            return String::new();
+        }
         let mut s = self.rope.line(line).to_string();
         if s.ends_with('\n') {
             s.pop();
@@ -105,7 +111,8 @@ impl Buffer {
         (pos < self.len_chars()).then(|| self.rope.char(pos))
     }
     pub fn slice(&self, start: usize, end: usize) -> String {
-        self.rope.slice(start..end.min(self.len_chars())).to_string()
+        let end = end.min(self.len_chars());
+        self.rope.slice(start.min(end)..end).to_string()
     }
     pub fn text(&self) -> String {
         self.rope.to_string()

@@ -115,6 +115,13 @@ fn inline(l: &str, r: &str) -> (Vec<(u32, u32)>, Vec<(u32, u32)>) {
 
 impl DiffView {
     pub fn new(left_name: &str, left: &str, right_name: &str, right: &str) -> Self {
+        // Mismos finales de línea a los dos lados y sin BOM: `similar` también
+        // corta las líneas en un «\r» suelto, y aquí se cuentan por «\n».
+        let norm = |s: &str| -> String {
+            let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+            if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.to_string() }
+        };
+        let (left, right) = (&norm(left)[..], &norm(right)[..]);
         let deadline = std::time::Instant::now() + Duration::from_millis(2500);
         let diff = TextDiff::configure().deadline(deadline).diff_lines(left, right);
         let a: Vec<&str> = left.split_inclusive('\n').collect();
@@ -561,7 +568,11 @@ impl App {
             Compare::Saved => {
                 let Some(path) = doc.path.clone() else { return };
                 match std::fs::read(&path) {
-                    Ok(bytes) => self.open_diff(&format!("{name} ({})", tr("en disco")), &String::from_utf8_lossy(&bytes), &name, &text),
+                    Ok(bytes) => {
+                        // Como al abrirlo: lo que no es UTF-8 se lee como Latin-1.
+                        let disk = String::from_utf8(bytes).unwrap_or_else(|e| e.as_bytes().iter().map(|&b| b as char).collect());
+                        self.open_diff(&format!("{name} ({})", tr("en disco")), &disk, &name, &text)
+                    }
                     Err(e) => self.say(format!("No se pudo leer {}: {e}", path.display()), true),
                 }
             }
@@ -653,6 +664,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carriage_returns_and_bom() {
+        // Un «\r» suelto (ficheros de Mac antiguos, barras de progreso) no rompe las filas.
+        let v = DiffView::new("a", "a\rb\n", "b", "a\nb\nc\n");
+        assert_eq!((v.added, v.deleted, v.changed), (1, 0, 0));
+        // CRLF y BOM a un lado, LF al otro: solo cuenta la línea que cambia.
+        let v = DiffView::new("a", "\u{feff}uno\r\ndos\r\ntres\r\n", "b", "uno\ndos!\ntres\n");
+        assert_eq!((v.added, v.deleted, v.changed), (0, 0, 1));
+    }
 
     #[test]
     fn rows_and_stats() {

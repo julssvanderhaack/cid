@@ -5,7 +5,7 @@
 
 use crate::app::App;
 use crate::i18n::tr;
-use crate::run::q;
+use crate::run::{q, CD};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -93,7 +93,7 @@ pub fn find(path: &Path, text: &str, root: &Path) -> (Vec<TestItem>, Option<Stri
                         path_parts.extend(mods.iter().map(|m| m.0.clone()));
                         path_parts.push(name);
                         let full = path_parts.join("::");
-                        out.push(TestItem { line: i, cmd: format!("cd {} && cargo test {} -- --exact", q(cargo), q(&full)), name: full });
+                        out.push(TestItem { line: i, cmd: format!("{CD} {} && cargo test {} -- --exact", q(cargo), q(&full)), name: full });
                         want = false;
                     } else if !t.starts_with("#[") && !t.is_empty() {
                         want = false;
@@ -112,7 +112,7 @@ pub fn find(path: &Path, text: &str, root: &Path) -> (Vec<TestItem>, Option<Stri
                     }
                 }
             }
-            let all = if base.is_empty() { format!("cd {} && cargo test", q(cargo)) } else { format!("cd {} && cargo test {}", q(cargo), q(format!("{base}::"))) };
+            let all = if base.is_empty() { format!("{CD} {} && cargo test", q(cargo)) } else { format!("{CD} {} && cargo test {}", q(cargo), q(format!("{base}::"))) };
             (out, Some(all))
         }
         "py" => {
@@ -136,10 +136,10 @@ pub fn find(path: &Path, text: &str, root: &Path) -> (Vec<TestItem>, Option<Stri
                         (Some(c), true) => format!("{c}::{f}"),
                         _ => f,
                     };
-                    out.push(TestItem { line: i, cmd: format!("cd {} && {py} -m pytest -v {}", q(dir), q(format!("{}::{id}", path.display()))), name: id });
+                    out.push(TestItem { line: i, cmd: format!("{CD} {} && {py} -m pytest -v {}", q(dir), q(format!("{}::{id}", path.display()))), name: id });
                 }
             }
-            (out, Some(format!("cd {} && {py} -m pytest -v {file}", q(dir))))
+            (out, Some(format!("{CD} {} && {py} -m pytest -v {file}", q(dir))))
         }
         "go" => {
             if !path.to_string_lossy().ends_with("_test.go") {
@@ -147,11 +147,11 @@ pub fn find(path: &Path, text: &str, root: &Path) -> (Vec<TestItem>, Option<Stri
             }
             for (i, l) in lines.iter().enumerate() {
                 if let Some(f) = ident_after(l, "func ").filter(|f| f.starts_with("Test") && l.contains("*testing.T")) {
-                    out.push(TestItem { line: i, cmd: format!("cd {} && go test -v -run {} .", q(dir), q(format!("^{f}$"))), name: f });
+                    out.push(TestItem { line: i, cmd: format!("{CD} {} && go test -v -run {} .", q(dir), q(format!("^{f}$"))), name: f });
                 }
             }
             let names: Vec<&str> = out.iter().map(|t| t.name.as_str()).collect();
-            let all = (!names.is_empty()).then(|| format!("cd {} && go test -v -run {} .", q(dir), q(format!("^({})$", names.join("|")))));
+            let all = (!names.is_empty()).then(|| format!("{CD} {} && go test -v -run {} .", q(dir), q(format!("^({})$", names.join("|")))));
             (out, all)
         }
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "mts" => {
@@ -167,12 +167,12 @@ pub fn find(path: &Path, text: &str, root: &Path) -> (Vec<TestItem>, Option<Stri
                 let f = q(path);
                 let t = filter.map(|n| format!(" -t {}", q(n))).unwrap_or_default();
                 if pkg_text.contains("\"vitest\"") {
-                    format!("cd {} && npx vitest run {f}{t}", q(&at))
+                    format!("{CD} {} && npx vitest run {f}{t}", q(&at))
                 } else if pkg_text.contains("\"jest\"") {
-                    format!("cd {} && npx jest {f}{t}", q(&at))
+                    format!("{CD} {} && npx jest {f}{t}", q(&at))
                 } else {
                     let p = filter.map(|n| format!(" --test-name-pattern={}", q(regex::escape(n)))).unwrap_or_default();
-                    format!("cd {} && node --test{p} {f}", q(&at))
+                    format!("{CD} {} && node --test{p} {f}", q(&at))
                 }
             };
             for (i, l) in lines.iter().enumerate() {
@@ -348,7 +348,7 @@ mod tests {
         let (t, all) = find(&dir.join("src/tags.rs"), src, &dir);
         assert_eq!(t.len(), 1);
         assert_eq!((t[0].line, t[0].name.as_str()), (6, "tags::tests::uno"));
-        assert!(all.unwrap().ends_with("cargo test 'tags::'"));
+        assert!(all.unwrap().ends_with(&format!("cargo test {}", q("tags::"))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::debug::{DapKind, DebugCfg};
 use serde_json::Value;
+use crate::run::CD;
 use std::path::{Path, PathBuf};
 
 /// Una tarea del proyecto: su nombre y la orden (ya con su carpeta).
@@ -145,6 +146,15 @@ fn env_of(v: &Value, vars: &Vars) -> Vec<(String, String)> {
     v.as_object().into_iter().flatten().filter_map(|(k, x)| x.as_str().map(|x| (k.clone(), vars.apply(x)))).collect()
 }
 
+/// Dar valor a una variable antes de la orden (sh o cmd).
+fn env_set(k: &str, v: &str) -> String {
+    if cfg!(windows) {
+        format!("set \"{k}={}\" &&", v.replace('"', ""))
+    } else {
+        format!("export {k}={};", crate::run::q(v))
+    }
+}
+
 /// Para la shell, entre comillas solo si hace falta.
 fn arg(a: &str) -> String {
     if !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "-_./=:,+@%".contains(c)) {
@@ -165,7 +175,7 @@ pub fn tasks(root: &Path, file: Option<&Path>) -> Vec<Task> {
                 let get = |a: &str, b: &str| x.get(a).or_else(|| x.get(b)).and_then(|v| v.as_str()).map(|s| vars.apply(s));
                 let (Some(name), Some(cmd)) = (get("nombre", "name"), get("orden", "command")) else { continue };
                 let cmd = match get("carpeta", "cwd") {
-                    Some(d) => format!("cd {} && {cmd}", crate::run::q(root.join(d))),
+                    Some(d) => format!("{CD} {} && {cmd}", crate::run::q(root.join(d))),
                     None => cmd,
                 };
                 out.push(Task { name, cmd });
@@ -184,11 +194,11 @@ pub fn tasks(root: &Path, file: Option<&Path>) -> Vec<Task> {
             }
             let env = env_of(&t["options"]["env"], &vars);
             if !env.is_empty() {
-                let pre: Vec<String> = env.iter().map(|(k, v)| format!("export {k}={};", crate::run::q(v))).collect();
+                let pre: Vec<String> = env.iter().map(|(k, v)| env_set(k, v)).collect();
                 cmd = format!("{} {cmd}", pre.join(" "));
             }
             if let Some(cwd) = t["options"]["cwd"].as_str() {
-                cmd = format!("cd {} && {cmd}", crate::run::q(root.join(vars.apply(cwd))));
+                cmd = format!("{CD} {} && {cmd}", crate::run::q(root.join(vars.apply(cwd))));
             }
             out.push(Task { name, cmd });
         }
@@ -275,8 +285,8 @@ mod tests {
         assert_eq!(t.len(), 3);
         assert_eq!(t[0].name, "Servir");
         assert!(t[0].cmd.ends_with("&& python3 -m http.server"), "{}", t[0].cmd);
-        assert_eq!(t[1].cmd, format!("gcc -g {} -o {}/x", file.display(), root.display()));
-        assert!(t[2].cmd.contains("export CC='clang';") && t[2].cmd.starts_with("cd "), "{}", t[2].cmd);
+        assert_eq!(t[1].cmd, format!("gcc -g {} -o {}", arg(&file.to_string_lossy()), arg(&format!("{}/x", root.display()))));
+        assert!(t[2].cmd.contains(&env_set("CC", "clang")) && t[2].cmd.starts_with("cd "), "{}", t[2].cmd);
         let l = launches(&root, Some(&file));
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].cfg.kind, DapKind::Gdb);

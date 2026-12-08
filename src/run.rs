@@ -42,6 +42,9 @@ pub struct Plan {
     pub binary: Option<PathBuf>,
 }
 
+/// Cambiar de carpeta en una orden (en Windows, también de unidad).
+pub const CD: &str = if cfg!(windows) { "cd /d" } else { "cd" };
+
 /// Entre comillas, para la shell (sh; en Windows, cmd).
 #[cfg(not(windows))]
 pub fn q(p: impl AsRef<std::ffi::OsStr>) -> String {
@@ -188,7 +191,7 @@ impl App {
         // Un Makefile en la carpeta del fichero o en la del proyecto.
         for d in [p.dir.clone(), self.root.clone()] {
             if d.join("Makefile").is_file() || d.join("makefile").is_file() {
-                items.push(MenuItem::new("make", "", Action::RunTask("make".into(), format!("cd {} && make", q(&d)))).sep());
+                items.push(MenuItem::new("make", "", Action::RunTask("make".into(), format!("{CD} {} && make", q(&d)))).sep());
                 break;
             }
         }
@@ -234,7 +237,7 @@ impl App {
             k => k,
         };
         let name = self.doc().map(|d| d.name.clone()).unwrap_or_default();
-        let in_dir = |cmd: &str| format!("cd {} && {cmd}", q(&p.dir));
+        let in_dir = |cmd: &str| format!("{CD} {} && {cmd}", q(&p.dir));
         match kind {
             RunKind::Run => {
                 if let Some(r) = &p.run {

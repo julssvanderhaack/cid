@@ -58,6 +58,15 @@ pub struct TermPane {
     pub exited: bool,
     pub title: String,
     scroll_acc: f32,
+    /// La carpeta donde arrancó: las rutas relativas de la salida, desde ella.
+    pub cwd: std::path::PathBuf,
+    /// Lo pulsado con Ctrl: un `fichero:línea` o una dirección web.
+    pub link: Option<TermLink>,
+}
+
+pub enum TermLink {
+    File(std::path::PathBuf, usize, usize),
+    Url(String),
 }
 
 impl TermPane {
@@ -87,7 +96,7 @@ impl TermPane {
         let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
-        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0 })
+        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), link: None })
     }
 
     pub fn write(&self, bytes: Vec<u8>) {
@@ -188,6 +197,32 @@ impl TermPane {
                 term.selection = Some(Selection::new(SelectionType::Semantic, pt, side));
             } else if resp.clicked() {
                 term.selection = None;
+            }
+        }
+        // Con Ctrl, los `fichero:línea` y las direcciones se subrayan y se abren al pulsar.
+        let mut hot: Option<(usize, usize, usize)> = None;
+        if let (Some(p), true) = (resp.hover_pos(), ui.input(|i| i.modifiers.command)) {
+            let (pt, _) = cell_at(p, offset);
+            let row = &term.grid()[pt.line];
+            let text: String = (0..cols).map(|c| row[Column(c)].c).map(|c| if c == '\0' { ' ' } else { c }).collect();
+            let col = pt.column.0;
+            let vrow = (pt.line.0 + offset as i32) as usize;
+            let file = crate::tasks::file_refs(&text).into_iter().find(|r| r.0 <= col && col < r.1);
+            let url = crate::tasks::url_refs(&text).into_iter().find(|r| r.0 <= col && col < r.1);
+            if let Some((a, b, path, ln, c)) = file {
+                hot = Some((vrow, a, b));
+                if resp.clicked() {
+                    let p = std::path::PathBuf::from(crate::dialogs::expand_home(&path));
+                    self.link = Some(TermLink::File(if p.is_absolute() { p } else { self.cwd.join(p) }, ln, c));
+                }
+            } else if let Some((a, b, u)) = url {
+                hot = Some((vrow, a, b));
+                if resp.clicked() {
+                    self.link = Some(TermLink::Url(u));
+                }
+            }
+            if hot.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
         }
         let mut out: Vec<u8> = Vec::new();
@@ -348,6 +383,10 @@ impl TermPane {
             }
         }
         flush(row, &mut runs);
+        if let Some((r, a, b)) = hot {
+            let y = inner.top() + (r as f32 + 1.0) * lh - 1.5;
+            painter.hline(inner.left() + a as f32 * cw..=inner.left() + b as f32 * cw, y, Stroke::new(1.0, t.accent));
+        }
 
         // El cursor.
         let crow = cursor.point.line.0 + disp;

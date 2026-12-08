@@ -1708,6 +1708,11 @@ impl App {
                         self.popup = None;
                         release_focus(&ctx);
                     }
+                    match tp.link.take() {
+                        Some(crate::terminal::TermLink::File(p, line, col)) => self.open_ref(&p.to_string_lossy(), line, col),
+                        Some(crate::terminal::TermLink::Url(u)) => self.actions.push(Action::OpenLink(u)),
+                        None => {}
+                    }
                 } else {
                     ui.painter().rect_filled(body, 0.0, t.surface);
                 }

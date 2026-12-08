@@ -92,6 +92,41 @@ pub fn file_refs(line: &str) -> Vec<(usize, usize, String, usize, usize)> {
         }
         i += 1;
     }
+    // Python: `File "ruta/al/fichero.py", line 12`.
+    let mut from = 0;
+    while let Some(k) = line[from..].find("File \"") {
+        let a = from + k + 6;
+        let Some(q) = line[a..].find('"') else { break };
+        let b = a + q;
+        from = b;
+        let Some(rest) = line[b..].strip_prefix("\", line ") else { continue };
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(ln) = digits.parse::<usize>() {
+            let (sa, sb) = (line[..a].chars().count(), line[..b].chars().count());
+            if !out.iter().any(|r| r.0 < sb && sa < r.1) {
+                out.push((sa, sb, line[a..b].to_string(), ln, 1));
+            }
+        }
+    }
+    out
+}
+
+/// Las direcciones web de una línea: (desde, hasta) en caracteres.
+pub fn url_refs(line: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(k) = line[from..].find("http").map(|k| from + k) {
+        let rest = &line[k..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            from = k + 4;
+            continue;
+        }
+        let len = rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')).unwrap_or(rest.len());
+        let url = rest[..len].trim_end_matches(['.', ',', ')', ']', ';', ':']);
+        let a = line[..k].chars().count();
+        out.push((a, a + url.chars().count(), url.to_string()));
+        from = k + len.max(1);
+    }
     out
 }
 
@@ -435,5 +470,13 @@ mod tests {
         assert_eq!((g[0].2.as_str(), g[0].3), ("util.c", 7));
         assert!(file_refs("hora 12:30 y v1.2:3").iter().all(|r| r.2 != "12"));
         assert_eq!(strip_ansi("\x1b[31merror\x1b[0m"), "error");
+        // Python, con espacios en la ruta.
+        let line = "  File \"/home/yo/mis scripts/informe.py\", line 42, in main";
+        let p = file_refs(line);
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0].2.as_str(), p[0].3), ("/home/yo/mis scripts/informe.py", 42));
+        assert_eq!(&line.chars().collect::<Vec<_>>()[p[0].0..p[0].1].iter().collect::<String>(), "/home/yo/mis scripts/informe.py");
+        let u = url_refs("Visita https://ejemplo.org/a?b=1. o (http://x.es/y)");
+        assert_eq!(u.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), vec!["https://ejemplo.org/a?b=1", "http://x.es/y"]);
     }
 }

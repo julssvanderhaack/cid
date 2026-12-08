@@ -177,7 +177,9 @@ Python, `debugpy` (`pip install debugpy`).
   con `Ctrl+Espacio`; `Enter` o `Tab` lo aceptan.
 - **Terminal integrada** (`Ctrl+J`): el emulador de Alacritty, con los
   colores del tema. Se abre en la carpeta del proyecto o en la del fichero
-  activo, según se elija en Ajustes.
+  activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
+  `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
+  salida; `Ctrl+clic` los abre.
 - **Temas**: CWP, Roadster y Catppuccin Latte, con los mismos colores que en
   SkyTermX, y todos los de Omarchy (los de `~/.config/omarchy/themes` y los
   del sistema, de su `colors.toml`). Se eligen en un desplegable en Ajustes,

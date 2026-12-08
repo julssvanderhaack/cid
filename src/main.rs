@@ -331,13 +331,25 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    // El bucle de eventos es nuestro para engancharse a soltar ficheros antes
+    // de que egui cree la ventana y su portapapeles (ver filedrop.rs).
+    let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    let (drops, ctx_slot) = match filedrop::listen(&event_loop) {
+        Some((rx, slot)) => (Some(rx), Some(slot)),
+        None => (None, None),
+    };
+    let mut winit_app = eframe::create_native(
         app::APP_NAME,
         options,
         Box::new(move |cc| {
+            if let Some(slot) = &ctx_slot {
+                let _ = slot.set(cc.egui_ctx.clone());
+            }
             let first = app::App::new(cc, arg);
-            let drops = filedrop::listen(cc, &cc.egui_ctx);
             Ok(Box::new(Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new() }))
         }),
-    )
+        &event_loop,
+    );
+    event_loop.run_app(&mut winit_app)?;
+    Ok(())
 }

@@ -5,12 +5,17 @@
 //! además un hilo: mientras se arrastra algo por encima, la ventana no
 //! recibe nada del ratón ni se redibuja, y hay que contestar al compositor
 //! en el momento para que deje soltar.
+//!
+//! Hay que engancharse antes de que exista la ventana: Hyprland solo cuenta
+//! los arrastres al primer `wl_data_device` de cada programa, y si el
+//! primero es el del portapapeles de egui (que los ignora), nunca llega nada.
 
 use std::io::Read;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use wayland_client::backend::Backend;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
@@ -30,7 +35,8 @@ pub struct Dropped {
 struct State {
     conn: Connection,
     tx: Sender<Dropped>,
-    ctx: egui::Context,
+    /// El de egui, cuando ya exista (para pedir que se redibuje).
+    ctx: Arc<OnceLock<egui::Context>>,
     /// Las ofertas anunciadas que aún no son ni un arrastre ni el portapapeles,
     /// y si traen una lista de ficheros.
     pending: Vec<(WlDataOffer, bool)>,
@@ -117,10 +123,12 @@ impl Dispatch<WlDataDevice, ()> for State {
                     }
                     let paths = parse_uri_list(&text);
                     if !paths.is_empty() {
-                        let z = state.ctx.zoom_factor().max(0.1);
+                        let z = state.ctx.get().map(|c| c.zoom_factor().max(0.1)).unwrap_or(1.0);
                         let pos = egui::pos2(state.pos.0 as f32 / z, state.pos.1 as f32 / z);
                         let _ = state.tx.send(Dropped { paths, pos });
-                        state.ctx.request_repaint();
+                        if let Some(c) = state.ctx.get() {
+                            c.request_repaint();
+                        }
                     }
                 }
                 offer.destroy();
@@ -178,9 +186,10 @@ pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Se engancha a la conexión Wayland de la ventana, si la hay. Lo que se
-/// suelte llega por el canal (y se pide redibujar).
-pub fn listen(display: &impl raw_window_handle::HasDisplayHandle, ctx: &egui::Context) -> Option<Receiver<Dropped>> {
+/// Se engancha a la conexión Wayland del programa, si la hay. Lo que se
+/// suelte llega por el canal; el contexto de egui se da después, cuando
+/// exista, para pedir que se redibuje.
+pub fn listen(display: &impl raw_window_handle::HasDisplayHandle) -> Option<(Receiver<Dropped>, Arc<OnceLock<egui::Context>>)> {
     let raw = display.display_handle().ok()?.as_raw();
     let raw_window_handle::RawDisplayHandle::Wayland(h) = raw else { return None };
     // La conexión es de la ventana y dura lo que ella.
@@ -192,7 +201,8 @@ pub fn listen(display: &impl raw_window_handle::HasDisplayHandle, ctx: &egui::Co
     let manager: WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).ok()?;
     let device = manager.get_data_device(&seat, &qh, ());
     let (tx, rx) = channel();
-    let mut state = State { conn: conn.clone(), tx, ctx: ctx.clone(), pending: Vec::new(), drag: None, pos: (0.0, 0.0), action: false };
+    let slot = Arc::new(OnceLock::new());
+    let mut state = State { conn: conn.clone(), tx, ctx: slot.clone(), pending: Vec::new(), drag: None, pos: (0.0, 0.0), action: false };
     queue.roundtrip(&mut state).ok()?;
     std::thread::Builder::new()
         .name("cid-soltar".into())
@@ -201,7 +211,7 @@ pub fn listen(display: &impl raw_window_handle::HasDisplayHandle, ctx: &egui::Co
             while queue.blocking_dispatch(&mut state).is_ok() {}
         })
         .ok()?;
-    Some(rx)
+    Some((rx, slot))
 }
 
 #[cfg(test)]

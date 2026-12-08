@@ -271,6 +271,11 @@ pub struct App {
     pub symbols_key: (u64, u64, usize),
     /// La página de Ajustes que se ve.
     pub settings_page: u8,
+    /// Lo que se busca en Ajustes, lo que se ha bajado la página y la opción
+    /// encontrada que se ilumina (y si aún hay que llevarla a la vista).
+    pub settings_query: String,
+    pub settings_scroll: f32,
+    pub settings_flash: Option<(String, std::time::Instant, bool)>,
     pub theme_drop: bool,
     /// F11 en «solo el editor».
     pub zen: bool,
@@ -406,6 +411,9 @@ impl App {
             symbols: vec![],
             symbols_key: (0, 0, 0),
             settings_page: 0,
+            settings_query: String::new(),
+            settings_scroll: 0.0,
+            settings_flash: None,
             theme_drop: false,
             zen: false,
             compare_pick: None,

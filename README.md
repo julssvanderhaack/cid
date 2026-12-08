@@ -398,7 +398,9 @@ En la terminal, `Ctrl+C` copia si hay algo seleccionado y si no interrumpe;
 ## Ajustes
 
 Se guardan al momento en `~/.config/cid/settings.toml` y se organizan en
-cuatro páginas, como en SkyTermX:
+cuatro páginas, como en SkyTermX. El campo **Buscar en Ajustes** (arriba a la
+derecha, o `Ctrl+F` con Ajustes abierto) encuentra cualquier opción, en
+español o en inglés: un clic lleva a ella y la ilumina.
 
 - **Apariencia**: tema, tipografías, tamaños, redondez, idioma y lo que se ve
   en el editor (minimapa, guías de sangría, cabecera fija, ruta y símbolos,

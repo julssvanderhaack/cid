@@ -275,21 +275,90 @@ impl App {
                 for (k, name) in ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas"].into_iter().enumerate() {
                     let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
                     let on = self.settings_page == k as u8;
-                    if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("page", k)), name, &lk, true, on).clicked() {
+                    if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("page", k)), name, &lk, true, on && self.settings_query.is_empty()).clicked() {
                         self.settings_page = k as u8;
+                        self.settings_scroll = 0.0;
+                        self.settings_query.clear();
                     }
                     x += w + 10.0;
+                }
+                // Buscar una opción.
+                let qr = Rect::from_min_size(pos2((rect.right() - 30.0 - 230.0).max(x + 10.0), y), vec2(230.0, bh));
+                let qid = id.with("settings-search");
+                let before = self.settings_query.clone();
+                field(ui, qr, qid, &mut self.settings_query, "Buscar en Ajustes", &lk, false);
+                if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+                    ui.memory_mut(|m| m.request_focus(qid));
+                }
+                if self.settings_query != before {
+                    self.settings_scroll = 0.0;
                 }
                 y += bh + 10.0;
                 ui.painter().hline(rect.left() + 20.0..=rect.right() - 20.0, y, egui::Stroke::new(1.0, t.border));
                 y += 16.0;
                 let mut changed = false;
+                // La página va en su zona, recortada, y baja con la rueda.
+                let area = Rect::from_min_max(pos2(rect.left() + 2.0, y - 8.0), pos2(rect.right() - 2.0, rect.bottom() - 24.0 - bh - 14.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                child.set_clip_rect(area.intersect(ui.clip_rect()));
+                let top = y;
+                let mut y = y - self.settings_scroll;
+                // La opción buscada: se ilumina un momento y se lleva a la vista.
+                let flash = self.settings_flash.clone().filter(|f| f.1.elapsed().as_secs_f32() < 1.8);
+                let found_y: std::cell::Cell<Option<f32>> = std::cell::Cell::new(None);
+                let lit = |ui: &Ui, y: f32, text: &str| {
+                    if let Some((want, at, _)) = &flash {
+                        if want == text {
+                            found_y.set(Some(y));
+                            let k = (1.0 - at.elapsed().as_secs_f32() / 1.8).clamp(0.0, 1.0);
+                            let r = Rect::from_min_max(pos2(x_label - 12.0, y - 3.0), pos2(rect.right() - 20.0, y + bh + 3.0));
+                            ui.painter().rect_filled(r, lk.radius, alpha(t.accent, 0.22 * k));
+                        }
+                    }
+                };
+                let label = |ui: &Ui, y: f32, text: &str| {
+                    lit(ui, y, text);
+                    label(ui, y, text);
+                };
                 // Una casilla en su fila.
                 let check = |ui: &mut Ui, y: &mut f32, key: &str, text: &str, v: &mut bool| -> bool {
+                    lit(ui, *y, text);
                     let c = checkbox(ui, pos2(x_ctl, *y), bh, id.with(("chk", key)), text, v, &lk).0;
                     *y += (s * 2.5).round();
                     c
                 };
+                let ui = &mut child;
+                let query = self.settings_query.trim().to_string();
+                if !query.is_empty() {
+                    // Lo encontrado, en vez de la página.
+                    let hits = settings_search(&query);
+                    if hits.is_empty() {
+                        ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr("No hay ninguna opción así"), ui_font(s), t.muted);
+                    }
+                    let enter_hit = enter && !hits.is_empty();
+                    for (n, (page, group, text)) in hits.iter().enumerate() {
+                        let r = Rect::from_min_size(pos2(x_label - 12.0, y), vec2(rect.width() - 36.0, bh + 6.0));
+                        let resp = ui.interact(r, id.with(("hit", n)), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, lk.radius, t.raised);
+                        }
+                        ui.painter().text(pos2(x_label, r.center().y), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
+                        let pages = ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas"];
+                        let mut place = tr(pages[*page as usize]).into_owned();
+                        if group != text {
+                            place = format!("{place} › {}", tr(group));
+                        }
+                        ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, place, ui_font(s * 0.9), t.muted);
+                        if resp.clicked() || (enter_hit && n == 0) {
+                            self.settings_page = *page;
+                            self.settings_query.clear();
+                            self.settings_scroll = 0.0;
+                            self.settings_flash = Some((text.to_string(), std::time::Instant::now(), true));
+                            ui.ctx().request_repaint();
+                        }
+                        y += bh + 10.0;
+                    }
+                } else {
                 match self.settings_page {
                     0 => {
                         // El tema, con una muestra de sus colores.
@@ -545,6 +614,8 @@ impl App {
                         changed |= check(ui, &mut y, "sticky", "Cabecera fija con el bloque donde estás", &mut st.sticky_header);
                         changed |= check(ui, &mut y, "crumbs", "Ruta y símbolos sobre el editor", &mut st.breadcrumbs);
                         changed |= check(ui, &mut y, "colors", "Muestras de los colores (#hex, rgb)", &mut st.css_colors);
+                        changed |= check(ui, &mut y, "rainbow", "Cada pareja de paréntesis de un color", &mut st.rainbow);
+                        changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
                     }
                     1 => {
                         label(ui, y, "Líneas largas");
@@ -571,6 +642,7 @@ impl App {
                         label(ui, y, "Al escribir");
                         changed |= check(ui, &mut y, "pairs", "Cerrar solos los paréntesis y las comillas", &mut st.auto_pairs);
                         changed |= check(ui, &mut y, "emmet", "Emmet con Tab en HTML y CSS", &mut st.emmet);
+                        changed |= check(ui, &mut y, "linked", "Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)", &mut st.linked_tags);
                         y += 6.0;
                         label(ui, y, "Ortografía");
                         changed |= check(ui, &mut y, "spell", "Corregir la ortografía (textos y comentarios, con hunspell)", &mut st.spell_check);
@@ -591,9 +663,6 @@ impl App {
                         label(ui, y, "Git");
                         changed |= check(ui, &mut y, "gutter", "Marcas de cambios en el margen", &mut st.git_gutter);
                         changed |= check(ui, &mut y, "blame", "Autor del último cambio de la línea", &mut st.inline_blame);
-                        changed |= check(ui, &mut y, "linked", "Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)", &mut st.linked_tags);
-                        changed |= check(ui, &mut y, "rainbow", "Cada pareja de paréntesis de un color", &mut st.rainbow);
-                        changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
                         y += 6.0;
                         label(ui, y, "Notas");
                         changed |= check(ui, &mut y, "notes", "Botón de las notas en la barra lateral", &mut st.notes);
@@ -626,6 +695,29 @@ impl App {
                     _ => {
                         self.remote_settings(ui, &mut y, rect, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
                     }
+                }
+                }
+                // Lo que mide la página y la rueda.
+                let content = y + self.settings_scroll - top + row_h;
+                let max = (content - area.height()).max(0.0);
+                if let Some((_, _, jump)) = &mut self.settings_flash {
+                    // Cuando ya se dibuja su página.
+                    if let (true, Some(fy)) = (*jump, found_y.get()) {
+                        *jump = false;
+                        self.settings_scroll = (fy + self.settings_scroll - top - area.height() * 0.35).clamp(0.0, max);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                if !self.theme_drop && ui.rect_contains_pointer(area) {
+                    let d = ui.input(|i| i.smooth_scroll_delta.y);
+                    self.settings_scroll -= d;
+                }
+                self.settings_scroll = self.settings_scroll.clamp(0.0, max);
+                if max > 0.0 {
+                    // Una barrita que dice por dónde se va.
+                    let h = area.height() * area.height() / content;
+                    let ty = area.top() + (area.height() - h) * (self.settings_scroll / max);
+                    ui.painter().rect_filled(Rect::from_min_size(pos2(area.right() - 8.0, ty), vec2(4.0, h)), 2.0, alpha(t.fg, 0.25));
                 }
                 if changed {
                     self.settings.save();
@@ -864,5 +956,114 @@ pub fn expand_home(path: &str) -> String {
     match (path.strip_prefix('~'), std::env::var("HOME")) {
         (Some(rest), Ok(home)) => format!("{home}{rest}"),
         _ => path.to_string(),
+    }
+}
+
+/// Todas las opciones de Ajustes, para buscarlas: (página, grupo, texto).
+/// Una prueba mira que no falte ninguna de las que se dibujan.
+const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
+    (0, "Tema", "Tema"),
+    (0, "Tipografía del editor", "Tipografía del editor"),
+    (0, "Tipografía de la interfaz", "Tipografía de la interfaz"),
+    (0, "Tamaño de letra del editor", "Tamaño de letra del editor"),
+    (0, "Tamaño de letra de la interfaz", "Tamaño de letra de la interfaz"),
+    (0, "Redondez de las esquinas", "Redondez de las esquinas"),
+    (0, "Idioma", "Idioma"),
+    (0, "Botones de la ventana", "Botones de la ventana"),
+    (0, "Botones de arriba", "Botones de arriba"),
+    (0, "Colores de las pestañas", "Colores de las pestañas"),
+    (0, "Pantalla completa (F11)", "Pantalla completa (F11)"),
+    (0, "Pantalla completa (F11)", "Con la barra del agente de IA"),
+    (0, "Se ve en el editor", "Se ve en el editor"),
+    (0, "Se ve en el editor", "Minimapa a la derecha del texto"),
+    (0, "Se ve en el editor", "Guías de sangría"),
+    (0, "Se ve en el editor", "Cabecera fija con el bloque donde estás"),
+    (0, "Se ve en el editor", "Ruta y símbolos sobre el editor"),
+    (0, "Se ve en el editor", "Muestras de los colores (#hex, rgb)"),
+    (0, "Se ve en el editor", "Cada pareja de paréntesis de un color"),
+    (0, "Se ve en el editor", "Tipos deducidos al final de la línea (servidor de lenguaje)"),
+    (1, "Líneas largas", "Líneas largas"),
+    (1, "Líneas largas", "Ajustarlas al ancho de la ventana"),
+    (1, "Margen derecho", "Margen derecho"),
+    (1, "Al escribir", "Al escribir"),
+    (1, "Al escribir", "Cerrar solos los paréntesis y las comillas"),
+    (1, "Al escribir", "Emmet con Tab en HTML y CSS"),
+    (1, "Al escribir", "Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)"),
+    (1, "Ortografía", "Ortografía"),
+    (1, "Ortografía", "Corregir la ortografía (textos y comentarios, con hunspell)"),
+    (1, "Al guardar", "Al guardar"),
+    (1, "Al guardar", "Quitar los espacios del final de las líneas"),
+    (1, "Al guardar", "Dar formato (rustfmt, clang-format, prettier…)"),
+    (1, "Al guardar", "Guardar solo al dejar de escribir"),
+    (1, "Git", "Git"),
+    (1, "Git", "Marcas de cambios en el margen"),
+    (1, "Git", "Autor del último cambio de la línea"),
+    (1, "Notas", "Notas"),
+    (1, "Notas", "Botón de las notas en la barra lateral"),
+    (1, "Notas", "Botón para ejecutar, compilar y depurar el fichero"),
+    (1, "Al salir", "Al salir"),
+    (1, "Al salir", "Recordar la sesión, también lo que no se ha guardado"),
+    (1, "Al salir", "Guardar una copia de cada fichero al guardarlo (historial local)"),
+    (1, "Al salir", "Preguntar si se confía en una carpeta antes de arrancar sus herramientas"),
+    (1, "La terminal se abre", "La terminal se abre"),
+    (2, "Panel de agentes", "Panel de agentes"),
+    (2, "Panel de agentes", "Mostrar el botón de Claude en la barra de abajo"),
+    (2, "Modelo", "Modelo"),
+    (2, "Permisos de Claude", "Permisos de Claude"),
+    (2, "Contexto", "Contexto"),
+    (2, "Contexto", "Decirle qué fichero y líneas tienes abiertos"),
+    (2, "Programa", "Programa"),
+    (3, "Sesiones remotas", "Sesiones remotas"),
+    (3, "Sesiones remotas", "Máquina"),
+    (3, "Sesiones remotas", "Puerto"),
+    (3, "Sesiones remotas", "Clave privada"),
+    (3, "Sesiones remotas", "Carpeta remota"),
+];
+
+/// Sin mayúsculas ni tildes.
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ë' => 'e',
+            'í' | 'ì' | 'ï' => 'i',
+            'ó' | 'ò' | 'ö' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            c => c,
+        })
+        .collect()
+}
+
+/// Las opciones que tienen todas las palabras buscadas (en lo que se ve o en español, o en su grupo).
+fn settings_search(query: &str) -> Vec<(u8, &'static str, &'static str)> {
+    let words: Vec<String> = fold(query).split_whitespace().map(String::from).collect();
+    SETTINGS_INDEX
+        .iter()
+        .filter(|(_, group, text)| {
+            let hay = fold(&format!("{text} {} {group} {}", tr(text), tr(group)));
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .copied()
+        .collect()
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn index_has_every_option() {
+        let src = [include_str!("dialogs.rs"), include_str!("agent.rs")].concat();
+        let re = regex::Regex::new(r#"(?:label\(ui, \*?y, |check\(ui, &mut y, "[a-z0-9]+", |checkbox\(ui, pos2\(x_ctl, \*?y\), bh, id\.with\("[a-z0-9-]+"\), )"([^"]+)""#).unwrap();
+        let mut n = 0;
+        for c in re.captures_iter(&src) {
+            let text = &c[1];
+            n += 1;
+            assert!(SETTINGS_INDEX.iter().any(|e| e.2 == text), "falta en SETTINGS_INDEX: {text}");
+        }
+        assert!(n > 30);
+        assert_eq!(settings_search("parentesis color").len(), 1);
+        assert!(settings_search("TERMINAL").iter().any(|e| e.2 == "La terminal se abre"));
     }
 }

@@ -693,7 +693,8 @@ impl App {
                 // `:N` en abrir rápido: ir a esa línea.
                 let goto_line = if *quick { needle.strip_prefix(':').and_then(|n| n.trim().parse::<usize>().ok()) } else { None };
                 if cache.as_ref().is_none_or(|(f, _)| *f != needle) {
-                    let symbols = needle.starts_with('#');
+                    // «#» busca símbolos solo en «Abrir rápido»; en las demás listas es una letra más.
+                    let symbols = *quick && needle.starts_with('#');
                     let mut scored: Vec<(i32, usize, Vec<usize>)> = Vec::new();
                     for (i, (label, _)) in items.iter().enumerate() {
                         if *quick && label.starts_with('#') != symbols {
@@ -701,7 +702,7 @@ impl App {
                         }
                         let (name, rest) = label.split_once('\t').unwrap_or((label.as_str(), ""));
                         let n = if symbols { needle.trim_start_matches('#') } else { needle.as_str() };
-                        let hit = if symbols { crate::palette::fuzzy(n, &name[1..]).map(|(s, h)| (s, h.into_iter().map(|k| k + 1).collect())) } else { crate::palette::fuzzy(n, name) };
+                        let hit = if symbols { crate::palette::fuzzy(n, name.strip_prefix('#').unwrap_or(name)).map(|(s, h)| (s, h.into_iter().map(|k| k + 1).collect())) } else { crate::palette::fuzzy(n, name) };
                         match hit {
                             Some((sc, h)) => scored.push((sc, i, h)),
                             // Si no casa el nombre, la ruta (y vale menos).

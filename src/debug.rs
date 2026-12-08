@@ -271,7 +271,7 @@ impl App {
         let cwd = if python { prog_path.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()) } else { self.root.clone() };
         let mut aw = split_args(&adapter);
         let bin = aw.remove(0);
-        let mut child = match Command::new(&bin).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        let mut child = match crate::procs::own_group(&mut Command::new(&bin)).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => {
                 self.say(format!("{bin}: {e}"), true);
@@ -329,7 +329,7 @@ impl App {
             }
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                let _ = s.child.kill();
+                crate::procs::kill_tree(&mut s.child);
                 let _ = s.child.wait();
             });
         }

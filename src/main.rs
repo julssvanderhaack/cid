@@ -26,6 +26,7 @@ mod fold;
 mod fonts;
 mod fsutil;
 mod gestures;
+mod procs;
 mod prof;
 mod git;
 mod gitline;

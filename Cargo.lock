@@ -348,6 +348,7 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "libc",
  "pulldown-cmark",
  "raw-window-handle",
  "regex",

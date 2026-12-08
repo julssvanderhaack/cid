@@ -254,7 +254,7 @@ impl App {
         }
         let root = self.root.clone();
         let (tx, rx) = channel();
-        let child = Command::new("sh")
+        let child = crate::procs::own_group(&mut Command::new("sh"))
             .arg("-c")
             .arg(&cmd)
             .current_dir(&root)
@@ -330,7 +330,7 @@ impl App {
     pub fn stop_task(&mut self) {
         if let Some(c) = &self.output.child {
             if let Some(ch) = c.lock().unwrap().as_mut() {
-                let _ = ch.kill();
+                crate::procs::kill_tree(ch);
             }
         }
     }

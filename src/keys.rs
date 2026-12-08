@@ -1,0 +1,206 @@
+//! Los atajos de teclado que se pueden cambiar (Ajustes → Atajos). Los de
+//! fábrica están en `App::shortcut`; los cambiados van en los ajustes
+//! (`[keys]`, nombre de la orden → «Ctrl+Shift+K», o "" para ninguno) y
+//! mandan sobre los de fábrica. Los menús enseñan el atajo que vale.
+
+use crate::app::{Action, SideTab};
+use crate::code::Goto;
+use crate::tools::Tool;
+use egui::{Key, Modifiers};
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+/// Una orden: su nombre (el del menú, en español), su atajo de fábrica y lo que hace.
+pub struct Cmd {
+    pub name: &'static str,
+    pub keys: &'static str,
+    pub action: fn() -> Action,
+}
+
+macro_rules! cmds {
+    ($(($name:expr, $keys:expr, $act:expr)),* $(,)?) => {
+        &[$(Cmd { name: $name, keys: $keys, action: || $act }),*]
+    };
+}
+
+pub static COMMANDS: &[Cmd] = cmds![
+    ("Nuevo archivo", "Ctrl+N", Action::NewFile),
+    ("Abrir archivo…", "Ctrl+O", Action::OpenFileDialog),
+    ("Abrir carpeta…", "Ctrl+Shift+O", Action::OpenFolderDialog),
+    ("Abrir rápido", "Ctrl+P", Action::QuickOpen),
+    ("Paleta de órdenes", "Ctrl+Shift+P", Action::Palette),
+    ("Guardar", "Ctrl+S", Action::Save),
+    ("Guardar como…", "Ctrl+Shift+S", Action::SaveAs),
+    ("Cerrar", "Ctrl+W", Action::CloseTab(usize::MAX)),
+    ("Pestaña siguiente", "Ctrl+AvPág", Action::NextTab),
+    ("Pestaña anterior", "Ctrl+RePág", Action::PrevTab),
+    ("Ventana nueva", "Ctrl+Alt+N", Action::NewWindow),
+    ("Ajustes", "Ctrl+,", Action::Settings),
+    ("Salir", "Ctrl+Q", Action::Quit),
+    ("Buscar", "Ctrl+F", Action::Find),
+    ("Reemplazar", "Ctrl+H", Action::Replace),
+    ("Buscar el siguiente", "F3", Action::FindNext),
+    ("Buscar el anterior", "Shift+F3", Action::FindPrev),
+    ("Buscar en el proyecto…", "Ctrl+Shift+F", Action::FindInProject),
+    ("Ir a la línea…", "Ctrl+G", Action::GotoLine),
+    ("Comentar / descomentar", "Ctrl+/", Action::Tool(Tool::ToggleComment)),
+    ("Borrar la línea", "Ctrl+Shift+K", Action::Tool(Tool::DeleteLine)),
+    ("Subir la línea", "Alt+Arriba", Action::Tool(Tool::MoveUp)),
+    ("Bajar la línea", "Alt+Abajo", Action::Tool(Tool::MoveDown)),
+    ("MAYÚSCULAS", "Ctrl+Shift+U", Action::Tool(Tool::Upper)),
+    ("minúsculas", "Ctrl+Shift+L", Action::Tool(Tool::Lower)),
+    ("Dar formato al documento", "Ctrl+Shift+I", Action::FormatDoc),
+    ("Plegar el bloque", "Ctrl+Shift+[", Action::Fold(true)),
+    ("Desplegar el bloque", "Ctrl+Shift+]", Action::Fold(false)),
+    ("Autocompletar", "Ctrl+Espacio", Action::Complete),
+    ("Grabar una macro / parar", "Ctrl+Shift+R", Action::MacroRecord),
+    ("Repetir la macro", "Ctrl+Shift+Y", Action::MacroPlay),
+    ("Poner / quitar un marcador", "Ctrl+F2", Action::ToggleBookmark),
+    ("Al marcador siguiente", "Shift+F2", Action::NextBookmark(true)),
+    ("Al marcador anterior", "Ctrl+Shift+F2", Action::NextBookmark(false)),
+    ("Ir a la definición", "F12", Action::Goto(Goto::Definition)),
+    ("Ver la definición aquí", "Alt+F12", Action::Goto(Goto::Peek)),
+    ("Ir a la declaración", "Ctrl+F12", Action::Goto(Goto::Declaration)),
+    ("Buscar sus usos", "Shift+F12", Action::Goto(Goto::References)),
+    ("Renombrar…", "F2", Action::RenameSymbol),
+    ("Arreglos y refactorizaciones", "Ctrl+.", Action::CodeActions),
+    ("Punto de parada", "F9", Action::ToggleBreakpoint(None)),
+    ("Ajustar las líneas largas", "Alt+Z", Action::ToggleWrap),
+    ("Vista previa", "Ctrl+Shift+V", Action::TogglePreview),
+    ("Vista partida", "Ctrl+\\", Action::ToggleSplit),
+    ("Mostrar u ocultar la barra lateral", "Ctrl+B", Action::ToggleSidebar),
+    ("Mostrar u ocultar la terminal", "Ctrl+J", Action::ToggleTerminal),
+    ("Explorador", "Ctrl+Shift+E", Action::ShowSide(SideTab::Explorer)),
+    ("Esquema del fichero", "Ctrl+Shift+N", Action::ShowSide(SideTab::Outline)),
+    ("Pestañas abiertas", "Ctrl+Shift+T", Action::ShowSide(SideTab::Tabs)),
+    ("Git", "Ctrl+Shift+G", Action::ShowSide(SideTab::Git)),
+    ("Panel del agente de IA", "Ctrl+Shift+A", Action::ToggleAgent),
+];
+
+static OVERRIDES: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+/// Los atajos cambiados (al cargar y al guardar los ajustes).
+pub fn set(map: &BTreeMap<String, String>) {
+    if let Ok(mut o) = OVERRIDES.write() {
+        if *o != *map {
+            *o = map.clone();
+        }
+    }
+}
+
+/// El atajo que vale para una orden (el cambiado o el de fábrica).
+pub fn current(name: &str, default: &str) -> String {
+    OVERRIDES.read().ok().and_then(|o| o.get(name).cloned()).unwrap_or_else(|| default.to_string())
+}
+
+/// Lo que enseña un menú junto a la orden.
+pub fn hint(name: &str, default: &str) -> String {
+    if default.is_empty() && !COMMANDS.iter().any(|c| c.name == name) {
+        return String::new();
+    }
+    current(name, default)
+}
+
+fn key_text(key: Key) -> &'static str {
+    match key {
+        // Con palabras: las flechas no están en la letra de la interfaz.
+        Key::ArrowUp => "Arriba",
+        Key::ArrowDown => "Abajo",
+        Key::ArrowLeft => "Izquierda",
+        Key::ArrowRight => "Derecha",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        Key::Backslash => "\\",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::Minus => "-",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::Backtick => "`",
+        Key::Semicolon => ";",
+        Key::Space => "Espacio",
+        Key::PageDown => "AvPág",
+        Key::PageUp => "RePág",
+        Key::Delete => "Supr",
+        Key::Insert => "Insert",
+        Key::Home => "Inicio",
+        Key::End => "Fin",
+        Key::Enter => "Intro",
+        Key::Tab => "Tab",
+        k => k.name(),
+    }
+}
+
+/// «Ctrl+Alt+Shift+K». Sin modificadores solo valen las teclas F.
+pub fn combo(key: Key, m: Modifiers) -> Option<String> {
+    let ctrl = m.ctrl || m.command;
+    let fkey = key.name().starts_with('F') && key.name().len() > 1 && key.name()[1..].chars().all(|c| c.is_ascii_digit());
+    if !ctrl && !m.alt && !fkey {
+        return None;
+    }
+    let mut s = String::new();
+    if ctrl {
+        s.push_str("Ctrl+");
+    }
+    if m.alt {
+        s.push_str("Alt+");
+    }
+    if m.shift {
+        s.push_str("Shift+");
+    }
+    s.push_str(key_text(key));
+    Some(s)
+}
+
+/// Lo que se hace con una combinación pulsada, si se ha cambiado algún atajo:
+/// `Some(Some(a))`, la orden a la que se ha dado; `Some(None)`, un atajo de
+/// fábrica que ya no vale (se deja pasar sin hacer nada); `None`, lo de siempre.
+pub fn lookup(pressed: &str, term: bool) -> Option<Option<Action>> {
+    let o = OVERRIDES.read().ok()?;
+    if o.is_empty() {
+        return None;
+    }
+    if let Some(c) = COMMANDS.iter().find(|c| o.get(c.name).is_some_and(|k| k == pressed)) {
+        // En la terminal sus teclas son suyas, menos para salir de ella.
+        if term && !matches!((c.action)(), Action::ToggleTerminal) {
+            return None;
+        }
+        return Some(Some((c.action)()));
+    }
+    if COMMANDS.iter().any(|c| c.keys == pressed && o.get(c.name).is_some_and(|k| k != pressed)) {
+        return Some(None);
+    }
+    None
+}
+
+/// Otra orden que ya usa esa combinación.
+pub fn taken_by(pressed: &str, except: &str) -> Option<&'static str> {
+    COMMANDS.iter().find(|c| c.name != except && current(c.name, c.keys) == pressed).map(|c| c.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combos_and_overrides() {
+        let m = Modifiers { ctrl: true, shift: true, ..Default::default() };
+        assert_eq!(combo(Key::K, m).as_deref(), Some("Ctrl+Shift+K"));
+        assert_eq!(combo(Key::K, Modifiers::NONE), None);
+        assert_eq!(combo(Key::F12, Modifiers::NONE).as_deref(), Some("F12"));
+        // Los nombres no se repiten.
+        let mut names: Vec<_> = COMMANDS.iter().map(|c| c.name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), COMMANDS.len());
+        let mut map = BTreeMap::new();
+        map.insert("Borrar la línea".to_string(), "Ctrl+D".to_string());
+        set(&map);
+        assert!(matches!(lookup("Ctrl+D", false), Some(Some(Action::Tool(Tool::DeleteLine)))));
+        assert!(matches!(lookup("Ctrl+Shift+K", false), Some(None)));
+        assert!(lookup("Ctrl+S", false).is_none());
+        assert_eq!(hint("Borrar la línea", "Ctrl+Shift+K"), "Ctrl+D");
+        set(&BTreeMap::new());
+    }
+}

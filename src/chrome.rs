@@ -204,8 +204,8 @@ impl App {
         let text = self.doc().is_some_and(|d| !d.is_media());
         let mut items = vec![
             MenuItem::new("Comentar / descomentar", "Ctrl+/", Action::Tool(T::ToggleComment)),
-            MenuItem::new("Subir la línea", "Alt+↑", Action::Tool(T::MoveUp)).sep(),
-            MenuItem::new("Bajar la línea", "Alt+↓", Action::Tool(T::MoveDown)),
+            MenuItem::new("Subir la línea", "Alt+Arriba", Action::Tool(T::MoveUp)).sep(),
+            MenuItem::new("Bajar la línea", "Alt+Abajo", Action::Tool(T::MoveDown)),
             MenuItem::new("Borrar la línea", "Ctrl+Shift+K", Action::Tool(T::DeleteLine)),
             MenuItem::new("Unir las líneas", "", Action::Tool(T::JoinLines)),
             MenuItem::new("Ordenar las líneas", "", Action::Tool(T::SortLines)).sep(),
@@ -242,8 +242,8 @@ impl App {
                 sub(
                     "Líneas",
                     vec![
-                        MenuItem::new("Subir la línea", "Alt+↑", Action::Tool(T::MoveUp)),
-                        MenuItem::new("Bajar la línea", "Alt+↓", Action::Tool(T::MoveDown)),
+                        MenuItem::new("Subir la línea", "Alt+Arriba", Action::Tool(T::MoveUp)),
+                        MenuItem::new("Bajar la línea", "Alt+Abajo", Action::Tool(T::MoveDown)),
                         MenuItem::new("Borrar la línea", "Ctrl+Shift+K", Action::Tool(T::DeleteLine)),
                         MenuItem::new("Unir las líneas", "", Action::Tool(T::JoinLines)),
                         MenuItem::new("Ordenar las líneas", "", Action::Tool(T::SortLines)).sep(),

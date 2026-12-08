@@ -27,6 +27,7 @@ mod fonts;
 mod fsutil;
 mod gestures;
 mod procs;
+mod keys;
 mod prof;
 mod tags;
 mod actions;

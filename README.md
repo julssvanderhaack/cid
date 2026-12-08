@@ -398,13 +398,13 @@ En la terminal, `Ctrl+C` copia si hay algo seleccionado y si no interrumpe;
 ## Ajustes
 
 Se guardan al momento en `~/.config/cid/settings.toml` y se organizan en
-cuatro páginas, como en SkyTermX. El campo **Buscar en Ajustes** (arriba a la
+cinco páginas, como en SkyTermX. El campo **Buscar en Ajustes** (arriba a la
 derecha, o `Ctrl+F` con Ajustes abierto) encuentra cualquier opción, en
 español o en inglés: un clic lleva a ella y la ilumina.
 
 - **Apariencia**: tema, tipografías, tamaños, redondez, idioma y lo que se ve
   en el editor (minimapa, guías de sangría, cabecera fija, ruta y símbolos,
-  muestras de color).
+  muestras de color, paréntesis de colores, tipos deducidos).
 - **Ajustes del editor**: ajuste de línea, margen, al escribir (cerrar
   paréntesis, Emmet, ortografía y su diccionario), al guardar (quitar espacios,
   dar formato, guardar solo), git (marcas, autor de la línea), recordar la
@@ -412,6 +412,10 @@ español o en inglés: un clic lleva a ella y la ilumina.
 - **Modelos de IA**: mostrar el botón de Claude, el modelo, los permisos (solo
   mirar, puede editar, todo sin preguntar), el contexto y el programa.
 - **Sesiones remotas**: las conexiones SSH.
+- **Atajos de teclado**: cada orden con su atajo; un clic y la combinación
+  nueva lo cambia (Retroceso lo quita, «De fábrica» lo devuelve) y avisa si
+  ya lo usa otra. Los menús enseñan el atajo que vale. Se guardan en
+  `[keys]` del mismo fichero.
 
 Lo más invasivo se puede apagar; vienen apagados el autor de la línea, dar
 formato al guardar, guardar solo y el corrector. Sin página propia:

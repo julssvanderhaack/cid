@@ -274,6 +274,8 @@ pub struct App {
     /// Lo que se busca en Ajustes, lo que se ha bajado la página y la opción
     /// encontrada que se ilumina (y si aún hay que llevarla a la vista).
     pub settings_query: String,
+    /// La orden a la que se está dando un atajo nuevo (Ajustes → Atajos).
+    pub key_capture: Option<&'static str>,
     pub settings_scroll: f32,
     pub settings_flash: Option<(String, std::time::Instant, bool)>,
     pub theme_drop: bool,
@@ -412,6 +414,7 @@ impl App {
             symbols_key: (0, 0, 0),
             settings_page: 0,
             settings_query: String::new(),
+            key_capture: None,
             settings_scroll: 0.0,
             settings_flash: None,
             theme_drop: false,
@@ -2077,10 +2080,64 @@ impl App {
         let modal = self.dialog.is_some() || self.menu.is_some();
         let term = self.focus == Focus::Terminal && self.term_open && self.own_keys;
         let note = !term && self.doc().is_some_and(|d| d.note.is_some());
+        // Grabando un atajo en Ajustes: la combinación es para eso.
+        if !matches!(self.dialog, Some(crate::dialogs::Dialog::Settings)) {
+            self.key_capture = None;
+        }
+        if let Some(name) = self.key_capture {
+            let mut got = None;
+            ctx.input_mut(|i| {
+                i.events.retain(|ev| match ev {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                        got.get_or_insert((*key, *modifiers));
+                        false
+                    }
+                    egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => false,
+                    _ => true,
+                })
+            });
+            let Some((key, m)) = got else { return };
+            let default = crate::keys::COMMANDS.iter().find(|c| c.name == name).map(|c| c.keys).unwrap_or("");
+            let plain = !(m.ctrl || m.command || m.alt);
+            match key {
+                Key::Escape => {}
+                Key::Backspace | Key::Delete if plain => {
+                    self.settings.keys.insert(name.to_string(), String::new());
+                    self.settings.save();
+                }
+                _ => match crate::keys::combo(key, m) {
+                    Some(c) => {
+                        if c == default {
+                            self.settings.keys.remove(name);
+                        } else {
+                            self.settings.keys.insert(name.to_string(), c);
+                        }
+                        self.settings.save();
+                    }
+                    // Una letra sola no vale: se sigue esperando.
+                    None => return,
+                },
+            }
+            self.key_capture = None;
+            return;
+        }
         let mut acts = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|ev| {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                    // Los atajos cambiados mandan.
+                    if let Some(c) = crate::keys::combo(*key, *modifiers) {
+                        match crate::keys::lookup(&c, term) {
+                            Some(Some(a)) => {
+                                if !modal {
+                                    acts.push(a);
+                                }
+                                return false;
+                            }
+                            Some(None) => return true,
+                            None => {}
+                        }
+                    }
                     if let Some(a) = Self::shortcut(*key, *modifiers, term, note) {
                         if !modal || matches!(a, Action::ToggleFullscreen) {
                             acts.push(a);

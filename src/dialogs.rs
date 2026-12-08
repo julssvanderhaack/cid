@@ -20,7 +20,8 @@ pub struct MenuItem {
 
 impl MenuItem {
     pub fn new(label: &str, hint: &str, action: Action) -> Self {
-        Self { label: tr(label).into_owned(), hint: tr(hint).into_owned(), action: Some(action), enabled: true, sep: false, sub: vec![] }
+        // El atajo que vale (el usuario puede haberlo cambiado).
+        Self { label: tr(label).into_owned(), hint: tr(&crate::keys::hint(label, hint)).into_owned(), action: Some(action), enabled: true, sep: false, sub: vec![] }
     }
     pub fn sub(label: &str, items: Vec<MenuItem>) -> Self {
         Self { label: tr(label).into_owned(), hint: String::new(), action: None, enabled: !items.is_empty(), sep: false, sub: items }
@@ -263,7 +264,7 @@ impl App {
         match &mut dialog {
             Dialog::Settings => {
                 let row_h = (s * 2.9).round();
-                let rect = dialog_frame(ui, full, vec2(820.0, (70.0 + bh + 24.0 + 15.5 * row_h + bh + 62.0).min(full.height() - 20.0)), &lk, id, "Ajustes");
+                let rect = dialog_frame(ui, full, vec2(900.0f32.min(full.width() - 20.0), (70.0 + bh + 24.0 + 15.5 * row_h + bh + 62.0).min(full.height() - 20.0)), &lk, id, "Ajustes");
                 let x_label = rect.left() + 30.0;
                 let x_ctl = rect.left() + 290.0;
                 let mut y = rect.top() + 70.0;
@@ -272,7 +273,7 @@ impl App {
                 };
                 // Las páginas, como en SkyTermX: botones arriba.
                 let mut x = x_label;
-                for (k, name) in ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas"].into_iter().enumerate() {
+                for (k, name) in SETTINGS_PAGES.into_iter().enumerate() {
                     let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
                     let on = self.settings_page == k as u8;
                     if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("page", k)), name, &lk, true, on && self.settings_query.is_empty()).clicked() {
@@ -283,7 +284,8 @@ impl App {
                     x += w + 10.0;
                 }
                 // Buscar una opción.
-                let qr = Rect::from_min_size(pos2((rect.right() - 30.0 - 230.0).max(x + 10.0), y), vec2(230.0, bh));
+                let qw = (rect.right() - 30.0 - x - 10.0).clamp(120.0, 230.0);
+                let qr = Rect::from_min_size(pos2(rect.right() - 30.0 - qw, y), vec2(qw, bh));
                 let qid = id.with("settings-search");
                 let before = self.settings_query.clone();
                 field(ui, qr, qid, &mut self.settings_query, "Buscar en Ajustes", &lk, false);
@@ -343,9 +345,8 @@ impl App {
                             ui.painter().rect_filled(r, lk.radius, t.raised);
                         }
                         ui.painter().text(pos2(x_label, r.center().y), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
-                        let pages = ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas"];
-                        let mut place = tr(pages[*page as usize]).into_owned();
-                        if group != text {
+                        let mut place = tr(SETTINGS_PAGES[*page as usize]).into_owned();
+                        if group != text && *group != SETTINGS_PAGES[*page as usize] {
                             place = format!("{place} › {}", tr(group));
                         }
                         ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, place, ui_font(s * 0.9), t.muted);
@@ -692,8 +693,51 @@ impl App {
                         y += 6.0;
                         self.ai_settings(ui, &mut y, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
                     }
-                    _ => {
+                    3 => {
                         self.remote_settings(ui, &mut y, rect, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
+                    }
+                    _ => {
+                        ui.painter().text(
+                            pos2(x_label, y + bh * 0.5),
+                            Align2::LEFT_CENTER,
+                            tr("Pulsa un atajo y luego la combinación nueva · Retroceso: ninguno · Esc: dejarlo"),
+                            ui_font(s * 0.92),
+                            t.muted,
+                        );
+                        y += row_h;
+                        let x_key = x_ctl + 40.0;
+                        for (i, c) in crate::keys::COMMANDS.iter().enumerate() {
+                            lit(ui, y, c.name);
+                            ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(c.name), ui_font(s), t.fg);
+                            let cur = crate::keys::current(c.name, c.keys);
+                            let capturing = self.key_capture == Some(c.name);
+                            let shown = if capturing {
+                                tr("Pulsa la combinación…").into_owned()
+                            } else if cur.is_empty() {
+                                tr("Ninguno").into_owned()
+                            } else {
+                                cur.clone()
+                            };
+                            let w = (text_w(ui.painter(), &shown, ui_bold(s)) + 30.0).max(130.0);
+                            let r = Rect::from_min_size(pos2(x_key, y), vec2(w, bh));
+                            if button(ui, r, id.with(("key", i)), &shown, &lk, true, capturing).clicked() {
+                                self.key_capture = if capturing { None } else { Some(c.name) };
+                            }
+                            let mut x = r.right() + 12.0;
+                            if self.settings.keys.contains_key(c.name) {
+                                let label = format!("{} ({})", tr("De fábrica"), c.keys);
+                                let w = text_w(ui.painter(), &label, ui_bold(s)) + 30.0;
+                                if outline_button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("keydef", i)), &label, &lk, true).clicked() {
+                                    self.settings.keys.remove(c.name);
+                                    changed = true;
+                                }
+                                x += w + 12.0;
+                            }
+                            if let Some(other) = (!cur.is_empty()).then(|| crate::keys::taken_by(&cur, c.name)).flatten() {
+                                ui.painter().text(pos2(x, y + bh * 0.5), Align2::LEFT_CENTER, format!("{} «{}»", tr("También es de"), tr(other)), ui_font(s * 0.9), t.warn);
+                            }
+                            y += bh + 8.0;
+                        }
                     }
                 }
                 }
@@ -959,6 +1003,8 @@ pub fn expand_home(path: &str) -> String {
     }
 }
 
+const SETTINGS_PAGES: [&str; 5] = ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas", "Atajos de teclado"];
+
 /// Todas las opciones de Ajustes, para buscarlas: (página, grupo, texto).
 /// Una prueba mira que no falte ninguna de las que se dibujan.
 const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
@@ -1038,13 +1084,16 @@ fn fold(s: &str) -> String {
 /// Las opciones que tienen todas las palabras buscadas (en lo que se ve o en español, o en su grupo).
 fn settings_search(query: &str) -> Vec<(u8, &'static str, &'static str)> {
     let words: Vec<String> = fold(query).split_whitespace().map(String::from).collect();
+    // Y cada orden de la página de atajos.
+    let cmds = crate::keys::COMMANDS.iter().map(|c| (4u8, "Atajos de teclado", c.name));
     SETTINGS_INDEX
         .iter()
+        .copied()
+        .chain(cmds)
         .filter(|(_, group, text)| {
             let hay = fold(&format!("{text} {} {group} {}", tr(text), tr(group)));
             words.iter().all(|w| hay.contains(w.as_str()))
         })
-        .copied()
         .collect()
 }
 

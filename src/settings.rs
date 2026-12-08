@@ -76,6 +76,8 @@ pub struct Settings {
     pub agent_width: f32,
     /// Las conexiones remotas (ssh).
     pub remotes: Vec<crate::remote::RemoteConn>,
+    /// Los atajos cambiados: nombre de la orden → «Ctrl+Shift+K» ("" = ninguno).
+    pub keys: std::collections::BTreeMap<String, String>,
     /// El corrector ortográfico y su diccionario.
     pub spell_check: bool,
     pub spell_lang: String,
@@ -146,6 +148,7 @@ impl Default for Settings {
             agent_cli: String::new(),
             agent_width: 420.0,
             remotes: Vec::new(),
+            keys: Default::default(),
             spell_check: false,
             spell_lang: crate::spell::lang_default(),
             printer: String::new(),
@@ -202,6 +205,7 @@ impl Settings {
 
     fn clamped(self) -> Self {
         let mut s = self;
+        crate::keys::set(&s.keys);
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.ui_font_size = s.ui_font_size.clamp(10.0, 24.0);
         s.corner_radius = s.corner_radius.clamp(0.0, 16.0);
@@ -211,6 +215,7 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        crate::keys::set(&self.keys);
         if let Some(p) = path() {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);

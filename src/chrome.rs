@@ -2002,6 +2002,23 @@ impl App {
         }
         resp.on_hover_text(tr("Pantalla completa (F11)"));
         let mut x = fb.right() + 14.0;
+        // Una tarea en marcha con su salida oculta: su nombre y el tiempo (clic: verla).
+        if self.output.running && !(self.term_open && self.show_output) {
+            let secs = self.output.started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
+            let text = format!("{} · {}", self.output.title, crate::tasks::duration(secs));
+            let w = text_w(&p, &text, ui_font(s)) + 26.0;
+            let r = Rect::from_min_size(pos2(x - 4.0, bar.top() + 3.0), vec2(w, bar.height() - 5.0));
+            let resp = ui.interact(r, Id::unique("status-task"), Sense::click());
+            p.rect_filled(r, 4.0, alpha(t.warn, if resp.hovered() { 0.28 } else { 0.16 }));
+            p.circle_filled(pos2(r.left() + 10.0, y), 3.5, t.warn);
+            p.text(pos2(r.left() + 19.0, y), Align2::LEFT_CENTER, &text, ui_font(s), t.fg);
+            if resp.clicked() {
+                self.show_output = true;
+                self.term_open = true;
+            }
+            x = r.right() + 12.0;
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(doc) = self.doc() {
             let dirty = doc.buf.dirty() || doc.note.as_ref().is_some_and(|n| n.dirty);
             p.circle_filled(pos2(x, y), 4.0, if dirty { t.warn } else { t.green });

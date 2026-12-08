@@ -70,6 +70,8 @@ pub struct Settings {
     pub agent_panel: bool,
     /// Guardar los ficheros antes de lanzar una tarea.
     pub save_before_task: bool,
+    /// Un aviso del escritorio al acabar una tarea larga (si Cid no está delante).
+    pub notify_tasks: bool,
     // Claude: modelo («» el de la CLI), permisos, contexto, programa y ancho del panel.
     pub agent_model: String,
     pub agent_permission: String,
@@ -147,6 +149,7 @@ impl Default for Settings {
             format_on_save: false,
             agent_panel: true,
             save_before_task: true,
+            notify_tasks: true,
             agent_model: String::new(),
             agent_permission: "acceptEdits".into(),
             agent_context: true,

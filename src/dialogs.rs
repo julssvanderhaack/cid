@@ -706,6 +706,10 @@ impl App {
                         changed |= check(ui, &mut y, "notes", "Botón de las notas en la barra lateral", &mut st.notes);
                         changed |= check(ui, &mut y, "runbtn", "Botón para ejecutar, compilar y depurar el fichero", &mut st.run_button);
                         y += 6.0;
+                        label(ui, y, "Tareas");
+                        changed |= check(ui, &mut y, "savetask", "Guardar los ficheros antes de una tarea", &mut st.save_before_task);
+                        changed |= check(ui, &mut y, "notifytask", "Avisar en el escritorio cuando acaba una tarea larga (más de 10 s)", &mut st.notify_tasks);
+                        y += 6.0;
                         label(ui, y, "Al salir");
                         changed |= check(ui, &mut y, "session", "Recordar la sesión, también lo que no se ha guardado", &mut st.restore_session);
                         changed |= check(ui, &mut y, "history", "Guardar una copia de cada fichero al guardarlo (historial local)", &mut st.local_history);
@@ -1086,6 +1090,8 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (1, "Notas", "Notas"),
     (1, "Notas", "Botón de las notas en la barra lateral"),
     (1, "Notas", "Botón para ejecutar, compilar y depurar el fichero"),
+    (1, "Tareas", "Guardar los ficheros antes de una tarea"),
+    (1, "Tareas", "Avisar en el escritorio cuando acaba una tarea larga (más de 10 s)"),
     (1, "Al salir", "Al salir"),
     (1, "Al salir", "Recordar la sesión, también lo que no se ha guardado"),
     (1, "Al salir", "Guardar una copia de cada fichero al guardarlo (historial local)"),

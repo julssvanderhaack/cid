@@ -188,6 +188,33 @@ pub fn detect(root: &Path) -> Vec<(String, String)> {
 
 use crate::fsutil::have;
 
+/// «8.4 s», «2 min 05 s».
+pub fn duration(secs: f32) -> String {
+    if secs < 60.0 {
+        format!("{secs:.1} s")
+    } else {
+        let s = secs as u64;
+        format!("{} min {:02} s", s / 60, s % 60)
+    }
+}
+
+/// Un aviso del escritorio (notify-send; en macOS, osascript; en Windows, nada).
+fn notify(title: &str, body: &str) {
+    let mut c = if cfg!(target_os = "macos") {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut c = Command::new("osascript");
+        c.arg("-e").arg(format!("display notification \"{}\" with title \"{}\"", esc(body), esc(title)));
+        c
+    } else if have("notify-send") {
+        let mut c = Command::new("notify-send");
+        c.args(["-a", "Cid", "-i", "cid", title, body]);
+        c
+    } else {
+        return;
+    };
+    let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
 /// La orden que da formato a un fichero por la entrada estándar.
 fn formatter(path: &Path) -> Option<(String, Vec<String>)> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
@@ -419,10 +446,18 @@ impl App {
                     self.actions.push(a);
                 }
             }
-            match code {
-                Some(0) => self.say(format!("{} {}", self.output.title, tr("terminó bien")), false),
-                Some(c) => self.say(format!("{} {} ({c}) · {} {errors}", self.output.title, tr("falló"), tr("referencias:")), true),
-                None => self.say(format!("{} {}", self.output.title, tr("se detuvo")), true),
+            let took = self.output.took.as_secs_f32();
+            let time = crate::tasks::duration(took);
+            let msg = match code {
+                Some(0) => format!("{} {} · {time}", self.output.title, tr("terminó bien")),
+                Some(c) => format!("{} {} ({c}) · {time} · {} {errors}", self.output.title, tr("falló"), tr("referencias:")),
+                None => format!("{} {}", self.output.title, tr("se detuvo")),
+            };
+            self.say(msg.clone(), code != Some(0));
+            // Larga y con Cid detrás: un aviso del escritorio.
+            let focused = self.ctx.input(|i| i.viewport().focused).unwrap_or(true);
+            if self.settings.notify_tasks && took >= 10.0 && !focused && code.is_some() {
+                notify(&format!("Cid · {}", if code == Some(0) { tr("Tarea terminada") } else { tr("La tarea ha fallado") }), &msg);
             }
         }
     }

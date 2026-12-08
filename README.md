@@ -264,7 +264,11 @@ ruta en `CID_JS_DEBUG`).
 - **Tareas** (`F5` repite la última): las del proyecto primero
   (`.cid/tareas.toml` y `.vscode/tasks.json`) y luego lo que detecta: cargo,
   make, npm/pnpm/yarn, cmake, meson, go y pytest. La salida va a la pestaña
-  «Salida», con los `fichero:línea` pulsables. En `.cid/tareas.toml`:
+  «Salida», con los `fichero:línea` pulsables, y el tiempo que ha tardado.
+  Con la salida escondida, la barra de abajo enseña la tarea en marcha y su
+  cronómetro (clic: verla); si tarda más de 10 s y Cid no está delante, un
+  aviso del escritorio al acabar (`notify-send`; se quita en Ajustes). En
+  `.cid/tareas.toml`:
 
   ```toml
   [[tarea]]

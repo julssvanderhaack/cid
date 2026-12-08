@@ -107,7 +107,7 @@ pub fn words(line: &str, scope: Scope) -> Vec<(usize, usize, String)> {
 
 /// El diccionario personal.
 fn personal() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("cid/palabras.dic"))
 }
 

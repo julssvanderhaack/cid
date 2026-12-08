@@ -1033,7 +1033,7 @@ impl App {
 }
 
 pub fn expand_home(path: &str) -> String {
-    match (path.strip_prefix('~'), std::env::var("HOME")) {
+    match (path.strip_prefix('~'), crate::fsutil::home_var()) {
         (Some(rest), Ok(home)) => format!("{home}{rest}"),
         _ => path.to_string(),
     }

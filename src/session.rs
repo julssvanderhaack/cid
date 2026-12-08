@@ -37,7 +37,7 @@ struct Session {
 fn dir_for(root: &Path) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".local/state")))?;
     // Un nombre estable para la carpeta: FNV-1a de su ruta.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in root.to_string_lossy().bytes() {
@@ -51,7 +51,19 @@ fn dir_for(root: &Path) -> Option<PathBuf> {
 
 /// Si el proceso que dejó el cerrojo sigue vivo (y es otro Cid).
 fn lock_alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.contains("cid"))
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.contains("cid"));
+    }
+    // Sin /proc: que el proceso exista basta.
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// Un fichero abierto en otra ventana: la sesión es una sola, la de la

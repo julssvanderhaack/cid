@@ -2191,7 +2191,7 @@ impl App {
 
 /// La ruta con ~ en lugar de la carpeta personal.
 pub fn short_path(path: &str) -> String {
-    match std::env::var("HOME") {
+    match crate::fsutil::home_var() {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
         _ => path.to_string(),
     }

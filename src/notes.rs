@@ -47,7 +47,7 @@ pub struct Notes {
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     let d = base.join("cid/notas");
     // Como open_path: con la ruta real, para que las rutas coincidan.

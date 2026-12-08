@@ -123,7 +123,7 @@ fn when_text(t: Option<SystemTime>) -> String {
 
 fn places(root: &Path, recent: &[String]) -> Vec<(String, PathBuf, bool)> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = crate::fsutil::home().map(PathBuf::from) {
         out.push((tr("Inicio").into_owned(), home.clone(), false));
         for (label, names) in [("Escritorio", ["Escritorio", "Desktop"]), ("Documentos", ["Documentos", "Documents"]), ("Descargas", ["Descargas", "Downloads"])] {
             if let Some(p) = names.iter().map(|n| home.join(n)).find(|p| p.is_dir()) {

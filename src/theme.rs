@@ -289,7 +289,7 @@ fn omarchy_theme(dir: &std::path::Path) -> Option<Theme> {
 /// sistema (/usr/share/omarchy/themes); si se llaman igual, gana el del usuario.
 pub fn omarchy() -> Vec<Theme> {
     let mut dirs = Vec::new();
-    if let Some(h) = std::env::var_os("HOME") {
+    if let Some(h) = crate::fsutil::home() {
         dirs.push(std::path::PathBuf::from(h).join(".config/omarchy/themes"));
     }
     dirs.push("/usr/share/omarchy/themes".into());

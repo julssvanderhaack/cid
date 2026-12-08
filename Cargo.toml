@@ -23,9 +23,6 @@ regex = "1"
 similar = "2"
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
-wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [profile.dev]
 opt-level = 1
@@ -40,3 +37,9 @@ strip = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Soltar ficheros y el pellizco, directamente con Wayland (ver filedrop.rs).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

@@ -20,11 +20,19 @@ mod editor;
 mod explorer;
 mod emmet;
 mod filedialog;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod filedrop;
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[path = "nowayland.rs"]
 mod filedrop;
 mod files;
 mod fold;
 mod fonts;
 mod fsutil;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod gestures;
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[path = "nowayland.rs"]
 mod gestures;
 mod procs;
 mod keys;

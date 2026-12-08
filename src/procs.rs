@@ -48,6 +48,7 @@ pub fn kill_tree(child: &mut Child) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn stops_grandchildren() {
         let dir = std::env::temp_dir().join(format!("cid-procs-{}", std::process::id()));

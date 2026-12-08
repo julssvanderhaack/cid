@@ -15,7 +15,7 @@ const MAX_SIZE: usize = 4 << 20;
 fn base() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".local/state")))?;
     Some(state.join("cid").join("historial"))
 }
 

@@ -73,9 +73,7 @@ pub fn lldb_dap() -> Option<&'static str> {
     ["lldb-dap", "lldb-vscode"].into_iter().find(|t| have(t))
 }
 
-fn have(tool: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(tool).is_file()))
-}
+use crate::fsutil::have;
 
 /// El servidor DAP de js-debug (`dapDebugServer.js`): en `CID_JS_DEBUG`, en
 /// `~/.local/share/cid/js-debug/` o donde lo deja Mason.
@@ -86,7 +84,7 @@ pub fn js_debug() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let home = PathBuf::from(crate::fsutil::home()?);
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
     [
         data.join("cid/js-debug/src/dapDebugServer.js"),

@@ -186,9 +186,7 @@ pub fn detect(root: &Path) -> Vec<(String, String)> {
     out
 }
 
-fn have(tool: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(tool).is_file()))
-}
+use crate::fsutil::have;
 
 /// La orden que da formato a un fichero por la entrada estándar.
 fn formatter(path: &Path) -> Option<(String, Vec<String>)> {
@@ -298,9 +296,7 @@ impl App {
         }
         let root = self.root.clone();
         let (tx, rx) = channel();
-        let child = crate::procs::own_group(&mut Command::new("sh"))
-            .arg("-c")
-            .arg(&cmd)
+        let child = crate::procs::own_group(&mut crate::fsutil::shell(&cmd))
             .current_dir(&root)
             .env("CARGO_TERM_COLOR", "never")
             .env("TERM", "dumb")

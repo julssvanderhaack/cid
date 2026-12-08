@@ -27,9 +27,7 @@ pub struct Tests {
     pub running: Option<(PathBuf, Vec<String>)>,
 }
 
-fn have(tool: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(tool).is_file()))
-}
+use crate::fsutil::have;
 
 /// El nombre de una función tras `fn` / `def` / `func`.
 fn ident_after(s: &str, kw: &str) -> Option<String> {

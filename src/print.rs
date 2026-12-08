@@ -156,7 +156,7 @@ pub fn to_html(title: &str, text: &str, syntax: Option<&syntect::parsing::Syntax
 }
 
 fn chromium() -> Option<&'static str> {
-    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave"].into_iter().find(|b| Command::new("which").arg(b).output().is_ok_and(|o| o.status.success()))
+    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave"].into_iter().find(|b| crate::fsutil::have(b))
 }
 
 fn html_to_pdf(html: &Path, pdf: &Path) -> Result<(), String> {

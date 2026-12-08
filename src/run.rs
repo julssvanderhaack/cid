@@ -53,9 +53,7 @@ pub fn q(p: impl AsRef<std::ffi::OsStr>) -> String {
     format!("\"{}\"", p.as_ref().to_string_lossy().replace('"', ""))
 }
 
-fn have(tool: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(tool).is_file()))
-}
+use crate::fsutil::have;
 
 /// El intérprete de la primera línea (`#!/usr/bin/env python3` → «/usr/bin/env python3»).
 fn shebang(path: &Path) -> Option<String> {

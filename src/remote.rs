@@ -185,7 +185,7 @@ impl RemoteConn {
 
 /// Los `Host` de ~/.ssh/config (sin comodines).
 pub fn ssh_config_hosts() -> Vec<String> {
-    let Some(home) = std::env::var_os("HOME") else { return vec![] };
+    let Some(home) = crate::fsutil::home() else { return vec![] };
     let Ok(text) = std::fs::read_to_string(PathBuf::from(home).join(".ssh/config")) else { return vec![] };
     let mut out = Vec::new();
     for l in text.lines() {
@@ -204,7 +204,7 @@ pub fn ssh_config_hosts() -> Vec<String> {
 fn cache_path(conn: &RemoteConn, path: &str) -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     let host: String = conn.host.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     // Solo los componentes normales: un nombre con «..» que mande el servidor

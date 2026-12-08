@@ -105,7 +105,7 @@ impl Vars<'_> {
             "fileDirname" => s(file?.parent()?),
             "relativeFile" => rel(file?),
             "relativeFileDirname" => rel(file?.parent()?),
-            "userHome" => std::env::var("HOME").ok()?,
+            "userHome" => crate::fsutil::home_var().ok()?,
             "pathSeparator" => std::path::MAIN_SEPARATOR.to_string(),
             n => match n.strip_prefix("env:") {
                 Some(v) => std::env::var(v).unwrap_or_default(),

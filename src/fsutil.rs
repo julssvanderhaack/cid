@@ -3,6 +3,38 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// La carpeta personal: `HOME` y, en Windows, `USERPROFILE`.
+pub fn home() -> Option<std::ffi::OsString> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).or_else(|| std::env::var_os("USERPROFILE"))
+}
+
+/// La carpeta personal como texto.
+pub fn home_var() -> Result<String, std::env::VarError> {
+    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
+}
+
+/// Si hay un programa con ese nombre en el PATH (en Windows, también con .exe, .cmd o .bat).
+pub fn have(tool: &str) -> bool {
+    let exts: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| exts.iter().any(|e| d.join(format!("{tool}{e}")).is_file())))
+}
+
+/// Una orden de shell: `sh -c` (en Windows, `cmd /C`).
+pub fn shell(cmd: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(cmd);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(cmd);
+        c
+    }
+}
+
 /// Si conviene escribir encima en vez de sustituir: con enlaces duros o con
 /// otro dueño, sustituirlo rompería los enlaces o cambiaría el dueño.
 #[cfg(unix)]

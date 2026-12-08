@@ -108,7 +108,7 @@ pub struct AgentState {
 
 /// La carpeta donde Claude Code guarda las conversaciones de `root`.
 fn project_dir(root: &Path) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = crate::fsutil::home()?;
     let enc: String = root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     Some(PathBuf::from(home).join(".claude/projects").join(enc))
 }
@@ -252,7 +252,7 @@ fn now_secs() -> i64 {
 
 fn scan_usage() -> UsageStats {
     let mut st = UsageStats::default();
-    let Some(home) = std::env::var_os("HOME") else { return st };
+    let Some(home) = crate::fsutil::home() else { return st };
     let base = PathBuf::from(home).join(".claude/projects");
     let now = now_secs();
     let week_ago = SystemTime::now() - Duration::from_secs(7 * 86400);
@@ -303,7 +303,7 @@ fn scan_usage() -> UsageStats {
 
 fn load_models() -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = crate::fsutil::home() {
         let dir = PathBuf::from(home).join(".claude/cache/model-catalog");
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {

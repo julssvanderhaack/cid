@@ -152,6 +152,7 @@ impl App {
             FileMode::OpenFolder => "Abrir carpeta",
             FileMode::SaveAs => "Guardar como",
             FileMode::Export(crate::print::Export::Html) => "Exportar a HTML",
+            FileMode::Export(crate::print::Export::Markdown) => "Exportar a Markdown",
             FileMode::Export(_) => "Exportar a PDF",
             FileMode::Image => "Insertar una imagen",
         };
@@ -513,7 +514,7 @@ impl App {
             }
             FileMode::Export(what) => {
                 let mut p = accept.remove(0);
-                let ext = if what == crate::print::Export::Html { "html" } else { "pdf" };
+                let ext = what.ext();
                 if p.extension().is_none_or(|e| !e.eq_ignore_ascii_case(ext)) {
                     p.set_extension(ext);
                 }

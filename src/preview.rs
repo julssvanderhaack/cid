@@ -642,7 +642,7 @@ pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &
     let at = ui.cursor().min;
     let clip = ui.clip_rect();
     let p = ui.painter().with_clip_rect(clip);
-    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None };
+    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, heads: vec![] };
     let end = cx.blocks(blocks, at.x, w, at.y, false);
     let links = std::mem::take(&mut cx.links);
     // El último bloque deja aire debajo: aquí sobra.
@@ -685,6 +685,41 @@ pub struct PreviewState {
     cur: Option<f32>,
     /// Ctrl++ / Ctrl+-: el tamaño de la letra.
     pub zoom: f32,
+    /// La línea del cursor en el código, para ir a esa parte (vista al lado).
+    pub follow: Option<usize>,
+    followed: Option<usize>,
+    /// Las líneas de los títulos en el código, cuántas hay, y dónde ha quedado cada título.
+    src_heads: Vec<usize>,
+    src_lines: usize,
+    heads: Vec<f32>,
+}
+
+/// Las líneas de los títulos de Markdown (`# …`), sin contar los bloques de código.
+fn heading_lines(src: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut fence: Option<&str> = None;
+    for (i, l) in src.lines().enumerate() {
+        let t = l.trim_start();
+        if l.len() - t.len() > 3 {
+            continue;
+        }
+        for f in ["```", "~~~"] {
+            if t.starts_with(f) {
+                fence = match fence {
+                    Some(open) if open == f => None,
+                    None => Some(f),
+                    other => other,
+                };
+            }
+        }
+        if fence.is_none() {
+            let hashes = t.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes) && t[hashes..].chars().next().is_none_or(|c| c == ' ' || c == '\t') {
+                out.push(i);
+            }
+        }
+    }
+    out
 }
 
 /// Dónde está `needle` en `hay`, en bytes de `hay`.
@@ -798,6 +833,8 @@ struct Cx<'a> {
     find: Option<(String, bool)>,
     hits: Vec<f32>,
     cur: Option<f32>,
+    /// Dónde ha quedado cada título.
+    heads: Vec<f32>,
 }
 
 impl Cx<'_> {
@@ -882,6 +919,7 @@ impl Cx<'_> {
                         id = format!("{id}-{n}");
                     }
                     self.anchors.push((id, y - self.origin));
+                    self.heads.push(y - self.origin);
                     y += size * if self.compact { 0.3 } else if *level <= 2 { 0.9 } else { 0.6 };
                     let h = self.text(runs, size * scale, true, t.fg, x, y, w);
                     y += h;
@@ -1025,6 +1063,11 @@ impl PreviewState {
             hits: vec![],
             cur: None,
             zoom: 1.0,
+            follow: None,
+            followed: None,
+            src_heads: vec![],
+            src_lines: 0,
+            heads: vec![],
         }
     }
 
@@ -1045,6 +1088,8 @@ impl PreviewState {
         if self.version != Some(version) {
             let src = source();
             self.blocks = if self.html { html_blocks(&src) } else { markdown_blocks(&src) };
+            self.src_heads = if self.html { vec![] } else { heading_lines(&src) };
+            self.src_lines = src.lines().count().max(1);
             self.version = Some(version);
         }
         let t = &lk.t;
@@ -1083,11 +1128,28 @@ impl PreviewState {
         let blocks = std::mem::take(&mut self.blocks);
         let top = rect.top() + 22.0 - self.scroll;
         let find = (!self.find.is_empty()).then(|| (self.find.clone(), self.find_ignore_case));
-        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur };
+        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, heads: vec![] };
         let end = cx.blocks(&blocks, x, w, top, false);
         let links = std::mem::take(&mut cx.links);
         self.anchors = std::mem::take(&mut cx.anchors);
         self.hits = std::mem::take(&mut cx.hits);
+        self.heads = std::mem::take(&mut cx.heads);
+        // Ir a la parte del cursor: entre los títulos de antes y de después.
+        if self.follow.is_some() && self.follow != self.followed {
+            let l = self.follow.unwrap_or(0);
+            self.followed = self.follow;
+            let height = end - top;
+            let target = if !self.src_heads.is_empty() && self.src_heads.len() == self.heads.len() {
+                let k = self.src_heads.partition_point(|&h| h <= l);
+                let (l0, y0) = if k == 0 { (0, 0.0) } else { (self.src_heads[k - 1], self.heads[k - 1]) };
+                let (l1, y1) = if k < self.heads.len() { (self.src_heads[k], self.heads[k]) } else { (self.src_lines, height) };
+                y0 + (y1 - y0) * (l - l0) as f32 / (l1.saturating_sub(l0)).max(1) as f32
+            } else {
+                height * l as f32 / self.src_lines.max(1) as f32
+            };
+            self.scroll = (target - rect.height() * 0.3).max(0.0);
+            ui.ctx().request_repaint();
+        }
         // F3: a la siguiente coincidencia (o la anterior), dando la vuelta.
         if let Some(fwd) = self.step.take() {
             let from = self.cur.unwrap_or(self.scroll + if fwd { -1.0 } else { rect.height() });

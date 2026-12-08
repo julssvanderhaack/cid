@@ -652,6 +652,7 @@ impl App {
                         changed |= check(ui, &mut y, "crumbs", "Ruta y símbolos sobre el editor", &mut st.breadcrumbs);
                         changed |= check(ui, &mut y, "colors", "Muestras de los colores (#hex, rgb)", &mut st.css_colors);
                         changed |= check(ui, &mut y, "rainbow", "Cada pareja de paréntesis de un color", &mut st.rainbow);
+                        changed |= check(ui, &mut y, "preview_follow", "La vista previa al lado sigue al cursor", &mut st.preview_follow);
                         changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
                     }
                     1 => {
@@ -1064,6 +1065,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Se ve en el editor", "Ruta y símbolos sobre el editor"),
     (0, "Se ve en el editor", "Muestras de los colores (#hex, rgb)"),
     (0, "Se ve en el editor", "Cada pareja de paréntesis de un color"),
+    (0, "Se ve en el editor", "La vista previa al lado sigue al cursor"),
     (0, "Se ve en el editor", "Tipos deducidos al final de la línea (servidor de lenguaje)"),
     (1, "Líneas largas", "Líneas largas"),
     (1, "Líneas largas", "Ajustarlas al ancho de la ventana"),

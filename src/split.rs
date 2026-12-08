@@ -165,7 +165,9 @@ impl App {
                 }
                 let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                 let buf = &doc.buf;
+                let caret_line = buf.line_of(doc.caret);
                 if let Some((_, pv)) = self.split.preview.as_mut() {
+                    pv.follow = self.settings.preview_follow.then_some(caret_line);
                     (_, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                 }
             }

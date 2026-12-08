@@ -339,12 +339,16 @@ impl App {
                 MenuItem::new("Historial local…", "", Action::LocalHistory).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),
                 MenuItem::sub(
                     "Imprimir y exportar",
-                    if self.doc().is_some_and(|d| !d.is_media()) {
-                        vec![
+                    if self.doc().is_some_and(|d| !d.is_media() || d.note.is_some()) {
+                        let mut v = vec![
                             MenuItem::new("Imprimir…", "", Action::Export(crate::print::Export::Print)),
                             MenuItem::new("Exportar a PDF", "", Action::Export(crate::print::Export::Pdf)),
                             MenuItem::new("Exportar a HTML", "", Action::Export(crate::print::Export::Html)),
-                        ]
+                        ];
+                        if self.doc().is_some_and(|d| d.note.is_some()) {
+                            v.push(MenuItem::new("Exportar a Markdown", "", Action::Export(crate::print::Export::Markdown)));
+                        }
+                        v
                     } else {
                         vec![]
                     },

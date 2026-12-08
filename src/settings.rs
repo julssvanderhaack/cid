@@ -59,6 +59,8 @@ pub struct Settings {
     pub inlay_hints: bool,
     /// Cada pareja de paréntesis de un color.
     pub rainbow: bool,
+    /// La vista previa al lado va a la parte donde está el cursor.
+    pub preview_follow: bool,
     /// Cambiar a la vez la etiqueta de apertura y la de cierre.
     pub linked_tags: bool,
     pub emmet: bool,
@@ -138,6 +140,7 @@ impl Default for Settings {
             inline_blame: false,
             inlay_hints: true,
             rainbow: true,
+            preview_follow: true,
             linked_tags: true,
             emmet: true,
             autosave: false,

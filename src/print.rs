@@ -13,6 +13,18 @@ pub enum Export {
     Html,
     Pdf,
     Print,
+    /// Solo para las notas.
+    Markdown,
+}
+
+impl Export {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Export::Html => "html",
+            Export::Markdown => "md",
+            _ => "pdf",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -181,18 +193,23 @@ impl App {
     /// La ventanita para elegir la carpeta y el nombre del fichero exportado.
     pub fn export_dialog(&mut self, what: Export) {
         let Some(d) = self.doc() else { return };
-        if d.is_media() {
+        if d.is_media() && d.note.is_none() {
             return;
         }
         let stem = d.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.name.clone());
-        let dir = d.path.as_ref().and_then(|p| p.parent()).filter(|_| d.remote.is_none()).map(Path::to_path_buf).unwrap_or_else(|| self.root.clone());
-        let ext = if what == Export::Html { "html" } else { "pdf" };
+        // Una nota: a la carpeta del proyecto, no a la de las notas.
+        let dir = d.path.as_ref().and_then(|p| p.parent()).filter(|_| d.remote.is_none() && d.note.is_none()).map(Path::to_path_buf).unwrap_or_else(|| self.root.clone());
+        let ext = what.ext();
         let name = free_name(&dir, &stem, ext).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.dialog = Some(crate::dialogs::Dialog::file(crate::dialogs::FileMode::Export(what), dir, name));
     }
 
     pub fn export_doc(&mut self, what: Export, to: Option<PathBuf>) {
         let Some(d) = self.doc() else { return };
+        if d.note.is_some() {
+            self.export_note(what, to);
+            return;
+        }
         if d.is_media() {
             return;
         }
@@ -275,5 +292,68 @@ mod tests {
         assert!(h.contains("<span class=\"n\">1</span>") && h.contains("&lt;") && h.contains("color:#"));
         let m = to_html("a.md", "# Hola\n\n*x*", None, &set, true);
         assert!(m.contains("<h1>Hola</h1>") && m.contains("<em>x</em>"));
+    }
+}
+
+impl App {
+    /// Una nota: tal como se ve (HTML o PDF) o en Markdown.
+    fn export_note(&mut self, what: Export, to: Option<PathBuf>) {
+        let Some(nv) = self.doc().and_then(|d| d.note.as_ref()) else { return };
+        let page = nv.page.clone();
+        let src = nv.path.clone();
+        let stem = src.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "nota".into());
+        let say_done = |app: &mut App, r: std::io::Result<()>, p: &Path| match r {
+            Ok(()) => app.say(format!("{} {}", tr("Exportado a"), crate::chrome::short_path(&p.to_string_lossy())), false),
+            Err(e) => app.say(format!("{}: {e}", p.display()), true),
+        };
+        match what {
+            Export::Markdown | Export::Html => {
+                let p = to.unwrap_or_else(|| free_name(&self.root, &stem, what.ext()));
+                let text = if what == Export::Markdown { crate::rich::html::page_markdown(&page) } else { crate::rich::html::page_html(&page) };
+                let r = std::fs::write(&p, text);
+                say_done(self, r, &p);
+            }
+            Export::Pdf | Export::Print => {
+                let html = crate::rich::html::page_html(&page);
+                // Junto a la nota, para que se vean sus imágenes.
+                let dir = src.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+                let root = self.root.clone();
+                let printer = self.settings.printer.clone();
+                let (tx, rx) = channel();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let tmp = dir.join(format!(".cid-export-{}.html", std::process::id()));
+                    let r = (|| {
+                        std::fs::write(&tmp, html).map_err(|e| e.to_string())?;
+                        let pdf = match (&to, what) {
+                            (Some(p), _) => p.clone(),
+                            (None, Export::Pdf) => free_name(&root, &stem, "pdf"),
+                            _ => std::env::temp_dir().join(format!("cid-print-{}-{stem}.pdf", std::process::id())),
+                        };
+                        let r = html_to_pdf(&tmp, &pdf);
+                        let _ = std::fs::remove_file(&tmp);
+                        r?;
+                        if what == Export::Pdf {
+                            return Ok(format!("{} {}", tr("PDF en"), crate::chrome::short_path(&pdf.to_string_lossy())));
+                        }
+                        let mut lp = Command::new("lp");
+                        if !printer.trim().is_empty() {
+                            lp.args(["-d", printer.trim()]);
+                        }
+                        let out = lp.arg(&pdf).output().map_err(|e| format!("lp: {e}"))?;
+                        let _ = std::fs::remove_file(&pdf);
+                        if out.status.success() {
+                            Ok(format!("{} {}", tr("Enviado a la impresora:"), String::from_utf8_lossy(&out.stdout).trim()))
+                        } else {
+                            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                        }
+                    })();
+                    let _ = tx.send(r);
+                    ctx.request_repaint();
+                });
+                self.print.rx.push(rx);
+                self.say(if what == Export::Pdf { "Haciendo el PDF…" } else { "Preparando la impresión…" }, false);
+            }
+        }
     }
 }

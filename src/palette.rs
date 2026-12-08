@@ -160,6 +160,32 @@ impl App {
             MenuItem::new("Tus propios esqueletos (snippets.toml)", "", Action::EditSnippets),
         ];
         flatten(&more, "", &mut items);
+        // Ejecutar, tareas, lanzadores y pruebas.
+        if let Some(m) = self.run_menu(at) {
+            flatten(&m.items, &tr("Ejecutar"), &mut items);
+        }
+        let file = self.doc().and_then(|d| d.path.clone());
+        for t in crate::launch::tasks(&self.root, file.as_deref()) {
+            items.push((format!("{} › {}\t{}", tr("Tarea"), t.name, t.cmd), Action::RunTask(t.name, t.cmd)));
+        }
+        for l in crate::launch::launches(&self.root, file.as_deref()) {
+            items.push((format!("{} › {}", tr("Depurar"), l.cfg.name), Action::DebugWith(Box::new(l.cfg), l.before)));
+        }
+        items.push((tr("Tareas").into_owned() + "\tF5", Action::Tasks));
+        if !self.doc_tests().is_empty() {
+            flatten(&[MenuItem::new("Ejecutar esta prueba", "", Action::RunTest(None)), MenuItem::new("Ejecutar las pruebas del fichero", "", Action::RunFileTests)], "", &mut items);
+        }
+        // Y cualquier orden con atajo que aún no esté.
+        let label = |s: &str| s.split('\t').next().unwrap_or("").rsplit(" › ").next().unwrap_or("").to_string();
+        let have: std::collections::HashSet<String> = items.iter().map(|(l, _)| label(l)).collect();
+        let rest: Vec<MenuItem> = crate::keys::COMMANDS
+            .iter()
+            .filter(|c| !have.contains(tr(c.name).trim_end_matches('…')))
+            .map(|c| MenuItem::new(c.name, c.keys, (c.action)()))
+            .collect();
+        flatten(&rest, "", &mut items);
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|(l, _)| seen.insert(l.clone()));
         self.dialog = Some(Dialog::picker_raw(&tr("Órdenes"), items));
     }
 }

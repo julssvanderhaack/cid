@@ -162,6 +162,110 @@ pre{background:#f2f2f2;padding:2px 6px;margin:0;font-family:'JetBrains Mono',mon
 table{border-collapse:collapse;margin:.4em 0}td{border:1px solid #aaa;padding:4px 8px;vertical-align:top;min-width:4em}\
 .img img{max-width:100%}hr{border:0;border-top:1px solid #bbb}";
 
+/// Los trozos de un párrafo en Markdown (negrita, cursiva, tachado, código, enlaces).
+fn runs_markdown(runs: &[super::model::Run]) -> String {
+    let mut out = String::new();
+    for r in runs {
+        if r.text.is_empty() {
+            continue;
+        }
+        let mut t = if r.st.code {
+            format!("`{}`", r.text)
+        } else {
+            r.text.replace('\\', "\\\\").replace('*', "\\*").replace('_', "\\_").replace('`', "\\`")
+        };
+        if !r.st.code {
+            // Los espacios de los bordes, fuera de las marcas.
+            let lead = t.len() - t.trim_start().len();
+            let trail = t.len() - t.trim_end().len();
+            let core = t.trim().to_string();
+            if !core.is_empty() {
+                let mut c = core;
+                if r.st.s {
+                    c = format!("~~{c}~~");
+                }
+                if r.st.i {
+                    c = format!("*{c}*");
+                }
+                if r.st.b {
+                    c = format!("**{c}**");
+                }
+                t = format!("{}{c}{}", " ".repeat(lead), " ".repeat(trail));
+            }
+        }
+        if !r.st.link.is_empty() {
+            t = format!("[{t}]({})", r.st.link);
+        }
+        out.push_str(&t);
+    }
+    out
+}
+
+/// Una nota en Markdown: títulos, listas, casillas, citas, código, tablas e imágenes.
+pub fn page_markdown(page: &Page) -> String {
+    let mut out = String::new();
+    let mut prev: Option<Kind> = None;
+    let mut number = 0;
+    for b in &page.blocks {
+        let kind = if let Block::Text(p) = b { Some(p.kind) } else { None };
+        let list = |k: Option<Kind>| matches!(k, Some(Kind::Bullet | Kind::Number | Kind::Todo(_)));
+        // Una línea en blanco entre bloques, salvo dentro de una lista, una cita o el código.
+        let joined = (list(prev) && list(kind)) || (prev == Some(Kind::Quote) && kind == Some(Kind::Quote)) || (prev == Some(Kind::Code) && kind == Some(Kind::Code));
+        if prev == Some(Kind::Code) && kind != Some(Kind::Code) {
+            out.push_str("```\n");
+        }
+        if !out.is_empty() && !joined {
+            out.push('\n');
+        }
+        if kind != Some(Kind::Number) {
+            number = 0;
+        }
+        match b {
+            Block::Text(p) => {
+                let pad = "  ".repeat(p.indent as usize);
+                let body = runs_markdown(&p.runs);
+                match p.kind {
+                    Kind::Title => out.push_str(&format!("# {}\n", body.trim())),
+                    Kind::H1 => out.push_str(&format!("## {}\n", body.trim())),
+                    Kind::H2 => out.push_str(&format!("### {}\n", body.trim())),
+                    Kind::H3 => out.push_str(&format!("#### {}\n", body.trim())),
+                    Kind::P => out.push_str(&format!("{body}\n")),
+                    Kind::Bullet => out.push_str(&format!("{pad}- {body}\n")),
+                    Kind::Number => {
+                        number += 1;
+                        out.push_str(&format!("{pad}{number}. {body}\n"));
+                    }
+                    Kind::Todo(done) => out.push_str(&format!("{pad}- [{}] {body}\n", if done { "x" } else { " " })),
+                    Kind::Quote => out.push_str(&format!("> {body}\n")),
+                    Kind::Code => {
+                        if prev != Some(Kind::Code) {
+                            out.push_str("```\n");
+                        }
+                        out.push_str(&p.text());
+                        out.push('\n');
+                    }
+                }
+            }
+            Block::Rule => out.push_str("---\n"),
+            Block::Image(i) => out.push_str(&format!("![]({})\n", i.src)),
+            Block::Table(t) => {
+                let cell = |p: &super::model::Para| runs_markdown(&p.runs).replace('|', "\\|").replace('\n', " ");
+                for (r, row) in t.rows.iter().enumerate() {
+                    out.push_str(&format!("| {} |\n", row.iter().map(cell).collect::<Vec<_>>().join(" | ")));
+                    if r == 0 {
+                        out.push_str(&format!("|{}\n", " --- |".repeat(row.len())));
+                    }
+                }
+            }
+        }
+        prev = kind;
+    }
+    if prev == Some(Kind::Code) {
+        out.push_str("```\n");
+    }
+    out
+}
+
 pub fn page_html(page: &Page) -> String {
     let title = page.title();
     let mut out = format!(
@@ -876,6 +980,17 @@ pub fn fragment_from_html(s: &str) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_to_markdown() {
+        let html = page_html(&page_from_html("<h1 class=\"title\">Lista de la compra</h1><p>Hay <b>que</b> ir <a href=\"https://x.org\">hoy</a></p><ul><li>pan</li><li>leche</li></ul><p><input type=\"checkbox\" checked>hecho</p><p><input type=\"checkbox\">pendiente</p><pre>a = 1</pre><pre>b = 2</pre><table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>"));
+        let md = page_markdown(&page_from_html(&html));
+        assert!(md.starts_with("# Lista de la compra\n"), "{md}");
+        assert!(md.contains("Hay **que** ir [hoy](https://x.org)"), "{md}");
+        assert!(md.contains("- pan\n- leche\n- [x] hecho\n- [ ] pendiente\n"), "{md}");
+        assert!(md.contains("```\na = 1\nb = 2\n```\n"), "{md}");
+        assert!(md.contains("| A | B |\n| --- | --- |\n| 1 | 2 |\n"), "{md}");
+    }
 
     #[test]
     fn entities_next_to_accents() {

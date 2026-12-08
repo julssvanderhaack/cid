@@ -72,6 +72,10 @@ pub struct Settings {
     pub save_before_task: bool,
     /// Un aviso del escritorio al acabar una tarea larga (si Cid no está delante).
     pub notify_tasks: bool,
+    /// Los ficheros nuevos del explorador salen con su plantilla.
+    pub templates: bool,
+    /// La licencia de la cabecera (SPDX: «MIT», «GPL-3.0-or-later»); vacía, sin cabecera.
+    pub license: String,
     // Claude: modelo («» el de la CLI), permisos, contexto, programa y ancho del panel.
     pub agent_model: String,
     pub agent_permission: String,
@@ -150,6 +154,8 @@ impl Default for Settings {
             agent_panel: true,
             save_before_task: true,
             notify_tasks: true,
+            templates: true,
+            license: String::new(),
             agent_model: String::new(),
             agent_permission: "acceptEdits".into(),
             agent_context: true,

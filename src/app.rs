@@ -1712,11 +1712,15 @@ impl App {
                     if let Some(parent) = p.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    match std::fs::write(&p, "") {
+                    let tpl = if self.settings.templates { crate::templates::for_new(&p, &self.settings.license) } else { None };
+                    match std::fs::write(&p, tpl.as_ref().map(|t| t.0.as_str()).unwrap_or("")) {
                         Ok(()) => {
                             self.explorer.refresh();
                             self.explorer.expanded.insert(dir);
                             self.open_path(&p);
+                            if let (Some((_, at)), Some(d)) = (tpl, self.doc_mut()) {
+                                d.set_caret(at.min(d.buf.len_chars()), false);
+                            }
                         }
                         Err(e) => self.say(format!("No se pudo crear: {e}"), true),
                     }

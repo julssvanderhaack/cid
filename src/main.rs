@@ -65,6 +65,7 @@ mod spell;
 mod split;
 mod syntax;
 mod tasks;
+mod templates;
 mod testrun;
 mod terminal;
 mod theme;

@@ -693,6 +693,17 @@ impl App {
                             y += row_h;
                         }
                         y += 6.0;
+                        label(ui, y, "Ficheros nuevos");
+                        changed |= check(ui, &mut y, "templates", "Con su plantilla (el main de C, la guarda de un .h…)", &mut st.templates);
+                        if st.templates {
+                            let fr = Rect::from_min_size(pos2(x_ctl + 28.0, y), vec2(200.0, bh));
+                            if crate::widgets::field(ui, fr, id.with("license"), &mut st.license, "MIT, GPL-3.0-or-later…", &lk, false).changed() {
+                                changed = true;
+                            }
+                            ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("licencia de la cabecera (vacía: sin cabecera)"), ui_font(s * 0.9), lk.t.muted);
+                            y += row_h;
+                        }
+                        y += 6.0;
                         label(ui, y, "Al guardar");
                         changed |= check(ui, &mut y, "trim", "Quitar los espacios del final de las líneas", &mut st.trim_on_save);
                         changed |= check(ui, &mut y, "format", "Dar formato (rustfmt, clang-format, prettier…)", &mut st.format_on_save);
@@ -1090,7 +1101,11 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (1, "Notas", "Notas"),
     (1, "Notas", "Botón de las notas en la barra lateral"),
     (1, "Notas", "Botón para ejecutar, compilar y depurar el fichero"),
+    (1, "Tareas", "Tareas"),
     (1, "Tareas", "Guardar los ficheros antes de una tarea"),
+    (1, "Ficheros nuevos", "Ficheros nuevos"),
+    (1, "Ficheros nuevos", "Con su plantilla (el main de C, la guarda de un .h…)"),
+    (1, "Ficheros nuevos", "licencia de la cabecera (vacía: sin cabecera)"),
     (1, "Tareas", "Avisar en el escritorio cuando acaba una tarea larga (más de 10 s)"),
     (1, "Al salir", "Al salir"),
     (1, "Al salir", "Recordar la sesión, también lo que no se ha guardado"),

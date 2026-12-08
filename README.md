@@ -223,6 +223,14 @@ ruta en `CID_JS_DEBUG`).
 - **F11** (la barra de abajo sigue a la vista): toda la ventana a pantalla completa o solo el editor (con la vista
   partida y la terminal, y si se quiere la barra del agente de IA), según
   Ajustes → Apariencia.
+- **Plantillas de fichero nuevo**: lo que se crea desde el explorador sale
+  con lo de siempre de su lenguaje (el `main` de C, C++, Go, Java, Zig, Ada o
+  Fortran, la guarda de un `.h`, el `#!` de bash, el esqueleto de HTML…) y,
+  si se elige una licencia en Ajustes (`MIT`, `GPL-3.0-or-later`…), una
+  cabecera con ella, el año y el autor (el de git). Las propias, en
+  `~/.config/cid/plantillas/`: `plantilla.<ext>` o el nombre entero
+  (`Makefile`), con `${nombre}`, `${fichero}`, `${fecha}`, `${año}`,
+  `${autor}`, `${licencia}`, `${GUARDA}` y `${cursor}`.
 - **Explorador**: junto a su título, un botón para abrir otra carpeta (o una
   reciente, o la de arriba).
 
@@ -507,6 +515,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/tasks.rs` | Tareas, la salida y dar formato |
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
 | `src/spell.rs` | El corrector ortográfico |
+| `src/templates.rs` | Las plantillas de los ficheros nuevos |
 | `src/cliphist.rs` | El historial de lo copiado |
 | `src/print.rs` | Imprimir y exportar a HTML y PDF (y las notas, a Markdown) |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |

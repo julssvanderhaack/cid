@@ -1,0 +1,38 @@
+[package]
+name = "cid"
+version = "0.5.0"
+edition = "2021"
+description = "Un editor de texto y código ligero escrito en Rust"
+authors = ["Julio Albisua"]
+repository = "https://github.com/julssvanderhaack/cid"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard"] }
+egui = "0.38"
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+alacritty_terminal = "0.26"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+similar = "2"
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

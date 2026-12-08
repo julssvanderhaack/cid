@@ -1,0 +1,210 @@
+//! La sesión de cada carpeta, como Notepad++: al salir (y cada pocos
+//! segundos) se apunta qué ficheros hay abiertos y por dónde iba cada uno, y
+//! el texto de los que tienen cambios sin guardar se copia aparte. Al volver
+//! a abrir la carpeta está todo como se dejó, sin haber preguntado nada.
+//! Vive en ~/.local/state/cid/sessions/<carpeta>/.
+
+use crate::app::App;
+use crate::doc::Doc;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Default)]
+struct SDoc {
+    path: Option<String>,
+    name: String,
+    /// El fichero con el texto sin guardar, si lo hay.
+    backup: Option<String>,
+    caret: usize,
+    top: f32,
+    syntax: Option<String>,
+    preview: bool,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Session {
+    docs: Vec<SDoc>,
+    active: usize,
+    untitled: usize,
+}
+
+fn dir_for(root: &Path) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    // Un nombre estable para la carpeta: FNV-1a de su ruta.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in root.to_string_lossy().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').take(24).collect();
+    Some(base.join("cid").join("sessions").join(format!("{name}-{h:016x}")))
+}
+
+impl App {
+    fn session_key(&self) -> Vec<(u64, u64, usize)> {
+        let mut k: Vec<(u64, u64, usize)> = self.docs.iter().map(|d| (d.id, d.buf.state(), d.caret)).collect();
+        k.push((u64::MAX, self.active as u64, 0));
+        k
+    }
+
+    /// Guarda la sesión si ha cambiado algo desde la última vez.
+    pub fn save_session(&mut self, force: bool) {
+        if !self.settings.restore_session {
+            return;
+        }
+        let key = self.session_key();
+        if !force && key == self.session_saved {
+            return;
+        }
+        let Some(dir) = dir_for(&self.root) else { return };
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let mut keep: Vec<String> = Vec::new();
+        let mut s = Session { active: self.active, untitled: self.untitled, ..Default::default() };
+        for d in &self.docs {
+            if d.diff.is_some() || d.temp {
+                continue; // una comparación o una vista de git no se guardan
+            }
+            let dirty = !d.is_media() && (d.buf.dirty() || (d.path.is_none() && d.buf.len_chars() > 0));
+            let backup = if dirty {
+                let name = format!("backup-{}.txt", d.id);
+                // Solo se reescribe si el texto ha cambiado.
+                let state = (d.id, d.buf.state());
+                if !self.backups_written.contains(&state) || !dir.join(&name).exists() {
+                    if std::fs::write(dir.join(&name), d.buf.text()).is_err() {
+                        continue;
+                    }
+                    self.backups_written.retain(|(id, _)| *id != d.id);
+                    self.backups_written.push(state);
+                }
+                keep.push(name.clone());
+                Some(name)
+            } else {
+                None
+            };
+            if d.path.is_none() && backup.is_none() {
+                continue; // un «sin título» vacío
+            }
+            s.docs.push(SDoc {
+                path: d.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                name: d.name.clone(),
+                backup,
+                caret: d.caret,
+                top: d.top,
+                syntax: d.path.is_none().then(|| self.syn.name(d.syn.syntax).to_string()),
+                preview: d.preview.is_some(),
+            });
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&s) {
+            let _ = std::fs::write(dir.join("session.json"), json);
+        }
+        // Las copias de lo que ya está guardado o cerrado sobran.
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("backup-") && !keep.contains(&n) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        self.session_saved = key;
+    }
+
+    /// Cada pocos segundos, por si el programa se cierra de golpe.
+    pub fn session_tick(&mut self) {
+        if !self.settings.restore_session {
+            return;
+        }
+        if self.session_at.elapsed().as_secs_f32() > 4.0 {
+            self.session_at = std::time::Instant::now();
+            self.save_session(false);
+        }
+        self.ctx.request_repaint_after(std::time::Duration::from_secs(5));
+    }
+
+    /// Abre lo que había la última vez en esta carpeta.
+    pub fn restore_session(&mut self) {
+        if !self.settings.restore_session {
+            return;
+        }
+        let Some(dir) = dir_for(&self.root) else { return };
+        let Ok(json) = std::fs::read_to_string(dir.join("session.json")) else { return };
+        let Ok(s) = serde_json::from_str::<Session>(&json) else { return };
+        self.untitled = self.untitled.max(s.untitled);
+        for sd in s.docs {
+            let backup = sd.backup.as_ref().and_then(|b| std::fs::read_to_string(dir.join(b)).ok());
+            let before = self.docs.len();
+            match &sd.path {
+                Some(p) if Path::new(p).is_file() => self.open_path(Path::new(p)),
+                Some(p) if backup.is_some() => {
+                    // El fichero ya no está, pero su texto sí.
+                    self.new_doc();
+                    let syn = &self.syn;
+                    if let Some(d) = self.docs.last_mut() {
+                        d.set_path(PathBuf::from(p), syn);
+                    }
+                }
+                Some(_) => continue,
+                None if backup.is_some() => {
+                    self.new_doc();
+                    let idx = sd.syntax.as_ref().and_then(|n| self.syn.names.iter().find(|(name, _)| name == n).map(|(_, i)| *i));
+                    if let Some(d) = self.docs.last_mut() {
+                        d.name = sd.name.clone();
+                        if let Some(i) = idx {
+                            d.syn.set_syntax(i);
+                        }
+                    }
+                }
+                None => continue,
+            }
+            let i = if self.docs.len() > before { self.docs.len() - 1 } else { self.active };
+            let Some(d) = self.docs.get_mut(i) else { continue };
+            if d.is_media() {
+                continue;
+            }
+            if let Some(text) = backup {
+                if d.buf.text() != text {
+                    restore_text(d, &text);
+                }
+            }
+            let pos = sd.caret.min(d.buf.len_chars());
+            d.caret = pos;
+            d.anchor = pos;
+            d.top = sd.top;
+            d.reveal = false;
+            if sd.preview {
+                if let Some(html) = d.previewable() {
+                    d.preview = Some(Box::new(crate::preview::PreviewState::new(html)));
+                }
+            }
+        }
+        if !self.docs.is_empty() {
+            self.active = s.active.min(self.docs.len() - 1);
+        }
+        self.say("", false);
+        self.session_saved = self.session_key();
+    }
+}
+
+/// Pone el texto sin guardar encima del que hay en el disco, tocando solo
+/// lo que cambia (así las marcas de línea dicen qué estaba sin guardar).
+fn restore_text(d: &mut Doc, text: &str) {
+    let old = d.buf.text();
+    let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), text.chars().collect());
+    let mut pre = 0;
+    while pre < o.len() && pre < n.len() && o[pre] == n[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < o.len() - pre && suf < n.len() - pre && o[o.len() - 1 - suf] == n[n.len() - 1 - suf] {
+        suf += 1;
+    }
+    let mid: String = n[pre..n.len() - suf].iter().collect();
+    d.buf.break_group();
+    d.replace_range(pre, o.len() - suf, &mid);
+    d.buf.break_group();
+}

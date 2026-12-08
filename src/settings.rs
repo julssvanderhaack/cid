@@ -1,0 +1,173 @@
+//! Los ajustes, en ~/.config/cid/settings.toml. Se guardan al momento.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const RECENT_MAX: usize = 12;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: String,
+    pub font_size: f32,
+    pub ui_font_size: f32,
+    pub corner_radius: f32,
+    pub sidebar: bool,
+    pub sidebar_width: f32,
+    pub terminal_height: f32,
+    pub ignore_case: bool,
+    /// Ajustar las líneas largas al ancho en vez de desplazarlas.
+    pub wrap: bool,
+    /// La tipografía del editor y la de la interfaz (vacío: las que trae Cid).
+    pub font: String,
+    pub ui_font: String,
+    /// Volver a abrir lo de la última vez, con lo que estaba sin guardar.
+    pub restore_session: bool,
+    /// Cerrar solos los paréntesis, corchetes, llaves y comillas.
+    pub auto_pairs: bool,
+    /// Quitar los espacios del final de las líneas al guardar.
+    pub trim_on_save: bool,
+    /// La columna del margen derecho (0: no se dibuja).
+    pub margin: u32,
+    /// El idioma de la interfaz: "es" o "en".
+    pub lang: String,
+    /// La terminal se abre en la carpeta del fichero activo (y no en la del proyecto).
+    pub terminal_in_file_dir: bool,
+    // Lo que se puede quitar si molesta.
+    pub minimap: bool,
+    pub indent_guides: bool,
+    pub sticky_header: bool,
+    pub breadcrumbs: bool,
+    pub css_colors: bool,
+    pub git_gutter: bool,
+    pub inline_blame: bool,
+    pub emmet: bool,
+    pub autosave: bool,
+    pub format_on_save: bool,
+    /// El panel de agentes (Claude): sin él no aparece su icono.
+    pub agent_panel: bool,
+    /// Guardar los ficheros antes de lanzar una tarea.
+    pub save_before_task: bool,
+    // Claude: modelo («» el de la CLI), permisos, contexto, programa y ancho del panel.
+    pub agent_model: String,
+    pub agent_permission: String,
+    pub agent_context: bool,
+    pub agent_cli: String,
+    pub agent_width: f32,
+    /// Las conexiones remotas (ssh).
+    pub remotes: Vec<crate::remote::RemoteConn>,
+    /// El corrector ortográfico y su diccionario.
+    pub spell_check: bool,
+    pub spell_lang: String,
+    /// La impresora de `lp` (vacío: la de por defecto).
+    pub printer: String,
+    /// El adaptador DAP (vacío: gdb -i dap) y lo último depurado.
+    pub debug_adapter: String,
+    pub debug_last: String,
+    /// El botón de las notas en la barra lateral.
+    pub notes: bool,
+    /// Los botones de la barra de arriba: "icon", "text" o "both".
+    pub toolbar_style: String,
+    /// Qué pone F11 a pantalla completa: "window" (todo) o "editor" (solo el editor, la vista partida y la terminal).
+    pub f11_mode: String,
+    /// En «solo el editor», dejar también la barra del agente.
+    pub f11_agent: bool,
+    /// Los colores de las pestañas: código, cabeceras y documentos («#rrggbb»; vacío: los del tema).
+    pub tab_colors: [String; 3],
+    /// El botón de ejecutar / compilar / depurar en la barra de arriba.
+    pub run_button: bool,
+    pub recent_files: Vec<String>,
+    pub recent_folders: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "CWP".into(),
+            font_size: 14.0,
+            ui_font_size: 14.0,
+            corner_radius: 6.0,
+            sidebar: true,
+            sidebar_width: 270.0,
+            terminal_height: 260.0,
+            ignore_case: true,
+            wrap: false,
+            font: String::new(),
+            ui_font: String::new(),
+            restore_session: true,
+            auto_pairs: true,
+            trim_on_save: false,
+            margin: 0,
+            lang: "es".into(),
+            terminal_in_file_dir: false,
+            minimap: true,
+            indent_guides: true,
+            sticky_header: true,
+            breadcrumbs: true,
+            css_colors: true,
+            git_gutter: true,
+            inline_blame: false,
+            emmet: true,
+            autosave: false,
+            format_on_save: false,
+            agent_panel: true,
+            save_before_task: true,
+            agent_model: String::new(),
+            agent_permission: "acceptEdits".into(),
+            agent_context: true,
+            agent_cli: String::new(),
+            agent_width: 420.0,
+            remotes: Vec::new(),
+            spell_check: false,
+            spell_lang: crate::spell::lang_default(),
+            printer: String::new(),
+            debug_adapter: String::new(),
+            debug_last: String::new(),
+            notes: true,
+            toolbar_style: "icon".into(),
+            f11_mode: "window".into(),
+            f11_agent: true,
+            tab_colors: Default::default(),
+            run_button: true,
+            recent_files: vec![],
+            recent_folders: vec![],
+        }
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("cid").join("settings.toml"))
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let mut s: Settings =
+            path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+        s.font_size = s.font_size.clamp(8.0, 40.0);
+        s.ui_font_size = s.ui_font_size.clamp(10.0, 24.0);
+        s.corner_radius = s.corner_radius.clamp(0.0, 16.0);
+        s.sidebar_width = s.sidebar_width.clamp(160.0, 700.0);
+        s.terminal_height = s.terminal_height.clamp(80.0, 1200.0);
+        s
+    }
+
+    pub fn save(&self) {
+        if let Some(p) = path() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(t) = toml::to_string_pretty(self) {
+                let _ = std::fs::write(p, t);
+            }
+        }
+    }
+
+    pub fn add_recent(list: &mut Vec<String>, item: &str) {
+        list.retain(|x| x != item);
+        list.insert(0, item.to_string());
+        list.truncate(RECENT_MAX);
+    }
+}

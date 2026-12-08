@@ -1,0 +1,1760 @@
+//! La aplicación: los ficheros abiertos, la carpeta del proyecto, la barra
+//! lateral, la terminal y lo que hace cada orden. El dibujo de la ventana
+//! está en chrome.rs y el de menús y diálogos en dialogs.rs.
+
+use crate::i18n::tr;
+use crate::complete::{self, Item, Popup};
+use crate::dialogs::{Dialog, FileMode, Menu, PromptKind};
+use crate::doc::Doc;
+use crate::explorer::Explorer;
+use crate::lsp::{self, Lsp};
+use crate::search::{self, Match};
+use crate::settings::Settings;
+use crate::syntax::Syntaxes;
+use crate::terminal::TermPane;
+use crate::theme::{self, Theme};
+use crate::widgets::Look;
+use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+pub const APP_NAME: &str = "Cid Text Editor";
+/// La fecha de esta versión (la 0.5).
+pub const RELEASE_DATE: &str = "8 de diciembre de 2026";
+/// El aviso de la licencia, en «Acerca de».
+pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA; ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR.";
+pub const DEFAULT_FONT: f32 = 14.0;
+pub const DEFAULT_RADIUS: f32 = 6.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SideTab {
+    Explorer,
+    Tabs,
+    Outline,
+    Snippets,
+    Search,
+    Git,
+    Notes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Editor,
+    Terminal,
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    NewFile,
+    OpenFileDialog,
+    OpenFolderDialog,
+    OpenPath(PathBuf),
+    OpenFolder(PathBuf),
+    Save,
+    SaveAs,
+    SaveAsPath(PathBuf),
+    SaveAll,
+    Reload,
+    CloseTab(usize),
+    ForceClose(usize),
+    SaveAndClose(usize),
+    CloseOthers(usize),
+    NextTab,
+    PrevTab,
+    Settings,
+    About,
+    ToggleSidebar,
+    ShowSide(SideTab),
+    ToggleTerminal,
+    ToggleFullscreen,
+    Find,
+    Replace,
+    FindNext,
+    FindPrev,
+    GotoLine,
+    Zoom(i32),
+    Complete,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+    PickLanguage,
+    SetLanguage(usize),
+    SetTheme(String),
+    ExNewFile(PathBuf),
+    ExNewFolder(PathBuf),
+    ExRename(PathBuf),
+    ExDelete(PathBuf),
+    ExDeleteNow(PathBuf),
+    CopyText(String),
+    Quit,
+    ForceQuit,
+    SaveAllAndQuit,
+    ClearRecent,
+    Activate(usize),
+    TogglePreview,
+    ToggleWrap,
+    InsertSnippet(String),
+    GotoLineN(usize),
+    OpenLink(String),
+    SetFont(bool, String),
+    PickFont(bool),
+    Goto(crate::code::Goto),
+    OpenAt(PathBuf, usize, usize),
+    RenameSymbol,
+    ShowProblems,
+    Tool(crate::tools::Tool),
+    Stats,
+    FindInProject,
+    ToggleSplit,
+    SplitWith(usize),
+    SplitPreview,
+    EditSnippets,
+    SetLang(String),
+    QuickOpen,
+    Palette,
+    Fold(bool),
+    FoldAll(bool),
+    ToggleBookmark,
+    NextBookmark(bool),
+    ClearBookmarks,
+    MacroRecord,
+    MacroPlay,
+    Tasks,
+    RunTask(String, String),
+    RerunTask,
+    AskTask,
+    StopTask,
+    NewTerminal,
+    KeepMine(u64),
+    CompareDisk(u64),
+    ReloadDoc(u64),
+    SetEol(bool),
+    SetEncoding(u8),
+    ReopenLatin1,
+    HexView,
+    EncodingMenu(Pos2),
+    ToggleAgent,
+    AgentUsage(Pos2),
+    PickAgentModel,
+    SetAgentModel(String),
+    RemoteMenu,
+    RemoteConnect(usize),
+    RemoteConnectHost(String),
+    RemoteConnectWith(crate::remote::RemoteConn),
+    RemoteBrowse(crate::remote::RemoteConn, String),
+    RemoteOpen(crate::remote::RemoteConn, String),
+    RemoteTerminal(crate::remote::RemoteConn, String),
+    RemoteSettings,
+    CloseDialog,
+    SpellReplace(usize, usize, String),
+    SpellAdd(String),
+    Export(crate::print::Export),
+    AskDebug,
+    RunFile(crate::run::RunKind),
+    RunInTerminal(String, std::path::PathBuf),
+    DebugStart(String),
+    DebugStop,
+    DebugCmd(&'static str),
+    ToggleBreakpoint(Option<usize>),
+    KeyF5(bool),
+    NewNote,
+    AskEvent(String),
+    EventNote(u64),
+    DeleteEvent(u64),
+    ToggleEvent(u64),
+    EditEvent(u64),
+    DayNote(String),
+    OpenNote(PathBuf),
+    DeleteNote(PathBuf),
+    KeyF11(bool),
+    FormatDoc,
+    Git(crate::git::GitOp),
+    Compare,
+    CompareWith(crate::diff::Compare),
+    PickCompare(crate::diff::Side),
+    NoteCmd(crate::rich::Cmd),
+    NewNoteFolder(PathBuf),
+    RenameNoteFolder(PathBuf),
+    DeleteNoteFolder(PathBuf),
+    MoveNote(PathBuf, PathBuf),
+    NewNoteIn(PathBuf),
+    CompareSides(crate::diff::Side, crate::diff::Side),
+    SavePatch(String),
+}
+
+#[derive(Default)]
+pub struct SearchState {
+    pub query: String,
+    pub replace: String,
+    pub matches: Vec<Match>,
+    pub current: Option<usize>,
+    key: (u64, u64, String, bool),
+    pub focus: u8, // 1: llevar el teclado a la caja de buscar; 2: a la de reemplazar
+    pub scroll: f32,
+    pub follow: bool, // llevar la lista al resultado actual
+}
+
+pub struct App {
+    pub settings: Settings,
+    pub themes: Vec<Theme>,
+    pub theme: Theme,
+    pub syn: Syntaxes,
+    pub docs: Vec<Doc>,
+    pub active: usize,
+    next_id: u64,
+    pub untitled: usize,
+    pub root: PathBuf,
+    pub explorer: Explorer,
+    pub side: SideTab,
+    pub focus: Focus,
+    /// Las terminales (pestañas de abajo) y la que se ve.
+    pub terms: Vec<TermPane>,
+    pub term_cur: usize,
+    /// La pestaña «Salida» de las tareas, y si es la que se ve.
+    pub output: crate::tasks::Output,
+    pub show_output: bool,
+    pub term_open: bool,
+    pub search: SearchState,
+    pub menu: Option<Menu>,
+    pub dialog: Option<Dialog>,
+    pub popup: Option<Popup>,
+    pub popup_rect: Option<Rect>,
+    pub caret_screen: Option<Pos2>,
+    pub lsps: HashMap<String, Lsp>,
+    lsp_failed: HashSet<String>,
+    pub note: String,
+    pub note_bad: bool,
+    pub note_at: Option<std::time::Instant>,
+    pub actions: Vec<Action>,
+    pub tabs: Vec<Modifiers>, // los Tab que egui no debe usar para cambiar de foco
+    pub own_keys: bool,       // el teclado es del editor o de la terminal
+    visuals_for: String,
+    title: String,
+    settings_dirty: bool,
+    quitting: bool,
+    pub page: usize,
+    pub ctx: egui::Context,
+    /// Lo que define el fichero (panel Navegar), y de qué estado del fichero sale.
+    pub symbols: Vec<crate::syntax::Symbol>,
+    pub symbols_key: (u64, u64, usize),
+    /// La página de Ajustes que se ve.
+    pub settings_page: u8,
+    pub theme_drop: bool,
+    /// F11 en «solo el editor».
+    pub zen: bool,
+    /// Lo elegido para comparar después con otro (pestaña o fichero).
+    pub compare_pick: Option<crate::diff::Side>,
+    /// Lo que se hace cuando la tarea de «Salida» termina bien (p. ej. ejecutar lo compilado).
+    pub after_task: Option<Action>,
+    /// Lo copiado de una nota (texto, con su formato, y de qué carpeta).
+    pub note_clip: Option<(String, Vec<crate::rich::model::Block>, PathBuf)>,
+    /// Las tipografías del sistema cargadas para las notas, y si tienen cursiva propia.
+    pub note_fonts: Vec<String>,
+    pub note_font_italic: std::collections::HashMap<String, bool>,
+    /// La macro que se está grabando, y la última grabada.
+    pub macro_rec: Option<Vec<egui::Event>>,
+    pub macro_last: Vec<egui::Event>,
+    pub gitline: crate::gitline::GitLine,
+    pub watch: crate::files::Watch,
+    pub agent: crate::agent::AgentState,
+    pub remote: crate::remote::RemoteState,
+    pub spell: crate::spell::Spell,
+    pub print: crate::print::Printing,
+    pub debug: crate::debug::Debug,
+    pub notes: crate::notes::Notes,
+    pub agenda: crate::agenda::Agenda,
+    /// El selector de color abierto: (documento, desde, hasta, color, texto de antes, dónde).
+    pub color_edit: Option<(u64, usize, usize, egui::Color32, String, egui::Pos2)>,
+    pub outline_filter: String,
+    pub panel_scroll: [f32; 4], // pestañas, navegar, esqueletos
+    pub fonts: Option<Vec<crate::fonts::Family>>,
+    pub pinch: Option<crate::gestures::Pinch>,
+    pub code: crate::code::CodeState,
+    pub session_saved: Vec<(u64, u64, usize)>,
+    pub session_at: std::time::Instant,
+    pub backups_written: Vec<(u64, u64)>,
+    /// El texto que espera a que se elija el fichero con el que compararlo.
+    pub compare_pending: Option<(String, String)>,
+    pub psearch: crate::psearch::ProjectSearch,
+    pub split: crate::split::SplitState,
+    pub user_snippets: crate::snippets::UserSnippets,
+    pub git: crate::git::GitState,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>) -> Self {
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let settings = Settings::load();
+        crate::i18n::set_lang(&settings.lang);
+        crate::fonts::install(&cc.egui_ctx, &settings.font, &settings.ui_font, &[]);
+        let syn = Syntaxes::new();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let arg = arg.map(|p| if p.is_absolute() { p } else { cwd.join(p) });
+        let root = match &arg {
+            Some(p) if p.is_dir() => p.clone(),
+            _ => cwd,
+        };
+        let root = root.canonicalize().unwrap_or(root);
+        let mut app = Self {
+            theme: theme::find(&settings.theme),
+            themes: theme::all(),
+            settings,
+            syn,
+            docs: vec![],
+            active: 0,
+            next_id: 1,
+            untitled: 0,
+            explorer: Explorer::new(root.clone()),
+            root,
+            side: SideTab::Explorer,
+            focus: Focus::Editor,
+            terms: Vec::new(),
+            term_cur: 0,
+            output: Default::default(),
+            show_output: false,
+            term_open: false,
+            search: SearchState::default(),
+            menu: None,
+            dialog: None,
+            popup: None,
+            popup_rect: None,
+            caret_screen: None,
+            lsps: HashMap::new(),
+            lsp_failed: HashSet::new(),
+            note: String::new(),
+            note_bad: false,
+            note_at: None,
+            actions: vec![],
+            tabs: vec![],
+            own_keys: true,
+            visuals_for: String::new(),
+            title: String::new(),
+            settings_dirty: false,
+            quitting: false,
+            page: 20,
+            ctx: cc.egui_ctx.clone(),
+            symbols: vec![],
+            symbols_key: (0, 0, 0),
+            settings_page: 0,
+            theme_drop: false,
+            zen: false,
+            compare_pick: None,
+            after_task: None,
+            note_clip: None,
+            note_fonts: vec![],
+            note_font_italic: Default::default(),
+            macro_rec: None,
+            macro_last: Vec::new(),
+            gitline: Default::default(),
+            watch: Default::default(),
+            agent: Default::default(),
+            remote: Default::default(),
+            spell: Default::default(),
+            print: Default::default(),
+            debug: Default::default(),
+            notes: Default::default(),
+            agenda: Default::default(),
+            color_edit: None,
+            outline_filter: String::new(),
+            panel_scroll: [0.0; 4],
+            fonts: None,
+            pinch: crate::gestures::Pinch::new(cc),
+            code: Default::default(),
+            session_saved: vec![],
+            session_at: std::time::Instant::now(),
+            backups_written: vec![],
+            compare_pending: None,
+            psearch: Default::default(),
+            split: Default::default(),
+            user_snippets: Default::default(),
+            git: Default::default(),
+        };
+        app.start_index();
+        app.restore_session();
+        if let Some(p) = arg {
+            if p.is_file() {
+                app.open_path(&p);
+            } else if !p.exists() && p.parent().is_some_and(|d| d.is_dir()) {
+                // Un fichero que aún no existe: se abre vacío con ese nombre.
+                app.new_doc();
+                let syn = &app.syn;
+                if let Some(d) = app.docs.last_mut() {
+                    d.set_path(p, syn);
+                }
+            }
+        }
+        app
+    }
+
+    pub fn look(&self) -> Look {
+        Look { t: self.theme.clone(), size: self.settings.ui_font_size, radius: self.settings.corner_radius }
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, bad: bool) {
+        self.note = tr(&text.into()).into_owned();
+        self.note_bad = bad;
+        self.note_at = (!self.note.is_empty()).then(std::time::Instant::now);
+    }
+
+    pub fn doc(&self) -> Option<&Doc> {
+        self.docs.get(self.active)
+    }
+    pub fn doc_mut(&mut self) -> Option<&mut Doc> {
+        self.docs.get_mut(self.active)
+    }
+
+    pub fn syntax_name(&self, doc: &Doc) -> String {
+        self.syn.name(doc.syn.syntax).to_string()
+    }
+
+    // ---- el tema de egui (para sus cajas de texto) ----
+
+    pub fn apply_visuals(&mut self, ctx: &egui::Context) {
+        let key = format!("{}/{}", self.theme.name, self.settings.ui_font_size);
+        if self.visuals_for == key {
+            return;
+        }
+        self.visuals_for = key;
+        let t = &self.theme;
+        let mut v = if t.light { egui::Visuals::light() } else { egui::Visuals::dark() };
+        v.override_text_color = Some(t.fg);
+        v.selection.bg_fill = theme::alpha(t.accent, 0.35);
+        v.selection.stroke = egui::Stroke::new(1.0, t.fg);
+        v.text_cursor.stroke = egui::Stroke::new(2.0, t.accent);
+        v.panel_fill = t.bg;
+        v.window_fill = t.surface;
+        v.extreme_bg_color = t.surface;
+        ctx.set_visuals(v);
+    }
+
+    // ---- ficheros ----
+
+    pub fn new_doc(&mut self) {
+        self.untitled += 1;
+        let doc = Doc::untitled(self.next_id, self.untitled, &self.syn);
+        self.next_id += 1;
+        self.docs.push(doc);
+        self.active = self.docs.len() - 1;
+        self.focus = Focus::Editor;
+        self.popup = None;
+    }
+
+    pub fn open_path(&mut self, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Some((name, text)) = self.compare_pending.take() {
+            // Se había pedido un fichero con el que comparar, no abrirlo.
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let other = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.open_diff(&name, &text, &other, &String::from_utf8_lossy(&bytes));
+                }
+                Err(e) => self.say(format!("No se pudo leer {}: {e}", path.display()), true),
+            }
+            return;
+        }
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(&path)) {
+            self.active = i;
+        } else {
+            let opened = if crate::media::is_image(&path) {
+                let mut doc = Doc::media(self.next_id, &path, &self.syn);
+                doc.image = Some(Box::new(crate::media::ImageView::open(&path, &self.ctx)));
+                Ok(doc)
+            } else if crate::media::is_pdf(&path) {
+                let mut doc = Doc::media(self.next_id, &path, &self.syn);
+                doc.pdf = Some(Box::new(crate::media::PdfView::open(&path)));
+                Ok(doc)
+            } else if crate::notes::is_note(&path) {
+                // Una página de las notas: con formato.
+                let mut doc = Doc::media(self.next_id, &path, &self.syn);
+                let nv = crate::rich::NoteView::open(&path);
+                doc.name = nv.title();
+                doc.note = Some(Box::new(nv));
+                Ok(doc)
+            } else {
+                Doc::open(self.next_id, &path, &self.syn)
+            };
+            match opened {
+                Ok(doc) => {
+                    self.next_id += 1;
+                    // Una pestaña «sin título» vacía y sin tocar deja su sitio.
+                    let replace = self.docs.len() == 1
+                        && self.docs[0].path.is_none()
+                        && self.docs[0].buf.len_chars() == 0
+                        && !self.docs[0].buf.dirty();
+                    if replace {
+                        self.docs[0] = doc;
+                        self.active = 0;
+                    } else {
+                        self.docs.push(doc);
+                        self.active = self.docs.len() - 1;
+                    }
+                    Settings::add_recent(&mut self.settings.recent_files, &path.to_string_lossy());
+                    self.settings.save();
+                    self.say("", false);
+                }
+                Err(e) if e.contains("bytes nulos") => {
+                    // Un fichero binario: en hexadecimal.
+                    self.open_hex(&path);
+                    return;
+                }
+                Err(e) => {
+                    self.say(format!("No se pudo abrir {}: {e}", path.display()), true);
+                    return;
+                }
+            }
+        }
+        self.explorer.reveal(&path);
+        self.focus = Focus::Editor;
+        self.popup = None;
+    }
+
+    pub fn open_folder(&mut self, dir: &Path) {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        if !dir.is_dir() {
+            self.say(format!("No es una carpeta: {}", dir.display()), true);
+            return;
+        }
+        self.explorer.set_root(dir.clone());
+        self.root = dir.clone();
+        self.terms.clear(); // la próxima terminal se abre en la carpeta nueva
+        self.term_cur = 0;
+        self.term_open = false;
+        self.lsps.clear();
+        self.lsp_failed.clear();
+        self.code = Default::default();
+        Settings::add_recent(&mut self.settings.recent_folders, &dir.to_string_lossy());
+        self.settings.sidebar = true;
+        self.side = SideTab::Explorer;
+        self.settings.save();
+        self.start_index();
+    }
+
+    pub fn save_doc_pub(&mut self, i: usize) -> bool {
+        self.save_doc(i)
+    }
+
+    fn save_doc(&mut self, i: usize) -> bool {
+        let trim = self.settings.trim_on_save;
+        if self.docs.get(i).is_some_and(|d| d.note.is_some()) {
+            self.save_note_doc(i);
+            return true;
+        }
+        let Some(doc) = self.docs.get_mut(i) else { return false };
+        if doc.is_media() || doc.temp {
+            return true; // una imagen, un PDF o una versión antigua solo se miran
+        }
+        if trim {
+            doc.trim_trailing();
+        }
+        if self.settings.format_on_save && doc.path.is_some() {
+            self.format_doc(i, true);
+        }
+        let Some(doc) = self.docs.get_mut(i) else { return false };
+        if doc.path.is_none() {
+            self.active = i;
+            self.open_file_dialog(FileMode::SaveAs);
+            return false;
+        }
+        match doc.save() {
+            Ok(()) => {
+                let p = doc.path.clone().unwrap();
+                let remote = doc.remote.is_some();
+                self.say(format!("Guardado en {}", crate::chrome::short_path(&p.to_string_lossy())), false);
+                if remote {
+                    self.remote_upload(i);
+                }
+                self.explorer.refresh();
+                self.start_index();
+                true
+            }
+            Err(e) => {
+                self.say(format!("No se pudo guardar: {e}"), true);
+                false
+            }
+        }
+    }
+
+    pub fn save_as(&mut self, path: PathBuf) {
+        let syn = &self.syn;
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let old = doc.path.clone();
+        doc.set_path(path.clone(), syn);
+        if let Some(old) = old {
+            for l in self.lsps.values_mut() {
+                l.close(&old);
+            }
+        }
+        if self.save_doc(self.active) {
+            Settings::add_recent(&mut self.settings.recent_files, &path.to_string_lossy());
+            self.settings.save();
+            self.explorer.reveal(&path);
+        }
+    }
+
+    pub fn close_doc_pub(&mut self, i: usize) {
+        self.close_doc(i);
+    }
+
+    fn close_doc(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        // Una nota se guarda sola al cerrarla.
+        self.save_note_doc(i);
+        let doc = self.docs.remove(i);
+        if let Some(p) = &doc.path {
+            for l in self.lsps.values_mut() {
+                l.close(p);
+            }
+        }
+        if self.active > i || self.active >= self.docs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.popup = None;
+    }
+
+    pub fn open_file_dialog(&mut self, mode: FileMode) {
+        let (dir, name) = match (&mode, self.doc()) {
+            (FileMode::SaveAs, Some(d)) => (
+                d.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.root.clone()),
+                d.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            ),
+            (FileMode::OpenFolder, _) => (self.root.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.root.clone()), String::new()),
+            _ => (
+                self.doc()
+                    .and_then(|d| d.path.as_ref())
+                    .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+                    .unwrap_or_else(|| self.root.clone()),
+                String::new(),
+            ),
+        };
+        self.dialog = Some(Dialog::file(mode, dir, name));
+    }
+
+    // ---- las órdenes ----
+
+    pub fn run(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::NewFile => self.new_doc(),
+            Action::OpenFileDialog => self.open_file_dialog(FileMode::OpenFile),
+            Action::OpenFolderDialog => self.open_file_dialog(FileMode::OpenFolder),
+            Action::OpenPath(p) => self.open_path(&p),
+            Action::OpenFolder(p) => self.open_folder(&p),
+            Action::Save => {
+                self.save_doc(self.active);
+            }
+            Action::SaveAs => {
+                if self.doc().is_some() {
+                    self.open_file_dialog(FileMode::SaveAs)
+                }
+            }
+            Action::SaveAsPath(p) => self.save_as(p),
+            Action::SaveAll => {
+                for i in 0..self.docs.len() {
+                    if self.docs[i].buf.dirty() && self.docs[i].path.is_some() {
+                        self.save_doc(i);
+                    }
+                }
+            }
+            Action::Reload => {
+                let syn = &self.syn;
+                let ctx2 = self.ctx.clone();
+                if let Some(doc) = self.docs.get_mut(self.active) {
+                    if let Some(p) = doc.path.clone() {
+                        if doc.image.is_some() {
+                            doc.image = Some(Box::new(crate::media::ImageView::open(&p, &ctx2)));
+                        } else if doc.pdf.is_some() {
+                            let scroll = doc.pdf.as_ref().map(|v| (v.scroll, v.zoom)).unwrap_or((0.0, 1.0));
+                            let mut v = crate::media::PdfView::open(&p);
+                            (v.scroll, v.zoom) = scroll;
+                            doc.pdf = Some(Box::new(v));
+                        } else {
+                        match Doc::open(doc.id, &p, syn) {
+                            Ok(mut fresh) => {
+                                fresh.preview = doc.preview.take();
+                                fresh.top = doc.top;
+                                let pos = doc.caret.min(fresh.buf.len_chars());
+                                fresh.caret = pos;
+                                fresh.anchor = pos;
+                                *doc = fresh;
+                                self.say("Recargado", false);
+                            }
+                            Err(e) => self.say(format!("No se pudo recargar: {e}"), true),
+                        }
+                        }
+                    }
+                }
+            }
+            Action::CloseTab(i) => {
+                if let Some(doc) = self.docs.get(i) {
+                    if doc.buf.dirty() {
+                        self.active = i;
+                        self.dialog = Some(Dialog::confirm(
+                            format!("«{}» tiene cambios sin guardar.", doc.name),
+                            vec![
+                                ("Guardar".into(), Action::SaveAndClose(i), true),
+                                ("No guardar".into(), Action::ForceClose(i), false),
+                            ],
+                        ));
+                    } else {
+                        self.close_doc(i);
+                    }
+                }
+            }
+            Action::ForceClose(i) => self.close_doc(i),
+            Action::SaveAndClose(i) => {
+                if self.save_doc(i) {
+                    self.close_doc(i);
+                }
+            }
+            Action::CloseOthers(i) => {
+                if i < self.docs.len() {
+                    let keep = self.docs[i].id;
+                    let mut k = self.docs.len();
+                    while k > 0 {
+                        k -= 1;
+                        if self.docs[k].id != keep && !self.docs[k].buf.dirty() {
+                            self.close_doc(k);
+                        }
+                    }
+                    self.active = self.docs.iter().position(|d| d.id == keep).unwrap_or(0);
+                }
+            }
+            Action::NextTab => {
+                if !self.docs.is_empty() {
+                    self.active = (self.active + 1) % self.docs.len();
+                    self.popup = None;
+                }
+            }
+            Action::PrevTab => {
+                if !self.docs.is_empty() {
+                    self.active = (self.active + self.docs.len() - 1) % self.docs.len();
+                    self.popup = None;
+                }
+            }
+            Action::Settings => self.dialog = Some(Dialog::Settings),
+            Action::About => self.dialog = Some(Dialog::About),
+            Action::ToggleSidebar => {
+                self.settings.sidebar = !self.settings.sidebar;
+                self.settings_dirty = true;
+            }
+            Action::ShowSide(tab) => {
+                if self.settings.sidebar && self.side == tab {
+                    self.settings.sidebar = false;
+                } else {
+                    self.settings.sidebar = true;
+                    self.side = tab;
+                    if tab == SideTab::Search {
+                        self.search.focus = 1;
+                    }
+                }
+                self.settings_dirty = true;
+            }
+            Action::ToggleTerminal => {
+                if self.term_open && self.focus == Focus::Terminal {
+                    self.term_open = false;
+                    self.focus = Focus::Editor;
+                } else {
+                    if self.show_output && self.term_open {
+                        self.show_output = false;
+                    }
+                    if self.terms.is_empty() && self.remote_term_dir().is_some() {
+                        let (c, d) = self.remote_term_dir().unwrap();
+                        self.remote_terminal(&c, &d, ctx);
+                        return;
+                    }
+                    if self.terms.is_empty() {
+                        // En la carpeta del proyecto o en la del fichero activo, según los ajustes.
+                        let dir = self
+                            .doc()
+                            .filter(|_| self.settings.terminal_in_file_dir)
+                            .and_then(|d| d.path.as_ref())
+                            .and_then(|p| p.parent())
+                            .filter(|p| p.is_dir())
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| self.root.clone());
+                        match TermPane::new(ctx, &dir) {
+                            Ok(t) => {
+                                self.terms.push(t);
+                                self.term_cur = self.terms.len() - 1;
+                            }
+                            Err(e) => {
+                                self.say(format!("No se pudo abrir la terminal: {e}"), true);
+                                return;
+                            }
+                        }
+                    }
+                    self.term_open = true;
+                    self.focus = Focus::Terminal;
+                    release_focus(ctx);
+                }
+            }
+            Action::ToggleFullscreen => {
+                if self.zen || self.settings.f11_mode == "editor" {
+                    // Solo el editor: sin barras ni paneles, a pantalla completa.
+                    self.zen = !self.zen;
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.zen));
+                    if self.zen {
+                        self.say("Solo el editor · F11 para volver", false);
+                    }
+                } else {
+                    let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
+                }
+            }
+            Action::Find | Action::Replace => {
+                self.settings.sidebar = true;
+                self.side = SideTab::Search;
+                self.search.focus = if matches!(action, Action::Replace) { 2 } else { 1 };
+                if let Some(sel) = self.doc().and_then(|d| d.selected_text()) {
+                    if !sel.contains('\n') && !sel.is_empty() {
+                        self.search.query = sel;
+                    }
+                }
+            }
+            Action::FindNext => self.find_step(true),
+            Action::FindPrev => self.find_step(false),
+            Action::GotoLine => {
+                if self.doc().is_some() {
+                    self.dialog = Some(Dialog::prompt("Ir a la línea", String::new(), PromptKind::GotoLine));
+                }
+            }
+            Action::Zoom(d) if self.doc().is_some_and(|x| x.is_media()) => {
+                // En un PDF o una imagen, el tamaño de lo que se ve.
+                if let Some(doc) = self.doc_mut() {
+                    if let Some(pdf) = doc.pdf.as_mut() {
+                        pdf.set_zoom(if d == 0 { 1.0 } else { pdf.zoom * 1.15f32.powi(d) });
+                    } else if let Some(img) = doc.image.as_mut() {
+                        img.step_zoom(d);
+                    }
+                }
+            }
+            Action::Zoom(d) => {
+                self.settings.font_size =
+                    if d == 0 { DEFAULT_FONT } else { (self.settings.font_size + d as f32).clamp(8.0, 40.0) };
+                self.settings_dirty = true;
+            }
+            Action::Complete => self.update_completion(ctx, true),
+            Action::Undo => self.edit(|d| d.undo()),
+            Action::Redo => self.edit(|d| d.redo()),
+            Action::Cut => {
+                if let Some(s) = self.doc_mut().and_then(|d| d.cut()) {
+                    ctx.copy_text(s);
+                }
+            }
+            Action::Copy => {
+                if let Some(s) = self.doc().and_then(|d| d.selected_text()) {
+                    ctx.copy_text(s);
+                }
+            }
+            Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Action::Delete => self.edit(|d| {
+                if d.selection().is_some() {
+                    d.delete_forward(false)
+                }
+            }),
+            Action::SelectAll => self.edit(|d| d.select_all()),
+            Action::PickLanguage => {
+                if self.doc().is_some() {
+                    let mut items = vec![("Texto plano".to_string(), Action::SetLanguage(self.syn.plain))];
+                    items.extend(
+                        self.syn.names.iter().filter(|(_, i)| *i != self.syn.plain).map(|(n, i)| (n.clone(), Action::SetLanguage(*i))),
+                    );
+                    self.dialog = Some(Dialog::picker("Lenguaje", items));
+                }
+            }
+            Action::SetLanguage(i) => {
+                if let Some(d) = self.doc_mut() {
+                    d.syn.set_syntax(i);
+                }
+            }
+            Action::SetTheme(name) => {
+                self.theme = self.themes.iter().find(|t| t.name.eq_ignore_ascii_case(&name)).cloned().unwrap_or_else(|| theme::find(&name));
+                self.settings.theme = self.theme.name.to_string();
+                self.settings.save();
+            }
+            Action::ExNewFile(dir) => {
+                self.dialog = Some(Dialog::prompt("Nuevo archivo", String::new(), PromptKind::NewFile(dir)))
+            }
+            Action::ExNewFolder(dir) => {
+                self.dialog = Some(Dialog::prompt("Nueva carpeta", String::new(), PromptKind::NewFolder(dir)))
+            }
+            Action::ExRename(p) => {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.dialog = Some(Dialog::prompt("Renombrar", name, PromptKind::Rename(p)))
+            }
+            Action::ExDelete(p) => {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let what = if p.is_dir() { "la carpeta (con todo lo que tiene)" } else { "el archivo" };
+                self.dialog = Some(Dialog::confirm(
+                    format!("¿Eliminar {what} «{name}»? No se puede deshacer."),
+                    vec![("Eliminar".into(), Action::ExDeleteNow(p), true)],
+                ));
+            }
+            Action::ExDeleteNow(p) => {
+                let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                match r {
+                    Ok(()) => {
+                        self.say(format!("Eliminado {}", p.display()), false);
+                        let mut k = self.docs.len();
+                        while k > 0 {
+                            k -= 1;
+                            if self.docs[k].path.as_ref().is_some_and(|d| d.starts_with(&p)) && !self.docs[k].buf.dirty() {
+                                self.close_doc(k);
+                            }
+                        }
+                    }
+                    Err(e) => self.say(format!("No se pudo eliminar: {e}"), true),
+                }
+                self.explorer.refresh();
+            }
+            Action::CopyText(s) => ctx.copy_text(s),
+            Action::Quit => {
+                for i in 0..self.docs.len() {
+                    self.save_note_doc(i);
+                }
+                let dirty: Vec<&str> = self.docs.iter().filter(|d| d.buf.dirty()).map(|d| d.name.as_str()).collect();
+                // Con la sesión, lo que está sin guardar se queda guardado aparte: no se pregunta.
+                if dirty.is_empty() || self.settings.restore_session {
+                    self.run(Action::ForceQuit, ctx);
+                } else {
+                    let text = if dirty.len() == 1 {
+                        format!("«{}» tiene cambios sin guardar.", dirty[0])
+                    } else {
+                        format!("Hay {} archivos con cambios sin guardar.", dirty.len())
+                    };
+                    self.dialog = Some(Dialog::confirm(
+                        text,
+                        vec![
+                            ("Guardar todo y salir".into(), Action::SaveAllAndQuit, true),
+                            ("Salir sin guardar".into(), Action::ForceQuit, false),
+                        ],
+                    ));
+                }
+            }
+            Action::SaveAllAndQuit => {
+                self.run(Action::SaveAll, ctx);
+                if self.docs.iter().any(|d| d.buf.dirty()) {
+                    self.say("Quedan archivos sin nombre por guardar", true);
+                } else {
+                    self.run(Action::ForceQuit, ctx);
+                }
+            }
+            Action::ForceQuit => {
+                self.save_session(true);
+                self.quitting = true;
+                self.settings.save();
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Action::Activate(i) => {
+                if i < self.docs.len() {
+                    self.active = i;
+                    self.focus = Focus::Editor;
+                    self.popup = None;
+                    release_focus(ctx);
+                }
+            }
+            Action::TogglePreview => {
+                if let Some(doc) = self.doc_mut() {
+                    if doc.preview.is_some() {
+                        doc.preview = None;
+                    } else if let Some(html) = doc.previewable() {
+                        doc.preview = Some(Box::new(crate::preview::PreviewState::new(html)));
+                    }
+                }
+                self.popup = None;
+            }
+            Action::ToggleWrap => {
+                self.settings.wrap = !self.settings.wrap;
+                self.settings.save();
+                for d in self.docs.iter_mut() {
+                    d.left = 0.0;
+                    d.reveal = true;
+                }
+            }
+            Action::InsertSnippet(body) => {
+                self.edit(|d| d.insert_snippet(&body));
+                self.focus = Focus::Editor;
+                release_focus(ctx);
+            }
+            Action::GotoLineN(line) => {
+                self.edit(|d| {
+                    d.goto_line(line);
+                    d.center = true;
+                });
+                self.focus = Focus::Editor;
+                release_focus(ctx);
+            }
+            Action::OpenLink(url) => {
+                if url.contains("://") || url.starts_with("mailto:") {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                } else if !url.starts_with('#') {
+                    let rel = url.split(['#', '?']).next().unwrap_or("");
+                    let base = self.doc().and_then(|d| d.path.as_ref()).and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| self.root.clone());
+                    let target = base.join(rel);
+                    if target.is_file() {
+                        self.open_path(&target);
+                    } else {
+                        self.say(format!("No existe {}", target.display()), true);
+                    }
+                }
+            }
+            Action::Goto(what) => self.goto(what),
+            Action::OpenAt(p, line, col) => self.open_at(&p, line, col),
+            Action::RenameSymbol => self.rename_prompt(),
+            Action::ShowProblems => self.show_problems(),
+            Action::Tool(tool) => {
+                let syntax = self.doc().map(|d| self.syntax_name(d)).unwrap_or_default();
+                self.edit(|d| d.apply_tool(tool, &syntax));
+            }
+            Action::FindInProject => self.find_in_project(),
+            Action::Git(op) => self.git_op(op),
+            Action::QuickOpen => self.quick_open(),
+            Action::Fold(fold) => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    d.fold_here(fold);
+                }
+            }
+            Action::FoldAll(fold) => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    d.fold_all(fold);
+                }
+            }
+            Action::ToggleBookmark => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    d.toggle_mark();
+                }
+            }
+            Action::NextBookmark(down) => {
+                if !self.docs.get_mut(self.active).is_some_and(|d| d.next_mark(down)) {
+                    self.say("No hay marcadores (Ctrl+F2 pone uno)", false);
+                }
+            }
+            Action::ClearBookmarks => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    d.folds.marks.clear();
+                }
+            }
+            Action::MacroRecord => match self.macro_rec.take() {
+                Some(evs) => {
+                    let n = evs.len();
+                    self.macro_last = evs;
+                    self.say(&format!("{} {n}", tr("Macro grabada; pasos:")), false);
+                }
+                None => {
+                    self.macro_rec = Some(Vec::new());
+                    self.say("Grabando la macro… (Ctrl+Shift+R para parar)", false);
+                }
+            },
+            Action::MacroPlay => self.play_macro(ctx),
+            Action::Tasks => self.tasks_menu(),
+            Action::RunTask(title, cmd) => self.run_task(title, cmd, ctx),
+            Action::RerunTask => match self.output.last.clone() {
+                Some((t, c)) => self.run_task(t, c, ctx),
+                None => self.tasks_menu(),
+            },
+            Action::AskTask => self.dialog = Some(Dialog::prompt("Orden que lanzar en el proyecto", String::new(), PromptKind::Task)),
+            Action::StopTask => self.stop_task(),
+            Action::NewTerminal if self.remote_term_dir().is_some() => {
+                let (c, d) = self.remote_term_dir().unwrap();
+                self.remote_terminal(&c, &d, ctx);
+            }
+            Action::NewTerminal => {
+                let dir = self
+                    .doc()
+                    .filter(|_| self.settings.terminal_in_file_dir)
+                    .and_then(|d| d.path.as_ref())
+                    .and_then(|p| p.parent())
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| self.root.clone());
+                match TermPane::new(ctx, &dir) {
+                    Ok(t) => {
+                        self.terms.push(t);
+                        self.term_cur = self.terms.len() - 1;
+                        self.show_output = false;
+                        self.term_open = true;
+                        self.focus = Focus::Terminal;
+                        release_focus(ctx);
+                    }
+                    Err(e) => self.say(format!("No se pudo abrir la terminal: {e}"), true),
+                }
+            }
+            Action::FormatDoc => self.format_doc(self.active, false),
+            Action::KeepMine(id) => self.keep_mine(id),
+            Action::CompareDisk(id) => self.compare_disk(id),
+            Action::ReloadDoc(id) => self.reload_doc(id),
+            Action::SetEol(crlf) => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    if d.crlf != crlf {
+                        d.crlf = crlf;
+                        d.buf.mark_unsaved();
+                    }
+                }
+            }
+            Action::SetEncoding(w) => self.set_encoding(w),
+            Action::ReopenLatin1 => self.reopen_latin1(),
+            Action::HexView => {
+                if let Some(p) = self.doc().and_then(|d| d.path.clone()) {
+                    self.open_hex(&p);
+                }
+            }
+            Action::EncodingMenu(at) => self.encoding_menu(at),
+            Action::ToggleAgent => {
+                if self.settings.agent_panel {
+                    self.toggle_agent();
+                }
+            }
+            Action::AgentUsage(at) => self.open_usage(at),
+            Action::RemoteMenu => self.remote_menu(),
+            Action::RemoteConnect(i) => {
+                if let Some(c) = self.settings.remotes.get(i).cloned() {
+                    self.remote_connect(c, ctx);
+                }
+            }
+            Action::RemoteConnectHost(h) => {
+                let c = crate::remote::RemoteConn { name: h.clone(), host: h, mode: "direct".into(), ..Default::default() };
+                self.remote_connect(c, ctx);
+            }
+            Action::RemoteConnectWith(c) => self.remote_connect(c, ctx),
+            Action::RemoteBrowse(c, dir) => self.remote_browse(c, dir),
+            Action::RemoteOpen(c, path) => self.remote_open(c, path),
+            Action::RemoteTerminal(c, dir) => self.remote_terminal(&c, &dir, ctx),
+            Action::RemoteSettings => {
+                self.settings_page = 3;
+                self.dialog = Some(Dialog::Settings);
+            }
+            Action::CloseDialog => self.dialog = None,
+            Action::SpellReplace(a, b, w) => {
+                if let Some(d) = self.doc_mut() {
+                    if b <= d.buf.len_chars() && a < b {
+                        d.replace_range(a, b, &w);
+                    }
+                }
+            }
+            Action::SpellAdd(w) => self.spell_add(w),
+            Action::Export(e) => self.export_doc(e),
+            Action::AskDebug => self.ask_debug(),
+            Action::RunFile(k) => self.run_file(k, ctx),
+            Action::RunInTerminal(cmd, dir) => self.run_in_terminal(&cmd, &dir, ctx),
+            Action::NewNote => self.new_note(),
+            Action::AskEvent(d) => self.ask_event(d),
+            Action::EventNote(id) => self.event_note(id),
+            Action::DeleteEvent(id) => self.delete_event(id),
+            Action::ToggleEvent(id) => self.toggle_event(id),
+            Action::EditEvent(id) => self.edit_event(id),
+            Action::DayNote(d) => self.day_note(d),
+            Action::OpenNote(p) => self.open_note(p),
+            Action::DeleteNote(p) => self.delete_note(p),
+            Action::DebugStart(line) => self.start_debug(line, ctx),
+            Action::DebugStop => self.stop_debug(),
+            Action::DebugCmd(c) => self.debug_cmd(c),
+            Action::ToggleBreakpoint(l) => self.toggle_breakpoint(l),
+            Action::KeyF5(shift) => {
+                if self.debug_active() {
+                    if shift {
+                        self.stop_debug();
+                    } else {
+                        self.debug_cmd("continue");
+                    }
+                } else {
+                    self.actions.push(if shift { Action::StopTask } else { Action::RerunTask });
+                }
+            }
+            Action::KeyF11(shift) => {
+                if self.debug_active() {
+                    self.debug_cmd(if shift { "stepOut" } else { "stepIn" });
+                } else if !shift {
+                    self.actions.push(Action::ToggleFullscreen);
+                }
+            }
+            Action::PickAgentModel => self.pick_agent_model(),
+            Action::SetAgentModel(m) => {
+                self.settings.agent_model = m;
+                self.settings.save();
+            }
+            Action::Palette => self.command_palette(),
+            Action::SetLang(lang) => {
+                crate::i18n::set_lang(&lang);
+                self.settings.lang = lang;
+                self.settings.save();
+            }
+            Action::ToggleSplit => self.toggle_split(),
+            Action::SplitWith(i) => self.split_with(i),
+            Action::PickCompare(s) => {
+                let name = self.side_name(&s);
+                self.compare_pick = Some(s);
+                self.say(format!("{} «{name}»", tr("Elegido para comparar:")), false);
+            }
+            Action::CompareSides(a, b) => self.compare_sides(a, b),
+            Action::NoteCmd(c) => self.note_cmd(c),
+            Action::NewNoteFolder(p) => self.ask_note_folder(p),
+            Action::RenameNoteFolder(p) => self.ask_rename_note_folder(p),
+            Action::DeleteNoteFolder(p) => self.delete_note_folder(p),
+            Action::MoveNote(p, to) => self.move_note(p, to),
+            Action::NewNoteIn(dir) => self.new_note_in(dir),
+            Action::SplitPreview => self.split_preview(),
+            Action::EditSnippets => {
+                if let Some(path) = crate::snippets::user_path() {
+                    if !path.exists() {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let _ = std::fs::write(&path, crate::snippets::TEMPLATE);
+                    }
+                    self.open_path(&path);
+                }
+            }
+            Action::Compare => self.compare_menu(),
+            Action::CompareWith(with) => self.compare_with(with),
+            Action::SavePatch(text) => {
+                self.new_doc();
+                let syn = &self.syn;
+                if let Some(d) = self.docs.last_mut() {
+                    d.name = "cambios.patch".into();
+                    d.insert_text(&text);
+                    d.set_caret(0, false);
+                    let s = syn.detect("cambios.patch", "");
+                    d.syn.set_syntax(s);
+                }
+                self.run(Action::SaveAs, ctx);
+            }
+            Action::Stats => {
+                if let Some(d) = self.doc().filter(|d| !d.is_media()) {
+                    self.dialog = Some(Dialog::confirm(d.stats(), vec![]));
+                }
+            }
+            Action::PickFont(ui) => {
+                let all = self.fonts.get_or_insert_with(crate::fonts::list).clone();
+                let own = if ui { "Ubuntu (la de Cid)" } else { "JetBrains Mono (la de Cid)" };
+                let mut items = vec![(own.to_string(), Action::SetFont(ui, String::new()))];
+                items.extend(all.iter().filter(|f| ui || f.mono).map(|f| (f.name.clone(), Action::SetFont(ui, f.name.clone()))));
+                self.dialog = Some(Dialog::picker(if ui { "Tipografía de la interfaz" } else { "Tipografía del editor" }, items));
+            }
+            Action::SetFont(ui, name) => {
+                if ui {
+                    self.settings.ui_font = name;
+                } else {
+                    self.settings.font = name;
+                }
+                self.settings.save();
+                self.note_font_italic = crate::fonts::install(ctx, &self.settings.font, &self.settings.ui_font, &self.note_fonts);
+                for d in self.docs.iter_mut() {
+                    d.max_w = 0.0;
+                }
+            }
+            Action::ClearRecent => {
+                self.settings.recent_files.clear();
+                self.settings.recent_folders.clear();
+                self.settings.save();
+            }
+        }
+    }
+
+    pub(crate) fn edit(&mut self, f: impl FnOnce(&mut Doc)) {
+        if let Some(d) = self.doc_mut() {
+            if !d.is_media() {
+                f(d);
+            }
+        }
+        self.popup = None;
+    }
+
+    /// Lo que hace el diálogo de pedir un texto al aceptar.
+    pub fn prompt_done(&mut self, kind: PromptKind, value: String) {
+        let value = value.trim().to_string();
+        if value.is_empty() {
+            return;
+        }
+        match kind {
+            PromptKind::RenameSymbol => self.rename_to(&value),
+            PromptKind::Git(ask) => self.git_ask_done(ask, value),
+            PromptKind::NoteLink => self.note_cmd(crate::rich::Cmd::SetLink(value)),
+            PromptKind::NoteFolder(parent) => self.make_note_folder(parent, value),
+            PromptKind::RenameNoteFolder(p) => self.rename_note_folder(p, value),
+            PromptKind::Debug => {
+                if !value.trim().is_empty() {
+                    self.start_debug(value.trim().to_string(), &self.ctx.clone());
+                }
+            }
+            PromptKind::Task => {
+                if !value.trim().is_empty() {
+                    let v = value.trim().to_string();
+                    self.run_task(v.clone(), v, &self.ctx.clone());
+                }
+            }
+            PromptKind::GotoLine => {
+                if let (Ok(n), Some(d)) = (value.parse::<usize>(), self.doc_mut()) {
+                    d.goto_line(n.saturating_sub(1));
+                    self.focus = Focus::Editor;
+                }
+            }
+            PromptKind::NewFile(dir) => {
+                let p = dir.join(&value);
+                if p.exists() {
+                    self.say(format!("Ya existe {}", p.display()), true);
+                } else {
+                    if let Some(parent) = p.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&p, "") {
+                        Ok(()) => {
+                            self.explorer.refresh();
+                            self.explorer.expanded.insert(dir);
+                            self.open_path(&p);
+                        }
+                        Err(e) => self.say(format!("No se pudo crear: {e}"), true),
+                    }
+                }
+            }
+            PromptKind::NewFolder(dir) => {
+                let p = dir.join(&value);
+                match std::fs::create_dir_all(&p) {
+                    Ok(()) => {
+                        self.explorer.expanded.insert(dir);
+                        self.explorer.refresh();
+                    }
+                    Err(e) => self.say(format!("No se pudo crear: {e}"), true),
+                }
+            }
+            PromptKind::Rename(old) => {
+                let new = old.with_file_name(&value);
+                if new.exists() {
+                    self.say(format!("Ya existe {}", new.display()), true);
+                    return;
+                }
+                match std::fs::rename(&old, &new) {
+                    Ok(()) => {
+                        let syn = &self.syn;
+                        for d in self.docs.iter_mut() {
+                            if let Some(p) = d.path.clone() {
+                                if let Ok(rest) = p.strip_prefix(&old) {
+                                    let np = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
+                                    d.set_path(np, syn);
+                                }
+                            }
+                        }
+                        self.explorer.refresh();
+                    }
+                    Err(e) => self.say(format!("No se pudo renombrar: {e}"), true),
+                }
+            }
+        }
+    }
+
+    // ---- buscar y reemplazar ----
+
+    pub fn search_active(&self) -> bool {
+        self.settings.sidebar && self.side == SideTab::Search && !self.search.query.is_empty()
+    }
+
+    pub fn refresh_search(&mut self) {
+        let ignore = self.settings.ignore_case;
+        let Some(doc) = self.docs.get(self.active) else {
+            self.search.matches.clear();
+            self.search.current = None;
+            return;
+        };
+        let query = if self.settings.sidebar && self.side == SideTab::Search { self.search.query.clone() } else { String::new() };
+        let key = (doc.id, doc.buf.version(), query, ignore);
+        if key == self.search.key {
+            return;
+        }
+        self.search.matches = search::find_all(&doc.buf, &key.2, ignore);
+        self.search.key = key;
+        // El actual: el que está elegido, o el primero desde el cursor.
+        let caret = doc.caret.min(doc.anchor);
+        let at = self.search.matches.partition_point(|m| doc.buf.line_start(m.line) + m.start < caret);
+        self.search.current = if self.search.matches.is_empty() { None } else { Some(at.min(self.search.matches.len() - 1)) };
+        self.search.follow = true;
+    }
+
+    fn match_range(doc: &Doc, m: &Match) -> (usize, usize) {
+        let ls = doc.buf.line_start(m.line);
+        (ls + m.start, ls + m.end)
+    }
+
+    pub fn select_match(&mut self, i: usize) {
+        let Some(m) = self.search.matches.get(i).copied() else { return };
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let (a, b) = Self::match_range(doc, &m);
+        doc.set_caret(a, false);
+        doc.set_caret(b, true);
+        self.search.current = Some(i);
+        self.search.follow = true;
+    }
+
+    pub fn find_step(&mut self, forward: bool) {
+        self.refresh_search();
+        let n = self.search.matches.len();
+        let Some(doc) = self.docs.get(self.active) else { return };
+        if n == 0 {
+            return;
+        }
+        let selected = self
+            .search
+            .current
+            .and_then(|i| self.search.matches.get(i).map(|m| (i, Self::match_range(doc, m))))
+            .filter(|(_, (a, b))| doc.selection() == Some((*a, *b)));
+        let next = match selected {
+            Some((i, _)) => {
+                if forward {
+                    (i + 1) % n
+                } else {
+                    (i + n - 1) % n
+                }
+            }
+            None => {
+                let caret = doc.caret;
+                let at = self.search.matches.partition_point(|m| doc.buf.line_start(m.line) + m.start < caret);
+                if forward {
+                    at % n
+                } else {
+                    (at + n - 1) % n
+                }
+            }
+        };
+        self.select_match(next);
+    }
+
+    pub fn replace_one(&mut self) {
+        self.refresh_search();
+        let ignore = self.settings.ignore_case;
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let cur = self.search.current.and_then(|i| self.search.matches.get(i)).map(|m| Self::match_range(doc, m));
+        match cur {
+            Some((a, b)) if doc.selection() == Some((a, b)) => {
+                let found = doc.buf.slice(a, b);
+                let new = search::adapt_case(&found, &self.search.replace, ignore);
+                doc.buf.break_group();
+                doc.replace_range(a, b, &new);
+                doc.buf.break_group();
+                self.find_step(true);
+            }
+            _ => self.find_step(true),
+        }
+    }
+
+    pub fn replace_all(&mut self) {
+        self.refresh_search();
+        let ignore = self.settings.ignore_case;
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let n = self.search.matches.len();
+        if n == 0 {
+            return;
+        }
+        doc.buf.break_group();
+        for m in self.search.matches.iter().rev() {
+            let (a, b) = Self::match_range(doc, m);
+            let found = doc.buf.slice(a, b);
+            let new = search::adapt_case(&found, &self.search.replace, ignore);
+            doc.replace_range(a, b, &new);
+        }
+        doc.buf.break_group();
+        self.say(format!("{n} reemplazados"), false);
+    }
+
+    // ---- autocompletar ----
+
+    pub fn lsp_key(&mut self, syntax: &str, ctx: &egui::Context) -> Option<(String, &'static str)> {
+        let (cmds, lang) = lsp::server_for(syntax)?;
+        for cmd in cmds {
+            let key = cmd[0].to_string();
+            if self.lsps.contains_key(&key) {
+                return Some((key, lang));
+            }
+            if self.lsp_failed.contains(&key) {
+                continue;
+            }
+            if lsp::in_path(cmd[0]) {
+                if let Some(l) = Lsp::start(cmd, &self.root, ctx) {
+                    self.lsps.insert(key.clone(), l);
+                    return Some((key, lang));
+                }
+            }
+            self.lsp_failed.insert(key);
+        }
+        None
+    }
+
+    pub fn lsp_name(&self, syntax: &str) -> Option<&str> {
+        let (cmds, _) = lsp::server_for(syntax)?;
+        cmds.iter().find_map(|c| self.lsps.get(c[0]).map(|l| l.name.as_str()))
+    }
+
+    pub fn update_completion(&mut self, ctx: &egui::Context, manual: bool) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let (start, prefix) = doc.word_prefix();
+        let syntax = self.syn.set.syntaxes()[doc.syn.syntax].name.clone();
+        let before = start.checked_sub(1).and_then(|p| doc.buf.char_at(p));
+        let trigger = matches!(before, Some('.' | ':' | '>')) && doc.caret == start;
+        if prefix.is_empty() && !manual && !trigger {
+            self.popup = None;
+            return;
+        }
+        let has_path = doc.path.is_some() && doc.buf.len_chars() < 2_000_000;
+        let key = if has_path { self.lsp_key(&syntax, ctx) } else { None };
+        let doc = &self.docs[self.active];
+        let mut words = complete::word_items(doc, &prefix, &syntax);
+        words.extend(self.index_items(&prefix));
+        let old = self.popup.take();
+        let mut popup = Popup { start, prefix, items: vec![], sel: 0, scroll: 0, lsp_req: None, lsp_items: vec![] };
+        if let Some(old) = old {
+            if old.start == start {
+                popup.lsp_items = old.lsp_items; // mientras llega la respuesta nueva
+            }
+        }
+        if let (Some((key, lang)), Some(path)) = (key, doc.path.as_ref()) {
+            if let Some(l) = self.lsps.get_mut(&key) {
+                l.sync(path, lang, doc.buf.version(), || doc.buf.text());
+                let (line, col) = doc.buf.line_col(doc.caret);
+                let col16: usize = doc.buf.line_text(line).chars().take(col).map(|c| c.len_utf16()).sum();
+                popup.lsp_req = Some(l.complete(path, line, col16));
+            }
+        }
+        popup.merge(words);
+        self.popup = (!popup.items.is_empty() || popup.lsp_req.is_some()).then_some(popup);
+    }
+
+    pub fn completion_arrived(&mut self, id: i64, items: Vec<lsp::Completion>) {
+        let extra = match self.popup.as_ref() {
+            Some(p) if p.lsp_req == Some(id) => self.index_items(&p.prefix),
+            _ => return,
+        };
+        let Some(popup) = self.popup.as_mut() else { return };
+        let Some(doc) = self.docs.get(self.active) else { return };
+        popup.lsp_req = None;
+        popup.lsp_items = items
+            .into_iter()
+            .map(|c| Item { label: c.label, insert: c.insert, detail: if c.detail.is_empty() { kind_name(c.kind).to_string() } else { c.detail } })
+            .collect();
+        let syntax = self.syn.set.syntaxes()[doc.syn.syntax].name.clone();
+        let mut words = complete::word_items(doc, &popup.prefix, &syntax);
+        words.extend(extra);
+        popup.merge(words);
+        if popup.items.is_empty() && popup.lsp_req.is_none() {
+            self.popup = None;
+        }
+    }
+
+    pub fn accept_completion(&mut self) {
+        let Some(popup) = self.popup.take() else { return };
+        let Some(item) = popup.items.get(popup.sel) else { return };
+        if let Some(doc) = self.docs.get_mut(self.active) {
+            if popup.start <= doc.caret {
+                doc.buf.break_group();
+                doc.replace_range(popup.start, doc.caret, &item.insert);
+                doc.buf.break_group();
+            }
+        }
+    }
+
+    // ---- el teclado ----
+
+    fn shortcut(key: Key, m: Modifiers, term: bool, note: bool) -> Option<Action> {
+        let ctrl = m.ctrl || m.command;
+        if m.alt && !ctrl && !m.shift && !term {
+            match key {
+                Key::Z => return Some(Action::ToggleWrap),
+                Key::ArrowUp => return Some(Action::Tool(crate::tools::Tool::MoveUp)),
+                Key::ArrowDown => return Some(Action::Tool(crate::tools::Tool::MoveDown)),
+                _ => {}
+            }
+        }
+        if key == Key::F5 && ctrl && !term {
+            return Some(Action::RunFile(if m.shift { crate::run::RunKind::PrimaryDebug } else { crate::run::RunKind::Primary }));
+        }
+        if key == Key::F5 && !term && !ctrl {
+            return Some(Action::KeyF5(m.shift));
+        }
+        if key == Key::F11 && !ctrl {
+            return Some(Action::KeyF11(m.shift));
+        }
+        if key == Key::F9 && !term && !ctrl && !m.shift {
+            return Some(Action::ToggleBreakpoint(None));
+        }
+        if key == Key::F10 && !term && !ctrl && !m.shift {
+            return Some(Action::DebugCmd("next"));
+        }
+        if key == Key::F12 && !term {
+            use crate::code::Goto;
+            return Some(Action::Goto(if m.shift { Goto::References } else if ctrl { Goto::Declaration } else { Goto::Definition }));
+        }
+        if key == Key::F2 && !term && ctrl && !m.shift {
+            return Some(Action::ToggleBookmark);
+        }
+        if key == Key::F2 && !term && m.shift && !ctrl {
+            return Some(Action::NextBookmark(true));
+        }
+        if key == Key::F2 && !term && !m.shift && !ctrl {
+            return Some(Action::RenameSymbol);
+        }
+        if ctrl && m.shift {
+            return match key {
+                Key::B => Some(Action::ToggleSidebar),
+                Key::E => Some(Action::ShowSide(SideTab::Explorer)),
+                Key::O if !term => Some(Action::OpenFolderDialog),
+                Key::S if !term => Some(Action::SaveAs),
+                Key::F if !term => Some(Action::FindInProject),
+                Key::Slash | Key::Num7 if !term => Some(Action::Tool(crate::tools::Tool::ToggleComment)),
+                Key::V if !term => Some(Action::TogglePreview),
+                Key::K if !term => Some(Action::Tool(crate::tools::Tool::DeleteLine)),
+                Key::U if !term => Some(Action::Tool(crate::tools::Tool::Upper)),
+                Key::L if !term => Some(Action::Tool(crate::tools::Tool::Lower)),
+                Key::T => Some(Action::ShowSide(SideTab::Tabs)),
+                Key::G => Some(Action::ShowSide(SideTab::Git)),
+                Key::P => Some(Action::Palette),
+                Key::R if !term => Some(Action::MacroRecord),
+                Key::Y if !term => Some(Action::MacroPlay),
+                Key::I if !term => Some(Action::FormatDoc),
+                Key::A if !term => Some(Action::ToggleAgent),
+                Key::OpenBracket if !term => Some(Action::Fold(true)),
+                Key::CloseBracket if !term => Some(Action::Fold(false)),
+                Key::F2 if !term => Some(Action::NextBookmark(false)),
+                Key::N if !term => Some(Action::ShowSide(SideTab::Outline)),
+                _ => None,
+            };
+        }
+        if ctrl && !m.alt {
+            if matches!(key, Key::J | Key::Backtick) {
+                return Some(Action::ToggleTerminal);
+            }
+            if key == Key::PageDown {
+                return Some(Action::NextTab);
+            }
+            if key == Key::PageUp {
+                return Some(Action::PrevTab);
+            }
+            if term {
+                return None; // lo demás es de la terminal (Ctrl+W, Ctrl+S, Ctrl+F...)
+            }
+            return match key {
+                Key::N => Some(Action::NewFile),
+                Key::O => Some(Action::OpenFileDialog),
+                Key::S => Some(Action::Save),
+                Key::W => Some(Action::CloseTab(usize::MAX)),
+                Key::F => Some(Action::Find),
+                Key::H => Some(Action::Replace),
+                Key::G => Some(Action::GotoLine),
+                // En una nota, Ctrl+B es la negrita y Ctrl+/ la numeración.
+                Key::B if !note => Some(Action::ToggleSidebar),
+                Key::Comma => Some(Action::Settings),
+                Key::Slash if !note => Some(Action::Tool(crate::tools::Tool::ToggleComment)),
+                Key::P => Some(Action::QuickOpen),
+                Key::Backslash => Some(Action::ToggleSplit),
+                Key::Q => Some(Action::Quit),
+                Key::Plus | Key::Equals => Some(Action::Zoom(1)),
+                Key::Minus => Some(Action::Zoom(-1)),
+                Key::Num0 => Some(Action::Zoom(0)),
+                Key::Space => Some(Action::Complete),
+                _ => None,
+            };
+        }
+        if !term && key == Key::F3 {
+            return Some(if m.shift { Action::FindPrev } else { Action::FindNext });
+        }
+        None
+    }
+
+    pub fn handle_keys(&mut self, ctx: &egui::Context) {
+        let modal = self.dialog.is_some() || self.menu.is_some();
+        let term = self.focus == Focus::Terminal && self.term_open && self.own_keys;
+        let note = !term && self.doc().is_some_and(|d| d.note.is_some());
+        let mut acts = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|ev| {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                    if let Some(a) = Self::shortcut(*key, *modifiers, term, note) {
+                        if !modal || matches!(a, Action::ToggleFullscreen) {
+                            acts.push(a);
+                        }
+                        return false;
+                    }
+                }
+                true
+            });
+        });
+        // Ctrl+Tab cambia de pestaña (los Tab los aparta raw_input_hook).
+        self.tabs.retain(|m| {
+            if m.ctrl {
+                acts.push(if m.shift { Action::PrevTab } else { Action::NextTab });
+                false
+            } else {
+                true
+            }
+        });
+        for a in acts {
+            let a = match a {
+                Action::CloseTab(usize::MAX) => Action::CloseTab(self.active),
+                a => a,
+            };
+            self.run(a, ctx);
+        }
+        // Ctrl+rueda: el tamaño de la letra.
+        let z = ctx.input(|i| i.zoom_delta());
+        let viewing = self.doc().is_some_and(|d| d.is_media() || d.preview.is_some());
+        if viewing {
+            // El pellizco y Ctrl+rueda son del visor.
+        } else if (z - 1.0).abs() > 0.001 && !modal {
+            self.settings.font_size = (self.settings.font_size * z).clamp(8.0, 40.0);
+            self.settings_dirty = true;
+        } else if self.settings_dirty {
+            self.settings.font_size = (self.settings.font_size * 2.0).round() / 2.0;
+            self.settings_dirty = false;
+            self.settings.save();
+        }
+    }
+
+    /// Cerrar la ventana con cambios sin guardar pregunta antes; y el título.
+    pub fn window_state(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.settings.restore_session {
+            self.save_session(true);
+            self.quitting = true;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.docs.iter().any(|d| d.buf.dirty()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.run(Action::Quit, ctx);
+        }
+        let title = match self.doc() {
+            Some(d) => format!("{}{} — {APP_NAME}", if d.buf.dirty() { "● " } else { "" }, d.name),
+            None => APP_NAME.to_string(),
+        };
+        if title != self.title {
+            self.title = title.clone();
+            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        }
+    }
+}
+
+pub fn release_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+}
+
+fn kind_name(kind: u64) -> &'static str {
+    match kind {
+        2 => "método",
+        3 => "función",
+        4 => "constructor",
+        5 => "campo",
+        6 => "variable",
+        7 => "clase",
+        8 => "interfaz",
+        9 => "módulo",
+        10 => "propiedad",
+        13 => "enum",
+        14 => "palabra clave",
+        15 => "plantilla",
+        20 => "valor",
+        21 => "constante",
+        22 => "struct",
+        _ => "",
+    }
+}

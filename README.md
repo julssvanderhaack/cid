@@ -1,0 +1,441 @@
+# Cid Text Editor
+
+**Un editor de texto y código ligero escrito en Rust**, nativo (sin Electron),
+que arranca al momento y sirve como un pequeño IDE: pestañas, explorador,
+coloreado de sintaxis, autocompletado con LSP, terminal integrada, git,
+comparador, **ejecutar, compilar y depurar** (gdb y debugpy, con consola de
+depuración), vista previa de Markdown y HTML, sesiones SSH y unas **notas con
+formato al estilo de OneNote** con su agenda. En español y en inglés, con
+temas propios y todos los de Omarchy.
+
+![El editor: pestañas por tipo de fichero, explorador, marcas de git, cabecera fija, minimapa y la terminal](docs/capturas/editor.png)
+
+## Capturas
+
+| | |
+|---|---|
+| ![Markdown con su vista previa al lado](docs/capturas/markdown.png) | ![Compilar, ejecutar y depurar desde la barra de arriba](docs/capturas/compilar.png) |
+| **Markdown y HTML** con su vista previa al lado, que se actualiza al escribir. | **Compilar y ejecutar**: un botón según el lenguaje (C, C++, Ada, Fortran, Go, Rust, Zig, Python, bash…). |
+| ![El depurador parado en un punto de parada, con la pila, las variables y la consola](docs/capturas/depurar.png) | ![Git: los cambios y el comparador lado a lado](docs/capturas/git-comparar.png) |
+| **Depurar** con gdb o debugpy: pila, variables y una consola para evaluar expresiones. | **Git** en su panel y un **comparador** lado a lado, con las palabras que cambian. |
+| ![Una nota con formato: tareas, tabla, imagen y cita](docs/capturas/notas.png) | ![La agenda con el formulario de un evento](docs/capturas/agenda.png) |
+| **Notas** al estilo de OneNote, en carpetas: tipografías, colores, tareas, tablas e imágenes. | **Agenda**: eventos con su franja, de todo el día o de varios días, y su nota. |
+| ![Ajustes: el desplegable de temas](docs/capturas/temas.png) | ![El editor con un tema claro](docs/capturas/tema-claro.png) |
+| **Ajustes** por páginas; los temas de Omarchy, cada uno con sus colores. | **Temas claros y oscuros**; los colores de las pestañas, a tu gusto. |
+
+## Instalar
+
+En Linux (x86_64), con la versión ya compilada de la
+[última release](https://github.com/julssvanderhaack/cid/releases/latest):
+
+```sh
+tar xf cid-0.5-linux-x86_64.tar.gz
+cd cid-0.5-linux-x86_64
+./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
+```
+
+O desde el código (hace falta [Rust](https://rustup.rs)):
+
+```sh
+cargo build --release
+./packaging/install.sh  # instala target/release/cid
+```
+
+`install.sh --default` lo deja además como editor de texto por defecto
+(`xdg-mime`). Para usarlo:
+
+```sh
+cid [carpeta o fichero]
+```
+
+Sin argumento abre la carpeta actual como proyecto. Con una carpeta, esa; con
+un fichero, lo abre (el proyecto es la carpeta actual).
+
+Para depurar hace falta `gdb` (C, C++, Ada, Fortran, Go, Rust…) y, para
+Python, `debugpy` (`pip install debugpy`).
+
+## Qué tiene
+
+- **Ventana propia**, sin la barra de título del sistema. Arriba, a todo lo
+  ancho: el botón del logo con su menú (Nuevo archivo, Abrir archivo, Abrir
+  carpeta, Recientes, Guardar, Guardar como, Guardar todo, Recargar, vista
+  previa, ajuste de línea, barra lateral, terminal, Ajustes, Acerca de,
+  Salir), los botones de guardar, deshacer y rehacer (solo el icono), el de
+  ajustar las líneas y el de vista previa, `F11` y minimizar / maximizar /
+  cerrar. La barra se arrastra para mover la ventana; doble clic la maximiza.
+- **Fila de pestañas** debajo, también a todo lo ancho, con los colores del
+  tema en tres grupos (o los que elijas en Ajustes → Apariencia → «Colores
+  de las pestañas»: paleta o cualquier color): código, cabeceras (`.h`, `.hpp`…) y documentos (PDF,
+  HTML, Markdown y notas). Clic derecho en una pestaña no activa: «Abrir» o
+  «Ver al lado». No está mientras se ve el
+  panel de pestañas de la barra lateral, ni con un solo fichero (entonces su
+  nombre va arriba y el `+` de nuevo archivo, en la barra de arriba).
+- **Barra lateral** con su riel de iconos (su botón está abajo a la
+  izquierda, en la línea de estado):
+  - el **explorador** de la carpeta del proyecto (clic derecho: nuevo
+    archivo, nueva carpeta, renombrar, eliminar, copiar la ruta);
+  - **Pestañas**: los ficheros abiertos en lista, con su carpeta;
+  - **Navegar**: las funciones, tipos y títulos del fichero, con filtro; un
+    clic lleva a su línea y se marca dónde está el cursor;
+  - **Esqueletos**: un `switch`, un bucle, una función… del lenguaje del
+    fichero, que se insertan con la sangría de la línea;
+  - **Buscar**, como el de Xedit: lo encontrado se ilumina en el texto y en
+    la barra de desplazamiento, `Enter` / `F3` van al siguiente, «Reemplazar»
+    y «Reemplazar todo» (un solo `Ctrl+Z` lo deshace) e «Ignorar mayúsculas»,
+    que escribe el nuevo como estaba el viejo (`PUERTO` → `PORT`). Con «En
+    el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (con `rg`, o
+    `grep`), por palabra completa o expresión regular, agrupado por fichero;
+  - **Git** (`Ctrl+Shift+G`): ver abajo.
+
+  Navegar y Esqueletos solo aparecen con un fichero de un lenguaje reconocido.
+- **Varios cursores**: `Alt+clic` pone otro, `Ctrl+Alt+↑/↓` (o
+  `Mayús+Alt+↑/↓`) añade uno en la línea de al lado y `Alt+arrastrar` elige
+  en columna. Escribir, borrar, moverse, copiar y pegar actúan en todos, y es
+  un solo paso de deshacer. `Esc` vuelve a uno.
+- **Ajuste de línea** (`Alt+Z` o su botón): las líneas largas se parten al
+  ancho de la vista en lugar de desplazarse con la barra horizontal.
+- **Vista previa** de Markdown y de HTML (`Ctrl+Shift+V` o el botón del ojo):
+  títulos, listas, citas, código, tablas, enlaces e imágenes. Del HTML se ve
+  la estructura y el texto, sin CSS ni JavaScript.
+- **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
+  acerca, arrastrar mueve, doble clic ajusta) y los PDF (hace falta
+  `poppler`; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
+  touchpad cambian el tamaño).
+- **Tipografías**: las del editor y de la interfaz se eligen en Ajustes entre
+  las instaladas en el sistema (para el editor, las monoespaciadas).
+- **Vista partida** (`Ctrl+\` o su botón): otro fichero al lado, o la vista
+  previa junto al Markdown / HTML. Un clic en un lado le da el teclado; la
+  raya del medio se arrastra.
+- **Comparador**, como el DiffCompare de SkyTermX: lado a lado o unificado,
+  las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
+  cambio (`N` / `P`, `F7` / `F8`), las marcas en la barra de desplazamiento y
+  guardar como `.patch`. Desde «Comparar…»: con lo guardado en el disco, con
+  otra pestaña, con un fichero o con el portapapeles. También entre dos
+  pestañas o dos ficheros cualesquiera: clic derecho en uno → «Elegir para
+  comparar», y en el otro → «Comparar con «…»».
+- **Git**, en su panel: cambios preparados y sin preparar (clic: ver los
+  cambios; `+` preparar; deshacer: descartar), commit y enmendar, traer /
+  bajar / subir, ramas (cambiar, crear, fusionar, rebase, borrar), etiquetas,
+  stash, deshacer el último commit, continuar o abortar un merge / rebase,
+  `git init`, y «Orden de git…» para cualquier otra. El **historial**: cada
+  commit despliega sus ficheros; clic, lo que cambió; clic derecho, el fichero
+  tal como estaba antes o como quedó, checkout, revert, cherry-pick, reset,
+  rama o etiqueta desde ahí. También el historial y el *blame* de un fichero.
+  La rama se ve en la línea de estado.
+- **Sesión, como Notepad++**: al salir no pregunta; al volver a abrir la
+  carpeta están las mismas pestañas, incluso las que no se habían guardado
+  (y las «sin título»). Se guarda cada pocos segundos en
+  `~/.local/state/cid/sessions/`. Se puede quitar en Ajustes.
+- **Código** (con el servidor LSP del lenguaje): errores y avisos subrayados y
+  contados en la línea de estado; `F12` / `Ctrl+clic` ir a la definición,
+  `Ctrl+F12` a la declaración, también a la implementación, `Shift+F12` sus
+  usos, `F2` renombrar en todo el proyecto, la ayuda al pasar el ratón y la
+  de los parámetros al escribir. Sin LSP, la definición se busca en un índice
+  del proyecto, y el autocompletado sugiere sus funciones.
+- **Herramientas de edición**, como las de gedit (menú Edición): comentar
+  (`Ctrl+/`), subir y bajar líneas (`Alt+↑/↓`), borrar línea
+  (`Ctrl+Shift+K`), unir, ordenar, quitar repetidas, mayúsculas / minúsculas
+  / Título, quitar espacios finales, tabuladores ↔ espacios, fecha y hora,
+  estadísticas. Además: el paréntesis pareja iluminado, paréntesis y comillas
+  que se cierran solos, margen derecho y quitar espacios al guardar.
+- **Esqueletos propios** en `~/.config/cid/snippets.toml` (el `+` del panel lo
+  crea con ejemplos); se recargan al guardarlo.
+- **Abrir archivo** renovado: lugares (inicio, documentos, proyecto,
+  recientes), filtro al teclear, tamaño y fecha, ordenar por columnas, ver
+  ocultos, manejo con flechas / Enter / Retroceso y `Ctrl+clic` para abrir
+  varios.
+- **Idioma**: español o inglés, en Ajustes, al momento.
+- **Texto en una cuerda (rope)**: insertar y borrar es rápido en ficheros
+  grandes. Deshacer y rehacer por pasos.
+- **Historial de cambios por línea, como Notepad++**: una barrita junto al
+  número, naranja mientras la línea no se ha guardado y verde una vez
+  guardada. Deshacer devuelve a cada línea la marca que tenía.
+- **Coloreado de sintaxis** de unos 200 lenguajes (las gramáticas de Sublime
+  Text y de `bat`). Se adivina por el nombre o la primera línea, y se cambia
+  pulsando su nombre en la línea de estado. Los colores son los de la terminal
+  del tema, como en Xedit.
+- **Autocompletado**: las palabras del fichero y las palabras clave del
+  lenguaje, y lo que diga su servidor LSP si está instalado (`rust-analyzer`,
+  `clangd`, `pyright`, `typescript-language-server`, `gopls`,
+  `lua-language-server`, `bash-language-server`…). Sale solo al escribir, o
+  con `Ctrl+Espacio`; `Enter` o `Tab` lo aceptan.
+- **Terminal integrada** (`Ctrl+J`): el emulador de Alacritty, con los
+  colores del tema. Se abre en la carpeta del proyecto o en la del fichero
+  activo, según se elija en Ajustes.
+- **Temas**: CWP, Roadster y Catppuccin Latte, con los mismos colores que en
+  SkyTermX, y todos los de Omarchy (los de `~/.config/omarchy/themes` y los
+  del sistema, de su `colors.toml`). Se eligen en un desplegable en Ajustes,
+  cada uno con sus colores, como en SkyTermX.
+- **Barra de arriba**: el menú Cid (archivos, imprimir, comparar, SSH,
+  ajustes) y a su lado **Edición** (líneas, mayúsculas, sangría, plegar,
+  macros, tareas, depurar); luego guardar, deshacer, rehacer, ajustar, vista
+  previa (clic derecho: al lado), vista partida y nuevo. Los botones pueden
+  ser solo icono, solo texto o los dos (Ajustes → Apariencia). Abajo a la
+  izquierda: barra lateral, terminal y pantalla completa.
+- **F11** (la barra de abajo sigue a la vista): toda la ventana a pantalla completa o solo el editor (con la vista
+  partida y la terminal, y si se quiere la barra del agente de IA), según
+  Ajustes → Apariencia.
+- **Explorador**: junto a su título, un botón para abrir otra carpeta (o una
+  reciente, o la de arriba).
+
+### Moverse
+
+- **Abrir rápido** (`Ctrl+P`): ficheros del proyecto con búsqueda difusa;
+  `:N` va a la línea N y `#nombre` busca símbolos.
+- **Paleta de órdenes** (`Ctrl+Shift+P`): todos los menús, temas y lenguajes.
+- **Marcadores** (`Ctrl+F2`, `Shift+F2` / `Ctrl+Shift+F2` para saltar), con
+  marcas en la barra de desplazamiento.
+- **Ruta y símbolos** sobre el editor, y **cabecera fija** con la función o el
+  bloque donde está el cursor.
+
+### Editar
+
+- **Plegado** de bloques (llaves, sangría, títulos de Markdown):
+  `Ctrl+Shift+[` / `]` o la flecha del margen.
+- **Guías de sangría** y **minimapa**.
+- **Muestras de color** junto a `#hex` y `rgb()`; al pulsarlas se abre un
+  selector que cambia el texto.
+- **Emmet** en HTML y CSS con `Tab` (`ul>li.item*3`, `m10`, `!`…).
+- **Macros**: grabar con `Ctrl+Shift+R` y repetir con `Ctrl+Shift+Y`.
+- **Corrector ortográfico** con `hunspell`: en los textos todo y en el código
+  solo los comentarios. El clic derecho da sugerencias y «Añadir al
+  diccionario» (`~/.config/cid/palabras.dic`). Hace falta el diccionario
+  (`hunspell-es_es`, `hunspell-en_us`…).
+
+### Git en el editor
+
+- **Marcas en el margen** (verde lo nuevo, azul lo cambiado, rojo lo borrado);
+  al pulsarlas se ve el cambio y se puede revertir.
+- **Autor de la línea** (blame) en gris al final de la línea del cursor.
+- **Conflictos**: botones «Aceptar la mía / la suya / Ambas / Comparar».
+
+### Compilar, ejecutar y depurar
+
+- **Tareas** (`F5` repite la última): detecta cargo, make, npm/pnpm/yarn,
+  cmake, meson, go y pytest. La salida va a la pestaña «Salida», con los
+  `fichero:línea` pulsables.
+- **Dar formato** (`Ctrl+Shift+I`, o al guardar): rustfmt, clang-format,
+  prettier, ruff/black, gofmt, shfmt, zig fmt, stylua, taplo.
+- **Varias terminales**, en pestañas.
+- **Ejecutar / Compilar**: un botón en la barra de arriba según el fichero
+  (se quita en Ajustes → Ajustes del editor). Los **scripts** (bash, zsh,
+  Python, Node, Perl, Ruby, Lua, PHP, R… o lo que diga su `#!`) se ejecutan
+  en una terminal nueva (`Ctrl+F5`), que se queda abierta con el código de
+  salida, o en «Salida». Los **compilados** (C, C++, Ada, Fortran, Go, Rust,
+  Zig, Pascal) se compilan en «Salida», con los errores pulsables, y luego se
+  ejecutan en la terminal (`Ctrl+F5`) o se depuran (`Ctrl+Shift+F5`); con un
+  `Makefile`, también `make`. Dentro de un proyecto de Cargo, `cargo build`.
+- **Depurador** (DAP): gdb (`gdb -i dap`) para los compilados (vale
+  `lldb-dap` con `debug_adapter` en los ajustes) y debugpy para Python
+  (`pip install debugpy`; sin él, pdb en la terminal); bash con bashdb o
+  `bash -x`, Perl con `perl -d`, Node con `node inspect`, en la terminal.
+  `F9` o clic a la izquierda del número para los puntos de parada, `F5`
+  seguir, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` parar.
+  Abajo, la pila, las variables (desplegables) y la **consola de
+  depuración**: lo que escribe el programa y una línea para evaluar
+  expresiones en el marco elegido (`a + b * 10`, `len(lista)`) o, con gdb,
+  sus órdenes (`p x`, `bt`, `info locals`, `set var x = 3`); `↑` recupera
+  las anteriores.
+
+### Ficheros
+
+- **Aviso si cambia en el disco**: si no hay cambios propios se recarga solo;
+  si los hay, se elige entre mantener, comparar o recargar.
+- **Guardar solo** al dejar de escribir.
+- **Codificación y fin de línea** desde la línea de estado (UTF-8 / Latin-1,
+  LF / CRLF).
+- **Visor hexadecimal** para los binarios.
+- **Imprimir y exportar** (menú del logo): a HTML, a PDF (con Chromium sin
+  ventana) e imprimir con `lp`. El código sale con colores y números de
+  línea; el Markdown, ya formateado.
+
+### Sesiones remotas (SSH)
+
+Con el `ssh` del sistema. Cada conexión puede ser **directa** (red local),
+**por un proxy** (`socks5://`, `http://` o una ProxyCommand entera) o
+**saltando por otras máquinas** (`ProxyJump`: `usuario@bastión1,bastión2`).
+También salen los `Host` de `~/.ssh/config`. Al conectar se abre una terminal
+con ssh **ya en la carpeta remota** (ahí se escribe la contraseña o el 2FA) y
+un explorador de la carpeta; los ficheros se abren en el editor y al guardar
+se suben. Las terminales que se abran con un fichero remoto activo también
+entran por ssh en su carpeta. Una conexión maestra (`ControlMaster`) evita
+volver a autenticarse.
+
+### Notas y agenda
+
+Un botón más en la barra lateral (se quita en Ajustes → Ajustes del editor).
+Las notas son páginas con formato, al estilo de OneNote, guardadas como HTML
+en `~/.local/share/cid/notas/` (la misma carpeta para todas las ventanas de
+Cid: se guardan solas al dejar de escribir y las demás ventanas las recargan).
+Se ordenan en **carpetas** (crear, renombrar, papelera; una página se mueve
+arrastrándola a una carpeta) y se buscan por su texto. Las notas Markdown
+antiguas se convierten solas (el original queda en `.markdown/`).
+
+La **cinta** de arriba tiene dos pestañas:
+
+- **Inicio**: tipografía (todas las del sistema, con buscador), tamaño,
+  negrita, cursiva, subrayado, tachado, código, color del texto y resaltado,
+  viñetas, números, tareas, sangría, alineación, estilos (Título 1–3, cita,
+  código) y quitar el formato.
+- **Insertar**: tabla (eligiendo filas × columnas), imagen, vínculo,
+  casilla para marcar (también `Ctrl+1`), fecha, hora y línea.
+
+En las tablas `Tab` pasa de celda en celda (y en la última añade una fila); el
+clic derecho añade o quita filas y columnas. Las imágenes se eligen con clic y
+se agrandan o encogen con el asa de la esquina. Al pegar: una **imagen** se
+guarda en `imagenes/`; lo copiado de una **web** conserva títulos, negritas,
+listas, enlaces y tablas; una tabla de una hoja de cálculo se vuelve tabla; una
+**dirección** se vuelve enlace. Escribir «- », «1. », «[] » o «> » al principio
+de una línea crea la lista, la tarea o la cita.
+
+La vista **Agenda** es un calendario del mes con puntos en los días con
+eventos. Doble clic en un día (o `+`) abre el formulario del evento: título,
+«Todo el día» o su franja (empieza y termina, con hora), y para **varios
+días** otra fecha en «Termina» (sale en todos sus días). En el título también
+vale lo rápido: «10:30 Dentista» o «9-11 Reunión». Clic derecho → «Cambiar…»
+para editarlo. Cada evento puede tener su
+nota (clic), y cada día su nota de diario. Cada evento tiene su casilla para
+marcarlo como hecho (se tacha y ya no avisa). Debajo, los próximos 14 días. Los
+eventos van en `agenda.json` (compartida) y se exportan a `agenda.ics` para
+cualquier programa de calendario; a su hora sale una notificación.
+
+### Claude
+
+Un botón en la esquina de abajo a la derecha (se quita en Ajustes → Modelos de
+IA). **Clic**: la barra de la derecha con la conversación, como el plugin de
+VS Code: respuestas en vivo, las herramientas que usa, el coste, el historial
+de las conversaciones de la carpeta (y seguir cualquiera) y, si se quiere, el
+fichero y las líneas abiertos como contexto. **Clic derecho**: el uso (los
+límites de la sesión de 5 h y de la semana, cuando llegan con una respuesta, y
+los tokens por modelo de las últimas 5 h y 7 días) y el botón para cambiar de
+modelo. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
+
+## Atajos
+
+| Qué | Tecla |
+|---|---|
+| Nuevo, abrir archivo, abrir carpeta | `Ctrl+N`, `Ctrl+O`, `Ctrl+Shift+O` |
+| Guardar, guardar como | `Ctrl+S`, `Ctrl+Shift+S` |
+| Cerrar pestaña; pestaña siguiente / anterior | `Ctrl+W`; `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Buscar, reemplazar, siguiente / anterior | `Ctrl+F`, `Ctrl+H`, `F3` / `Shift+F3` |
+| Ir a la línea | `Ctrl+G` |
+| Autocompletar | `Ctrl+Espacio` |
+| Duplicar la línea o lo elegido | `Ctrl+D` |
+| Sangrar / quitar sangría | `Tab` / `Shift+Tab` |
+| Barra lateral; explorador, pestañas, navegar | `Ctrl+B`; `Ctrl+Shift+E`, `Ctrl+Shift+T`, `Ctrl+Shift+N` |
+| Otro cursor | `Alt+clic`, `Ctrl+Alt+↑/↓` |
+| Ajustar las líneas largas | `Alt+Z` |
+| Vista previa (Markdown, HTML) | `Ctrl+Shift+V` |
+| Buscar en el proyecto | `Ctrl+Shift+F` |
+| Ir a la definición / declaración / usos; renombrar | `F12` / `Ctrl+F12` / `Shift+F12`; `F2` |
+| Comentar; subir / bajar línea; borrar línea | `Ctrl+/`; `Alt+↑/↓`; `Ctrl+Shift+K` |
+| Mayúsculas / minúsculas | `Ctrl+Shift+U` / `Ctrl+Shift+L` |
+| Vista partida | `Ctrl+\` |
+| Git | `Ctrl+Shift+G` |
+| Terminal | `Ctrl+J` |
+| Tamaño de letra | `Ctrl+rueda`, `Ctrl++`, `Ctrl+-`, `Ctrl+0` |
+| Abrir rápido; paleta de órdenes | `Ctrl+P`; `Ctrl+Shift+P` |
+| Plegar / desplegar | `Ctrl+Shift+[` / `Ctrl+Shift+]` |
+| Marcador; siguiente / anterior | `Ctrl+F2`; `Shift+F2` / `Ctrl+Shift+F2` |
+| Grabar macro / repetirla | `Ctrl+Shift+R` / `Ctrl+Shift+Y` |
+| Dar formato | `Ctrl+Shift+I` |
+| Repetir tarea / pararla (o seguir / parar al depurar) | `F5` / `Shift+F5` |
+| Punto de parada; siguiente, entrar, salir | `F9`; `F10`, `F11`, `Shift+F11` |
+| Panel de Claude | `Ctrl+Shift+A` |
+| Ajustes | `Ctrl+,` |
+| Pantalla completa (si no se depura) | `F11` |
+| Salir | `Ctrl+Q` |
+
+En la terminal, `Ctrl+C` copia si hay algo seleccionado y si no interrumpe;
+`Ctrl+V` pega.
+
+## Ajustes
+
+Se guardan al momento en `~/.config/cid/settings.toml` y se organizan en
+cuatro páginas, como en SkyTermX:
+
+- **Apariencia**: tema, tipografías, tamaños, redondez, idioma y lo que se ve
+  en el editor (minimapa, guías de sangría, cabecera fija, ruta y símbolos,
+  muestras de color).
+- **Ajustes del editor**: ajuste de línea, margen, al escribir (cerrar
+  paréntesis, Emmet, ortografía y su diccionario), al guardar (quitar espacios,
+  dar formato, guardar solo), git (marcas, autor de la línea), recordar la
+  sesión y dónde se abre la terminal.
+- **Modelos de IA**: mostrar el botón de Claude, el modelo, los permisos (solo
+  mirar, puede editar, todo sin preguntar), el contexto y el programa.
+- **Sesiones remotas**: las conexiones SSH.
+
+Lo más invasivo se puede apagar; vienen apagados el autor de la línea, dar
+formato al guardar, guardar solo y el corrector. Sin página propia:
+`debug_adapter` (el adaptador DAP) y `printer` (la impresora de `lp`).
+
+## El código
+
+| Fichero | Qué hace |
+|---|---|
+| `src/buffer.rs` | El texto (rope), deshacer / rehacer y las marcas de cambio por línea |
+| `src/doc.rs` | Un fichero abierto: cargar, guardar, cursor, selección y órdenes de edición |
+| `src/editor.rs` | La vista del editor: dibujo, ratón y teclado |
+| `src/syntax.rs` | Coloreado de sintaxis (syntect + two-face) |
+| `src/search.rs` | Buscar y reemplazar |
+| `src/complete.rs`, `src/lsp.rs` | Autocompletado: palabras y cliente LSP |
+| `src/terminal.rs` | La terminal (alacritty_terminal) |
+| `src/explorer.rs` | El árbol de archivos |
+| `src/snippets.rs` | Los esqueletos de código de cada lenguaje |
+| `src/preview.rs` | La vista previa de Markdown y HTML |
+| `src/media.rs` | El visor de imágenes y de PDF |
+| `src/fonts.rs` | Las tipografías propias y las del sistema |
+| `src/code.rs`, `src/index.rs` | Ir a la definición, usos, renombrar, errores; el índice del proyecto |
+| `src/psearch.rs` | Buscar en todo el proyecto |
+| `src/split.rs` | La vista partida |
+| `src/diff.rs` | El comparador de textos |
+| `src/git.rs` | El panel de git |
+| `src/session.rs` | Guardar y recuperar la sesión |
+| `src/tools.rs` | Las herramientas de edición |
+| `src/filedialog.rs` | El diálogo de abrir y guardar |
+| `src/i18n.rs` | El inglés |
+| `src/gestures.rs` | El pellizco del touchpad en Wayland |
+| `src/theme.rs` | Los temas |
+| `src/app.rs` | El estado de la aplicación y lo que hace cada orden |
+| `src/chrome.rs` | El dibujo de la ventana |
+| `src/dialogs.rs` | Menús y diálogos |
+| `src/widgets.rs` | Botones, cajas de texto e iconos |
+| `src/palette.rs` | Abrir rápido y la paleta de órdenes |
+| `src/fold.rs`, `src/decor.rs`, `src/crumbs.rs` | Plegado y marcadores; guías, colores y cabecera fija; la ruta |
+| `src/emmet.rs` | Emmet, macros y el selector de color |
+| `src/gitline.rs` | Las marcas de git, el blame y los conflictos |
+| `src/tasks.rs` | Tareas, la salida y dar formato |
+| `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
+| `src/spell.rs` | El corrector ortográfico |
+| `src/print.rs` | Imprimir y exportar a HTML y PDF |
+| `src/debug.rs` | El depurador (cliente DAP: gdb y debugpy) y su consola |
+| `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
+| `src/remote.rs` | Las sesiones SSH |
+| `src/agent.rs` | El panel de Claude |
+| `src/notes.rs`, `src/agenda.rs` | El panel de notas con sus carpetas; la agenda |
+| `src/rich/` | El editor de notas con formato: modelo, lectura y escritura en HTML, vista y cinta |
+
+`cargo test` prueba el buffer (deshacer, marcas), la búsqueda, los cursores
+múltiples, los esqueletos, los símbolos, el índice, las herramientas de
+edición, el comparador, git, las traducciones, la lectura de Markdown y HTML,
+el plegado, Emmet, los colores, las marcas de git, las tareas, el visor hex,
+el corrector, la exportación, el protocolo DAP, las opciones de ssh y los
+mensajes de la CLI de Claude.
+
+## Pendiente
+
+- Con el ajuste de línea, ↑ y ↓ se mueven por líneas enteras, no por filas.
+- Los puntos de parada no se guardan con la sesión.
+- Los ficheros remotos no avisan si cambian allí mientras se editan.
+
+Las letras (Ubuntu y JetBrains Mono, en `assets/fonts`) tienen sus propias
+licencias: Ubuntu Font Licence y SIL Open Font License.
+
+## Licencia
+
+Cid Text Editor © 2026 Julio Albisua. Es software libre: puedes
+redistribuirlo y/o modificarlo bajo los términos de la [Licencia Pública
+General de GNU](LICENSE), versión 3 o (a tu elección) cualquier versión
+posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero
+**sin ninguna garantía**; ni siquiera la garantía implícita de
+comerciabilidad o de idoneidad para un propósito particular.

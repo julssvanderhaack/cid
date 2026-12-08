@@ -1,0 +1,1088 @@
+//! El panel de agentes. De momento uno, Claude, con la CLI de Claude Code
+//! (`claude -p --output-format stream-json`): una barra lateral a la derecha
+//! con la conversación y el historial de las de esta carpeta, y una ventanita
+//! con el uso (límites de la sesión de 5 h y de la semana, y tokens por
+//! modelo). Está pensado para que otros agentes entren como otra variante.
+
+use crate::app::{Action, App};
+use crate::i18n::tr;
+use crate::theme::{alpha, mix};
+use crate::widgets::{button, checkbox, outline_button, text_w, ui_bold, ui_font, Look};
+use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// El color de Claude.
+pub const CLAUDE: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+    Info,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct Msg {
+    pub role: Role,
+    pub text: String,
+    /// Aún llegando, trozo a trozo.
+    pub streaming: bool,
+}
+
+/// Una conversación guardada por Claude Code para esta carpeta.
+#[derive(Clone, Debug)]
+pub struct Conv {
+    pub id: String,
+    pub title: String,
+    pub when: SystemTime,
+}
+
+/// Un límite de uso, tal como lo cuenta la CLI.
+#[derive(Clone, Debug, Default)]
+pub struct Limit {
+    pub status: String,
+    pub resets_at: i64,
+    pub utilization: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ModelUse {
+    pub input: u64,
+    pub output: u64,
+    pub cache: u64,
+    pub messages: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UsageStats {
+    /// Últimas 5 horas y últimos 7 días, por modelo.
+    pub five_hours: HashMap<String, ModelUse>,
+    pub week: HashMap<String, ModelUse>,
+}
+
+enum Ev {
+    Json(Value),
+    Done(Option<i32>, String),
+}
+
+#[derive(Default)]
+pub struct AgentState {
+    pub open: bool,
+    pub history_view: bool,
+    pub msgs: Vec<Msg>,
+    pub session: Option<String>,
+    pub input: String,
+    pub running: bool,
+    rx: Option<Receiver<Ev>>,
+    child: Option<Arc<Mutex<Option<Child>>>>,
+    got_delta: bool,
+    pub history: Vec<Conv>,
+    history_rx: Option<Receiver<Vec<Conv>>>,
+    pub limits: HashMap<String, Limit>,
+    pub usage_at: Option<egui::Pos2>,
+    pub usage: Option<UsageStats>,
+    usage_rx: Option<Receiver<UsageStats>>,
+    pub models: Vec<(String, String, String)>,
+    pub cost: f64,
+    pub model_seen: String,
+    focus_input: bool,
+    tz: Option<i64>,
+}
+
+/// La carpeta donde Claude Code guarda las conversaciones de `root`.
+fn project_dir(root: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let enc: String = root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(PathBuf::from(home).join(".claude/projects").join(enc))
+}
+
+/// El texto de un mensaje de usuario guardado (sin los resultados de herramientas).
+fn user_text(v: &Value) -> Option<String> {
+    let c = v.pointer("/message/content")?;
+    if let Some(s) = c.as_str() {
+        return Some(s.to_string());
+    }
+    let parts: Vec<String> = c.as_array()?.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str().map(str::to_string)).collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Quita el contexto que añadimos al principio del mensaje.
+fn strip_context(s: &str) -> &str {
+    if s.starts_with("[Cid] ") {
+        s.split_once("\n\n").map(|(_, r)| r).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
+fn list_history(root: &Path) -> Vec<Conv> {
+    let Some(dir) = project_dir(root) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "jsonl") {
+            continue;
+        }
+        let when = e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+        let Ok(f) = std::fs::File::open(&p) else { continue };
+        let mut title = None;
+        for line in BufReader::new(f).lines().map_while(Result::ok).take(400) {
+            if !line.contains("\"type\":\"user\"") && !line.contains("\"type\":\"summary\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["type"] == "summary" {
+                if let Some(s) = v["summary"].as_str() {
+                    title = Some(s.to_string());
+                    break;
+                }
+            }
+            if v["type"] == "user" && v["isMeta"] != true {
+                if let Some(t) = user_text(&v) {
+                    let t = strip_context(&t).trim();
+                    if !t.is_empty() && !t.starts_with('<') {
+                        title = Some(t.lines().next().unwrap_or("").chars().take(90).collect());
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(title) = title else { continue };
+        out.push(Conv { id: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), title, when });
+    }
+    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out
+}
+
+fn load_conversation(root: &Path, id: &str) -> Vec<Msg> {
+    let Some(dir) = project_dir(root) else { return vec![] };
+    let Ok(f) = std::fs::File::open(dir.join(format!("{id}.jsonl"))) else { return vec![] };
+    let mut msgs: Vec<Msg> = Vec::new();
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        match v["type"].as_str() {
+            Some("user") if v["isMeta"] != true => {
+                if let Some(t) = user_text(&v) {
+                    let t = strip_context(&t).trim().to_string();
+                    if !t.is_empty() && !t.starts_with('<') {
+                        msgs.push(Msg { role: Role::User, text: t, streaming: false });
+                    }
+                }
+            }
+            Some("assistant") => {
+                for b in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
+                    match b["type"].as_str() {
+                        Some("text") => {
+                            let t = b["text"].as_str().unwrap_or("").trim().to_string();
+                            if !t.is_empty() {
+                                msgs.push(Msg { role: Role::Assistant, text: t, streaming: false });
+                            }
+                        }
+                        Some("tool_use") => msgs.push(Msg { role: Role::Tool, text: tool_summary(b), streaming: false }),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    msgs
+}
+
+/// «Edit src/main.rs», «Bash cargo build»…
+fn tool_summary(b: &Value) -> String {
+    let name = b["name"].as_str().unwrap_or("?");
+    let inp = &b["input"];
+    let arg = ["file_path", "path", "command", "pattern", "url", "query", "description", "notebook_path"]
+        .iter()
+        .find_map(|k| inp[*k].as_str())
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(120)
+        .collect::<String>();
+    if arg.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}  {arg}")
+    }
+}
+
+/// Días desde 1970 de una fecha civil.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// «2026-12-08T10:00:00.000Z» → segundos.
+fn parse_iso(s: &str) -> Option<i64> {
+    let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let days = days_from_civil(n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    Some(days * 86400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn scan_usage() -> UsageStats {
+    let mut st = UsageStats::default();
+    let Some(home) = std::env::var_os("HOME") else { return st };
+    let base = PathBuf::from(home).join(".claude/projects");
+    let now = now_secs();
+    let week_ago = SystemTime::now() - Duration::from_secs(7 * 86400);
+    let mut seen = std::collections::HashSet::new();
+    let Ok(dirs) = std::fs::read_dir(&base) else { return st };
+    for d in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(d.path()) else { continue };
+        for f in files.flatten() {
+            let p = f.path();
+            if p.extension().is_none_or(|x| x != "jsonl") || f.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < week_ago) {
+                continue;
+            }
+            let Ok(file) = std::fs::File::open(&p) else { continue };
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                if !line.contains("\"usage\"") || !line.contains("\"type\":\"assistant\"") {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let Some(ts) = v["timestamp"].as_str().and_then(parse_iso) else { continue };
+                if now - ts > 7 * 86400 {
+                    continue;
+                }
+                let id = v.pointer("/message/id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if !id.is_empty() && !seen.insert(id) {
+                    continue;
+                }
+                let model = v.pointer("/message/model").and_then(|x| x.as_str()).unwrap_or("?").to_string();
+                if model.starts_with('<') {
+                    continue;
+                }
+                let u = &v["message"]["usage"];
+                let g = |k: &str| u[k].as_u64().unwrap_or(0);
+                let add = |m: &mut ModelUse| {
+                    m.input += g("input_tokens");
+                    m.output += g("output_tokens");
+                    m.cache += g("cache_creation_input_tokens") + g("cache_read_input_tokens");
+                    m.messages += 1;
+                };
+                add(st.week.entry(model.clone()).or_default());
+                if now - ts <= 5 * 3600 {
+                    add(st.five_hours.entry(model).or_default());
+                }
+            }
+        }
+    }
+    st
+}
+
+fn load_models() -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = PathBuf::from(home).join(".claude/cache/model-catalog");
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !name.ends_with("-cc.json") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                for m in v.pointer("/catalog/config/models").and_then(|m| m.as_array()).into_iter().flatten() {
+                    if m["section"] != "main" {
+                        continue;
+                    }
+                    let id = m["id"].as_str().unwrap_or("").to_string();
+                    let n = m["name"].as_str().unwrap_or(&id).to_string();
+                    let d = m["description"].as_str().unwrap_or("").to_string();
+                    if !id.is_empty() && !out.iter().any(|(i, _, _)| *i == id) {
+                        out.push((id, n, d));
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for (id, n) in [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")] {
+            out.push((id.into(), n.into(), String::new()));
+        }
+    }
+    out
+}
+
+fn tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} M", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{:.0} k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+impl AgentState {
+    fn tz(&mut self) -> i64 {
+        *self.tz.get_or_insert_with(|| {
+            Command::new("date")
+                .arg("+%z")
+                .output()
+                .ok()
+                .and_then(|o| {
+                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    let sign = if s.starts_with('-') { -1 } else { 1 };
+                    let h: i64 = s.get(1..3)?.parse().ok()?;
+                    let m: i64 = s.get(3..5)?.parse().ok()?;
+                    Some(sign * (h * 3600 + m * 60))
+                })
+                .unwrap_or(0)
+        })
+    }
+
+    /// «a las 18:30», o «el día 12 a las 9:00» si no es hoy.
+    fn when(&mut self, ts: i64) -> String {
+        let tz = self.tz();
+        let local = ts + tz;
+        let today = (now_secs() + tz).div_euclid(86400);
+        let day = local.div_euclid(86400);
+        let hm = format!("{}:{:02}", local.rem_euclid(86400) / 3600, local.rem_euclid(3600) / 60);
+        if day == today {
+            format!("{} {hm}", tr("a las"))
+        } else {
+            // El día del mes.
+            let z = day + 719468;
+            let era = z.div_euclid(146097);
+            let doe = z - era * 146097;
+            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            format!("{} {d} {} {hm}", tr("el día"), tr("a las"))
+        }
+    }
+
+    fn push_text(&mut self, text: &str) {
+        match self.msgs.last_mut() {
+            Some(m) if m.role == Role::Assistant && m.streaming => m.text.push_str(text),
+            _ => self.msgs.push(Msg { role: Role::Assistant, text: text.to_string(), streaming: true }),
+        }
+    }
+
+    fn handle(&mut self, v: &Value) {
+        match v["type"].as_str() {
+            Some("system") if v["subtype"] == "init" => {
+                if let Some(s) = v["session_id"].as_str() {
+                    self.session = Some(s.to_string());
+                }
+                if let Some(m) = v["model"].as_str() {
+                    self.model_seen = m.to_string();
+                }
+            }
+            Some("stream_event") => {
+                let e = &v["event"];
+                if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
+                    if let Some(t) = e["delta"]["text"].as_str() {
+                        self.got_delta = true;
+                        self.push_text(t);
+                    }
+                }
+            }
+            Some("assistant") => {
+                for b in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
+                    match b["type"].as_str() {
+                        Some("text") if !self.got_delta => {
+                            let t = b["text"].as_str().unwrap_or("");
+                            self.push_text(t);
+                        }
+                        Some("tool_use") => self.msgs.push(Msg { role: Role::Tool, text: tool_summary(b), streaming: false }),
+                        _ => {}
+                    }
+                }
+                for m in &mut self.msgs {
+                    m.streaming = false;
+                }
+                self.got_delta = false;
+            }
+            Some("user") => {
+                for b in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
+                    if b["type"] == "tool_result" && b["is_error"] == true {
+                        let t = match &b["content"] {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        let first: String = t.lines().next().unwrap_or("").chars().take(200).collect();
+                        self.msgs.push(Msg { role: Role::Error, text: first, streaming: false });
+                    }
+                }
+            }
+            Some("rate_limit_event") => {
+                let i = &v["rate_limit_info"];
+                let kind = i["rateLimitType"].as_str().unwrap_or("five_hour").to_string();
+                let util = i["utilization"].as_f64().or_else(|| i["usedPercentage"].as_f64().map(|p| p / 100.0));
+                self.limits.insert(
+                    kind,
+                    Limit { status: i["status"].as_str().unwrap_or("").to_string(), resets_at: i["resetsAt"].as_i64().unwrap_or(0), utilization: util },
+                );
+            }
+            Some("result") => {
+                if let Some(c) = v["total_cost_usd"].as_f64() {
+                    self.cost += c;
+                }
+                if let Some(s) = v["session_id"].as_str() {
+                    self.session = Some(s.to_string());
+                }
+                if v["is_error"] == true {
+                    let t = v["result"].as_str().map(str::to_string).unwrap_or_else(|| v["subtype"].as_str().unwrap_or("error").to_string());
+                    self.msgs.push(Msg { role: Role::Error, text: t, streaming: false });
+                }
+                for m in &mut self.msgs {
+                    m.streaming = false;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    pub fn agent_tick(&mut self) {
+        let a = &mut self.agent;
+        if let Some(rx) = &a.history_rx {
+            if let Ok(h) = rx.try_recv() {
+                a.history = h;
+                a.history_rx = None;
+            }
+        }
+        if let Some(rx) = &a.usage_rx {
+            if let Ok(u) = rx.try_recv() {
+                a.usage = Some(u);
+                a.usage_rx = None;
+            }
+        }
+        let Some(rx) = a.rx.take() else { return };
+        let mut done = None;
+        let mut keep = true;
+        loop {
+            match rx.try_recv() {
+                Ok(Ev::Json(v)) => a.handle(&v),
+                Ok(Ev::Done(code, err)) => {
+                    done = Some((code, err));
+                    keep = false;
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => {
+                    keep = false;
+                    break;
+                }
+            }
+        }
+        if keep {
+            a.rx = Some(rx);
+        } else {
+            a.running = false;
+            a.child = None;
+            for m in &mut a.msgs {
+                m.streaming = false;
+            }
+            if let Some((code, err)) = done {
+                if code != Some(0) && !err.trim().is_empty() && !a.msgs.iter().rev().take(1).any(|m| m.role == Role::Error) {
+                    a.msgs.push(Msg { role: Role::Error, text: err.trim().lines().last().unwrap_or("").to_string(), streaming: false });
+                }
+            }
+            // Lo que Claude haya cambiado se vuelve a leer (files_tick), y la lista de conversaciones.
+            self.refresh_history();
+        }
+    }
+
+    pub fn refresh_history(&mut self) {
+        let root = self.root.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(list_history(&root));
+        });
+        self.agent.history_rx = Some(rx);
+    }
+
+    pub fn toggle_agent(&mut self) {
+        self.agent.open = !self.agent.open;
+        if self.agent.open {
+            self.agent.focus_input = true;
+            if self.agent.history.is_empty() {
+                self.refresh_history();
+            }
+        }
+    }
+
+    pub fn open_usage(&mut self, at: egui::Pos2) {
+        self.agent.usage_at = Some(at);
+        if self.agent.models.is_empty() {
+            self.agent.models = load_models();
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(scan_usage());
+        });
+        self.agent.usage_rx = Some(rx);
+    }
+
+    pub fn pick_agent_model(&mut self) {
+        if self.agent.models.is_empty() {
+            self.agent.models = load_models();
+        }
+        let cur = self.settings.agent_model.clone();
+        let mut items: Vec<(String, Action)> = vec![(
+            format!("{}{}\t{}", if cur.is_empty() { "• " } else { "" }, tr("El de Claude Code por defecto"), ""),
+            Action::SetAgentModel(String::new()),
+        )];
+        for (id, name, desc) in &self.agent.models {
+            let mark = if *id == cur { "• " } else { "" };
+            items.push((format!("{mark}{name}\t{desc}"), Action::SetAgentModel(id.clone())));
+        }
+        self.dialog = Some(crate::dialogs::Dialog::picker_raw(&tr("Modelo de Claude"), items));
+    }
+
+    pub fn new_conversation(&mut self) {
+        self.stop_agent();
+        let a = &mut self.agent;
+        a.msgs.clear();
+        a.session = None;
+        a.cost = 0.0;
+        a.history_view = false;
+        a.focus_input = true;
+    }
+
+    pub fn open_conversation(&mut self, id: String) {
+        self.stop_agent();
+        let msgs = load_conversation(&self.root, &id);
+        let a = &mut self.agent;
+        a.msgs = msgs;
+        a.session = Some(id);
+        a.cost = 0.0;
+        a.history_view = false;
+        a.focus_input = true;
+    }
+
+    pub fn stop_agent(&mut self) {
+        if self.agent.running {
+            self.agent.msgs.push(Msg { role: Role::Info, text: tr("Parado.").into_owned(), streaming: false });
+        }
+        if let Some(c) = &self.agent.child {
+            if let Some(ch) = c.lock().unwrap().as_mut() {
+                let _ = ch.kill();
+            }
+        }
+    }
+
+    /// Manda un mensaje: lanza la CLI y va leyendo lo que contesta.
+    pub fn send_to_agent(&mut self, ctx: &egui::Context) {
+        let text = self.agent.input.trim().to_string();
+        if text.is_empty() || self.agent.running {
+            return;
+        }
+        self.agent.input.clear();
+        // El contexto: el fichero activo y lo elegido.
+        let mut prompt = text.clone();
+        if self.settings.agent_context {
+            if let Some(d) = self.doc().filter(|d| !d.is_media() && !d.temp) {
+                if let Some(p) = &d.path {
+                    let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
+                    let line = d.buf.line_of(d.caret.min(d.buf.len_chars())) + 1;
+                    let sel = d.selection().map(|(a, b)| format!("; {} {}-{}", tr("selección: líneas"), d.buf.line_of(a) + 1, d.buf.line_of(b) + 1)).unwrap_or_default();
+                    prompt = format!("[Cid] Fichero abierto en el editor: {rel}, línea {line}{sel}.\n\n{text}");
+                }
+            }
+        }
+        self.agent.msgs.push(Msg { role: Role::User, text, streaming: false });
+        let cli = if self.settings.agent_cli.trim().is_empty() { "claude".to_string() } else { self.settings.agent_cli.trim().to_string() };
+        let mut cmd = Command::new(&cli);
+        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+        cmd.args(["--permission-mode", &self.settings.agent_permission]);
+        if !self.settings.agent_model.is_empty() {
+            cmd.args(["--model", &self.settings.agent_model]);
+        }
+        if let Some(s) = &self.agent.session {
+            cmd.args(["--resume", s]);
+        }
+        cmd.current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.agent.msgs.push(Msg { role: Role::Error, text: format!("{} «{cli}»: {e}", tr("No se pudo lanzar")), streaming: false });
+                return;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let p = prompt.clone();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(p.as_bytes());
+            });
+        }
+        let out = child.stdout.take();
+        let err = child.stderr.take();
+        let shared = Arc::new(Mutex::new(Some(child)));
+        let (tx, rx) = channel();
+        let errbuf = Arc::new(Mutex::new(String::new()));
+        if let Some(err) = err {
+            let eb = errbuf.clone();
+            std::thread::spawn(move || {
+                for l in BufReader::new(err).lines().map_while(Result::ok) {
+                    let mut g = eb.lock().unwrap();
+                    g.push_str(&l);
+                    g.push('\n');
+                }
+            });
+        }
+        let c2 = ctx.clone();
+        let waiter = shared.clone();
+        std::thread::spawn(move || {
+            if let Some(out) = out {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if tx.send(Ev::Json(v)).is_err() {
+                            break;
+                        }
+                        c2.request_repaint();
+                    }
+                }
+            }
+            let code = waiter.lock().unwrap().as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = tx.send(Ev::Done(code, errbuf.lock().unwrap().clone()));
+            c2.request_repaint();
+        });
+        let a = &mut self.agent;
+        a.rx = Some(rx);
+        a.child = Some(shared);
+        a.running = true;
+        a.got_delta = false;
+    }
+
+    /// La barra lateral de la derecha.
+    pub fn agent_panel(&mut self, ui: &mut Ui, rect: Rect, lk: &Look) {
+        let t = lk.t.clone();
+        let s = lk.size;
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0.0, t.surface);
+        p.vline(rect.left(), rect.y_range(), egui::Stroke::new(1.0, t.border));
+        // La cabecera.
+        let head = Rect::from_min_size(rect.min, vec2(rect.width(), (s * 2.6).round()));
+        crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(head.left() + 20.0, head.center().y), vec2(s * 1.2, s * 1.2)), crate::widgets::Icon::Claude, CLAUDE, CLAUDE);
+        p.text(pos2(head.left() + 36.0, head.center().y), Align2::LEFT_CENTER, "Claude", ui_bold(s), t.fg);
+        let model = if self.settings.agent_model.is_empty() {
+            if self.agent.model_seen.is_empty() { tr("modelo por defecto").into_owned() } else { self.agent.model_seen.clone() }
+        } else {
+            self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone())
+        };
+        let mw = text_w(&p, &model, ui_font(s * 0.85)) + 18.0;
+        let mr = Rect::from_min_size(pos2(head.left() + 100.0, head.center().y - s * 0.8), vec2(mw, s * 1.6));
+        if button(ui, mr, Id::unique("agent-model"), &model, lk, true, false).clicked() {
+            self.actions.push(Action::PickAgentModel);
+        }
+        let bw = (s * 2.0).round();
+        let mut x = head.right() - 8.0 - bw;
+        let close = Rect::from_min_size(pos2(x, head.center().y - bw * 0.5), vec2(bw, bw));
+        if crate::widgets::icon_button(ui, close, Id::unique("agent-close"), crate::widgets::Icon::Close, lk, false, true).clicked() {
+            self.agent.open = false;
+        }
+        x -= bw + 4.0;
+        let hist = Rect::from_min_size(pos2(x, head.center().y - bw * 0.5), vec2(bw, bw));
+        let hr = crate::widgets::icon_button(ui, hist, Id::unique("agent-hist"), crate::widgets::Icon::History, lk, self.agent.history_view, true);
+        if hr.clicked() {
+            self.agent.history_view = !self.agent.history_view;
+            if self.agent.history_view {
+                self.refresh_history();
+            }
+        }
+        hr.on_hover_text(tr("Conversaciones anteriores"));
+        x -= bw + 4.0;
+        let new = Rect::from_min_size(pos2(x, head.center().y - bw * 0.5), vec2(bw, bw));
+        let nr = crate::widgets::icon_button(ui, new, Id::unique("agent-new"), crate::widgets::Icon::Plus, lk, false, true);
+        if nr.clicked() {
+            self.new_conversation();
+        }
+        nr.on_hover_text(tr("Conversación nueva"));
+        p.hline(rect.x_range(), head.bottom(), egui::Stroke::new(1.0, t.border));
+        let body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom() + 1.0), rect.max);
+
+        if self.agent.history_view {
+            self.agent_history(ui, body, lk);
+            return;
+        }
+        // La entrada, abajo.
+        let input_h = (s * 6.0).round();
+        let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - 34.0), pos2(body.right() - 10.0, body.bottom() - 34.0));
+        let list = Rect::from_min_max(body.min, pos2(body.right(), input.top() - 8.0));
+        self.agent_messages(ui, list, lk);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(input));
+        let v = child.visuals_mut();
+        v.extreme_bg_color = t.raised;
+        v.override_text_color = Some(t.fg);
+        v.selection.bg_fill = alpha(t.accent, 0.35);
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0, t.accent);
+        v.selection.stroke = egui::Stroke::new(1.0, t.accent);
+        let id = Id::unique("agent-input");
+        let has_focus = child.memory(|m| m.has_focus(id));
+        let send = has_focus && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let hint = if self.agent.running { tr("Claude está trabajando…") } else { tr("Pregunta o pide algo a Claude (Enter envía, Shift+Enter: otra línea)") };
+        let te = egui::TextEdit::multiline(&mut self.agent.input)
+            .id(id)
+            .hint_text(hint.as_ref())
+            .font(egui::FontId::new(s, egui::FontFamily::Proportional))
+            .desired_width(input.width())
+            .min_size(input.size())
+            .frame(egui::Frame::new().fill(t.raised).corner_radius(lk.radius).inner_margin(8.0).stroke(egui::Stroke::new(1.0, if has_focus { t.accent } else { t.border })));
+        child.add_sized(input.size(), te);
+        if self.agent.focus_input {
+            self.agent.focus_input = false;
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        if send {
+            let ctx = ui.ctx().clone();
+            self.send_to_agent(&ctx);
+        }
+        // Debajo: el contexto y enviar / parar.
+        let row = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, body.bottom() - 4.0));
+        let mut ctxv = self.settings.agent_context;
+        let ctx_label = match self.doc().and_then(|d| d.path.as_ref()).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()) {
+            Some(n) => format!("{} {n}", tr("Con")),
+            None => tr("Sin fichero").into_owned(),
+        };
+        if checkbox(ui, row.left_top(), row.height(), Id::unique("agent-ctx"), &ctx_label, &mut ctxv, lk).0 {
+            self.settings.agent_context = ctxv;
+            self.settings.save();
+        }
+        let br = Rect::from_min_size(pos2(row.right() - 90.0, row.top()), vec2(90.0, row.height()));
+        if self.agent.running {
+            if outline_button(ui, br, Id::unique("agent-stop"), "Parar", lk, false).clicked() {
+                self.stop_agent();
+            }
+        } else if outline_button(ui, br, Id::unique("agent-send"), "Enviar", lk, !self.agent.input.trim().is_empty()).clicked() {
+            let ctx = ui.ctx().clone();
+            self.send_to_agent(&ctx);
+        }
+        if self.agent.cost > 0.0 {
+            p.text(pos2(br.left() - 8.0, br.center().y), Align2::RIGHT_CENTER, format!("${:.3}", self.agent.cost), ui_font(s * 0.85), t.muted);
+        }
+    }
+
+    fn agent_messages(&mut self, ui: &mut Ui, list: Rect, lk: &Look) {
+        let t = lk.t.clone();
+        let s = lk.size;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(10.0, 6.0))));
+        child.visuals_mut().override_text_color = Some(t.fg);
+        if self.agent.msgs.is_empty() {
+            let c = list.center();
+            let p = ui.painter_at(list);
+            crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(c.x, c.y - 40.0), vec2(48.0, 48.0)), crate::widgets::Icon::Claude, CLAUDE, CLAUDE);
+            p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿En qué te ayudo?"), ui_bold(s * 1.1), t.fg);
+            p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
+            return;
+        }
+        let mono = egui::FontId::new(self.settings.font_size * 0.92, egui::FontFamily::Monospace);
+        let prop = egui::FontId::new(s, egui::FontFamily::Proportional);
+        egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]).show(&mut child, |ui| {
+            ui.set_width(list.width() - 24.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for m in &self.agent.msgs {
+                match m.role {
+                    Role::User => {
+                        egui::Frame::new().fill(t.raised).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.fg));
+                        });
+                    }
+                    Role::Assistant => {
+                        // El texto, con los bloques de código en monoespaciada.
+                        let mut in_code = false;
+                        let mut buf = String::new();
+                        let flush = |ui: &mut Ui, buf: &mut String, code: bool| {
+                            let txt = buf.trim_end_matches('\n').to_string();
+                            buf.clear();
+                            if txt.is_empty() {
+                                return;
+                            }
+                            if code {
+                                egui::Frame::new().fill(mix(t.surface, t.bg, 0.6)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(egui::RichText::new(txt).font(mono.clone()).color(t.fg));
+                                });
+                            } else {
+                                ui.label(egui::RichText::new(txt).font(prop.clone()).color(t.fg));
+                            }
+                        };
+                        for line in m.text.lines() {
+                            if line.trim_start().starts_with("```") {
+                                flush(ui, &mut buf, in_code);
+                                in_code = !in_code;
+                                continue;
+                            }
+                            buf.push_str(line);
+                            buf.push('\n');
+                        }
+                        flush(ui, &mut buf, in_code);
+                        if m.streaming {
+                            ui.label(egui::RichText::new("▍").color(CLAUDE));
+                        }
+                    }
+                    Role::Tool => {
+                        ui.label(egui::RichText::new(format!("›  {}", m.text)).font(egui::FontId::new(s * 0.88, egui::FontFamily::Monospace)).color(t.muted));
+                    }
+                    Role::Info => {
+                        ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.muted));
+                    }
+                    Role::Error => {
+                        ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.red));
+                    }
+                }
+            }
+            if self.agent.running && !self.agent.msgs.last().is_some_and(|m| m.streaming) {
+                ui.label(egui::RichText::new(tr("Pensando…")).italics().color(CLAUDE));
+            }
+        });
+        if self.agent.running {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn agent_history(&mut self, ui: &mut Ui, body: Rect, lk: &Look) {
+        let t = lk.t.clone();
+        let s = lk.size;
+        let p = ui.painter_at(body);
+        p.text(pos2(body.left() + 14.0, body.top() + 18.0), Align2::LEFT_CENTER, tr("Conversaciones en esta carpeta"), ui_bold(s * 0.95), t.fg);
+        if self.agent.history.is_empty() {
+            let msg = if self.agent.history_rx.is_some() { tr("Buscando…") } else { tr("Todavía no hay ninguna") };
+            p.text(pos2(body.left() + 14.0, body.top() + 50.0), Align2::LEFT_CENTER, msg, ui_font(s), t.muted);
+            return;
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(body.left() + 6.0, body.top() + 36.0), pos2(body.right() - 6.0, body.bottom()))));
+        let mut open = None;
+        let now = SystemTime::now();
+        egui::ScrollArea::vertical().id_salt("agent-hist").auto_shrink([false, false]).show(&mut child, |ui| {
+            for c in &self.agent.history {
+                let h = (s * 3.2).round();
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::click());
+                let on = self.agent.session.as_deref() == Some(c.id.as_str());
+                if resp.hovered() || on {
+                    ui.painter().rect_filled(r, 6.0, if on { alpha(t.accent, 0.15) } else { t.raised });
+                }
+                let title = crate::widgets::elide(ui.painter(), &c.title, ui_font(s), r.width() - 20.0);
+                ui.painter().text(pos2(r.left() + 10.0, r.top() + h * 0.33), Align2::LEFT_CENTER, title, ui_font(s), t.fg);
+                let ago = now.duration_since(c.when).map(|d| d.as_secs()).unwrap_or(0);
+                let when = if ago < 3600 {
+                    tr(&format!("hace {} min", (ago / 60).max(1))).into_owned()
+                } else if ago < 86400 {
+                    tr(&format!("hace {} h", ago / 3600)).into_owned()
+                } else {
+                    tr(&format!("hace {} d", ago / 86400)).into_owned()
+                };
+                ui.painter().text(pos2(r.left() + 10.0, r.top() + h * 0.72), Align2::LEFT_CENTER, when, ui_font(s * 0.85), t.muted);
+                if resp.clicked() {
+                    open = Some(c.id.clone());
+                }
+            }
+        });
+        if let Some(id) = open {
+            self.open_conversation(id);
+        }
+    }
+
+    /// La ventanita del uso (clic derecho en el botón de Claude).
+    pub fn agent_usage_ui(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.agent.usage_at else { return };
+        let t = self.theme.clone();
+        let s = self.settings.ui_font_size;
+        let mut close = false;
+        let mut change = false;
+        // Los límites, con su texto.
+        let mut rows: Vec<(String, Option<f64>, String)> = Vec::new();
+        let mut limits: Vec<(String, Limit)> = self.agent.limits.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        limits.sort_by(|a, b| a.0.cmp(&b.0));
+        for (kind, name) in [("five_hour", "Sesión (5 h)"), ("seven_day", "Semana"), ("seven_day_opus", "Semana (Opus)"), ("seven_day_sonnet", "Semana (Sonnet)")] {
+            let l = limits.iter().find(|(k, _)| k == kind).map(|(_, l)| l.clone());
+            let text = match &l {
+                None => tr("sin datos aún (llegan con la primera respuesta)").into_owned(),
+                Some(l) => {
+                    let when = if l.resets_at > 0 { format!(" · {} {}", tr("se renueva"), self.agent.when(l.resets_at)) } else { String::new() };
+                    let state = match (l.status.as_str(), l.utilization) {
+                        (_, Some(u)) => format!("{:.0} % {}", u * 100.0, tr("usado")),
+                        ("allowed", None) => tr("disponible").into_owned(),
+                        ("allowed_warning", None) => tr("cerca del límite").into_owned(),
+                        ("rejected", None) => tr("agotado").into_owned(),
+                        (other, None) => other.to_string(),
+                    };
+                    format!("{state}{when}")
+                }
+            };
+            if l.is_some() || kind == "five_hour" || kind == "seven_day" {
+                rows.push((tr(name).into_owned(), l.and_then(|l| l.utilization.or(if l.status == "rejected" { Some(1.0) } else { None })), text));
+            }
+        }
+        let model = if self.settings.agent_model.is_empty() { tr("el de Claude Code por defecto").into_owned() } else { self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone()) };
+        let usage = self.agent.usage.clone();
+        let loading = self.agent.usage_rx.is_some();
+        let resp = egui::Area::new(Id::unique("cid-usage")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::new().fill(t.surface).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(10.0).inner_margin(14.0).show(ui, |ui| {
+                ui.set_width(380.0);
+                ui.visuals_mut().override_text_color = Some(t.fg);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tr("Uso de Claude")).strong().size(s * 1.1).color(t.fg));
+                });
+                ui.add_space(6.0);
+                for (name, util, text) in &rows {
+                    ui.label(egui::RichText::new(name).strong().color(t.fg));
+                    if let Some(u) = util {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 4.0, t.raised);
+                        let c = if *u > 0.9 { t.red } else if *u > 0.7 { t.warn } else { CLAUDE };
+                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * (*u as f32).clamp(0.0, 1.0), r.height())), 4.0, c);
+                    }
+                    ui.label(egui::RichText::new(text).color(t.muted));
+                    ui.add_space(4.0);
+                }
+                ui.separator();
+                ui.label(egui::RichText::new(tr("Tokens por modelo en este equipo")).strong().color(t.fg));
+                match &usage {
+                    None => {
+                        ui.label(egui::RichText::new(if loading { tr("Contando…") } else { tr("Sin datos") }).color(t.muted));
+                    }
+                    Some(u) => {
+                        egui::Grid::new("usage-grid").num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
+                            ui.label(egui::RichText::new(tr("Modelo")).color(t.muted));
+                            ui.label(egui::RichText::new(tr("5 h")).color(t.muted));
+                            ui.label(egui::RichText::new(tr("7 días")).color(t.muted));
+                            ui.end_row();
+                            let mut models: Vec<(&String, &ModelUse)> = u.week.iter().collect();
+                            models.sort_by(|a, b| (b.1.input + b.1.output).cmp(&(a.1.input + a.1.output)));
+                            for (m, w) in models {
+                                let f = u.five_hours.get(m).cloned().unwrap_or_default();
+                                let short = m.trim_start_matches("claude-").to_string();
+                                ui.label(egui::RichText::new(short).color(t.fg));
+                                ui.label(egui::RichText::new(format!("{} / {}", tokens(f.input + f.cache), tokens(f.output))).color(t.fg));
+                                ui.label(egui::RichText::new(format!("{} / {}", tokens(w.input + w.cache), tokens(w.output))).color(t.fg));
+                                ui.end_row();
+                            }
+                        });
+                        ui.label(egui::RichText::new(tr("entrada (con caché) / salida")).size(s * 0.85).color(t.muted));
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{}: {model}", tr("Modelo activo"))).color(t.fg));
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(egui::RichText::new(tr("Cambiar el modelo…")).color(t.fg)).clicked() {
+                        change = true;
+                    }
+                    if ui.button(egui::RichText::new(tr("Cerrar")).color(t.fg)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if change {
+            self.agent.usage_at = None;
+            self.pick_agent_model();
+            return;
+        }
+        let (pressed, esc, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.key_pressed(egui::Key::Escape), i.pointer.interact_pos()));
+        if close || esc || (pressed && pos.is_some_and(|p| !resp.response.rect.contains(p) && p.distance(at) > 30.0)) {
+            self.agent.usage_at = None;
+        }
+    }
+
+    /// Ajustes → Modelos de IA.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ai_settings(&mut self, ui: &mut Ui, y: &mut f32, x_label: f32, x_ctl: f32, bh: f32, row_h: f32, lk: &Look, id: Id, changed: &mut bool) {
+        let t = &lk.t;
+        let s = lk.size;
+        let label = |ui: &Ui, y: f32, text: &str| {
+            ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
+        };
+        label(ui, *y, "Modelo");
+        if self.agent.models.is_empty() {
+            self.agent.models = load_models();
+        }
+        let name = if self.settings.agent_model.is_empty() { tr("El de Claude Code por defecto").into_owned() } else { self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone()) };
+        let w = text_w(ui.painter(), &name, ui_bold(s)) + 40.0;
+        if button(ui, Rect::from_min_size(pos2(x_ctl, *y), vec2(w, bh)), id.with("ai-model"), &name, lk, true, false).clicked() {
+            self.actions.push(Action::PickAgentModel);
+        }
+        *y += row_h;
+        label(ui, *y, "Permisos de Claude");
+        let mut x = x_ctl;
+        for (mode, text) in [("plan", "Solo mirar (plan)"), ("acceptEdits", "Puede editar"), ("bypassPermissions", "Todo, sin preguntar")] {
+            let w = text_w(ui.painter(), &tr(text), ui_bold(s)) + 30.0;
+            let on = self.settings.agent_permission == mode;
+            if button(ui, Rect::from_min_size(pos2(x, *y), vec2(w, bh)), id.with(("perm", mode)), text, lk, true, on).clicked() && !on {
+                self.settings.agent_permission = mode.to_string();
+                *changed = true;
+            }
+            x += w + 10.0;
+        }
+        *y += row_h;
+        label(ui, *y, "Contexto");
+        let mut v = self.settings.agent_context;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-ctx"), "Decirle qué fichero y líneas tienes abiertos", &mut v, lk).0 {
+            self.settings.agent_context = v;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Programa");
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-cli"), &mut self.settings.agent_cli, "claude", lk, false).changed() {
+            *changed = true;
+        }
+        *y += row_h;
+        ui.painter().text(
+            pos2(x_label, *y + bh * 0.5),
+            Align2::LEFT_CENTER,
+            tr("Usa la CLI de Claude Code con tu cuenta; las conversaciones son las suyas."),
+            ui_font(s * 0.9),
+            t.muted,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_events() {
+        let mut a = AgentState::default();
+        a.handle(&serde_json::json!({"type":"system","subtype":"init","session_id":"abc","model":"claude-x"}));
+        assert_eq!(a.session.as_deref(), Some("abc"));
+        for t in ["Hola", ", mundo"] {
+            a.handle(&serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":t}}}));
+        }
+        a.handle(&serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hola, mundo"},{"type":"tool_use","name":"Edit","input":{"file_path":"src/a.rs"}}]}}));
+        assert_eq!(a.msgs.len(), 2);
+        assert_eq!(a.msgs[0].text, "Hola, mundo");
+        assert_eq!(a.msgs[1].text, "Edit  src/a.rs");
+        a.handle(&serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":100,"rateLimitType":"five_hour","utilization":0.25}}));
+        assert_eq!(a.limits["five_hour"].utilization, Some(0.25));
+        a.handle(&serde_json::json!({"type":"result","total_cost_usd":0.01,"session_id":"abc","is_error":false}));
+        assert!((a.cost - 0.01).abs() < 1e-9);
+        assert_eq!(parse_iso("1970-01-02T00:00:01.000Z"), Some(86401));
+        assert_eq!(strip_context("[Cid] Fichero x.\n\nhola"), "hola");
+    }
+}

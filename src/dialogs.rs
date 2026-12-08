@@ -1,0 +1,825 @@
+//! Los menús y los diálogos, dibujados con el tema como los de SkyTermX: el
+//! menú del logo y los del clic derecho, Ajustes, Acerca de, las preguntas,
+//! pedir un texto, elegir un fichero o una carpeta y elegir de una lista.
+
+use crate::i18n::tr;
+use crate::app::{Action, App, APP_NAME, DEFAULT_FONT, RELEASE_DATE, WARRANTY, DEFAULT_RADIUS};
+use crate::theme::{alpha, mix};
+use crate::widgets::{self, button, checkbox, draw_icon, elide, field, outline_button, text_w, ui_bold, ui_font, Icon, Look};
+use egui::{pos2, vec2, Align2, Color32, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use std::path::PathBuf;
+
+pub struct MenuItem {
+    pub label: String,
+    pub hint: String,
+    pub action: Option<Action>,
+    pub enabled: bool,
+    pub sep: bool, // una raya encima
+    pub sub: Vec<MenuItem>,
+}
+
+impl MenuItem {
+    pub fn new(label: &str, hint: &str, action: Action) -> Self {
+        Self { label: tr(label).into_owned(), hint: tr(hint).into_owned(), action: Some(action), enabled: true, sep: false, sub: vec![] }
+    }
+    pub fn sub(label: &str, items: Vec<MenuItem>) -> Self {
+        Self { label: tr(label).into_owned(), hint: String::new(), action: None, enabled: !items.is_empty(), sep: false, sub: items }
+    }
+    pub fn sep(mut self) -> Self {
+        self.sep = true;
+        self
+    }
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.enabled = on;
+        self
+    }
+}
+
+pub struct Menu {
+    pub pos: Pos2,
+    pub items: Vec<MenuItem>,
+    pub sub: Option<usize>,
+}
+
+impl Menu {
+    pub fn new(pos: Pos2, items: Vec<MenuItem>) -> Self {
+        Self { pos, items, sub: None }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileMode {
+    OpenFile,
+    OpenFolder,
+    SaveAs,
+    /// Una imagen para meter en la nota.
+    Image,
+}
+
+#[derive(Clone)]
+pub enum PromptKind {
+    GotoLine,
+    RenameSymbol,
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+    Git(crate::git::GitAsk),
+    Task,
+    Debug,
+    NoteLink,
+    NoteFolder(PathBuf),
+    RenameNoteFolder(PathBuf),
+}
+
+pub use crate::filedialog::FileDialog;
+
+pub enum Dialog {
+    Settings,
+    About,
+    Confirm { text: String, buttons: Vec<(String, Action, bool)> },
+    Prompt { title: String, value: String, kind: PromptKind, first: bool },
+    File(FileDialog),
+    /// El formulario de un evento de la agenda.
+    Event(Box<crate::agenda::EventForm>),
+    Picker {
+        title: String,
+        filter: String,
+        items: Vec<(String, Action)>,
+        sel: usize,
+        scroll: f32,
+        first: bool,
+        /// Abrir rápido: entiende `:N` y `#nombre`.
+        quick: bool,
+        /// Lo que se ve para el filtro de la última vez: (índice, letras que casan).
+        cache: Option<(String, Vec<(usize, Vec<usize>)>)>,
+    },
+}
+
+impl Dialog {
+    pub fn confirm(text: String, buttons: Vec<(String, Action, bool)>) -> Self {
+        Dialog::Confirm { text: tr(&text).into_owned(), buttons: buttons.into_iter().map(|(l, a, p)| (tr(&l).into_owned(), a, p)).collect() }
+    }
+    pub fn prompt(title: &str, value: String, kind: PromptKind) -> Self {
+        Dialog::Prompt { title: tr(title).into_owned(), value, kind, first: true }
+    }
+    pub fn file(mode: FileMode, dir: PathBuf, name: String) -> Self {
+        Dialog::File(FileDialog::new(mode, dir, name))
+    }
+    pub fn picker(title: &str, items: Vec<(String, Action)>) -> Self {
+        Self::picker_raw(&tr(title), items.into_iter().map(|(l, a)| (tr(&l).into_owned(), a)).collect())
+    }
+    /// Sin traducir las entradas (ya vienen traducidas, o son nombres de ficheros).
+    pub fn picker_raw(title: &str, items: Vec<(String, Action)>) -> Self {
+        Dialog::Picker { title: title.into(), filter: String::new(), items, sel: 0, scroll: 0.0, first: true, quick: false, cache: None }
+    }
+}
+
+/// Dibuja un panel de menú; devuelve su rectángulo y lo que se ha elegido.
+fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect, id: Id, sub: &mut Option<usize>, depth: usize) -> Option<Action> {
+    let t = &lk.t;
+    let row_h = (lk.size * 2.25).round();
+    let pad = 6.0;
+    let font = ui_font(lk.size);
+    let mut w: f32 = 190.0;
+    let mut h = pad * 2.0;
+    for it in items {
+        let hint = if it.hint.is_empty() { 0.0 } else { text_w(ui.painter(), &it.hint, font.clone()) + 34.0 };
+        w = w.max(text_w(ui.painter(), &it.label, font.clone()) + hint + 76.0);
+        h += row_h + if it.sep { 9.0 } else { 0.0 };
+    }
+    let w = w.min(560.0);
+    let mut rect = Rect::from_min_size(pos, vec2(w, h));
+    if rect.right() > full.right() - 4.0 {
+        rect = rect.translate(vec2(full.right() - 4.0 - rect.right(), 0.0));
+    }
+    if rect.bottom() > full.bottom() - 4.0 {
+        rect = rect.translate(vec2(0.0, full.bottom() - 4.0 - rect.bottom()));
+    }
+    ui.interact(rect, id.with("panel"), Sense::click());
+    let rad = lk.radius;
+    ui.painter().rect_filled(rect.translate(vec2(0.0, 3.0)).expand(2.0), rad + 2.0, alpha(Color32::BLACK, if t.light { 0.10 } else { 0.25 }));
+    ui.painter().rect_filled(rect, rad, t.surface);
+    ui.painter().rect_stroke(rect, rad, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    let mut chosen = None;
+    let mut y = rect.top() + pad;
+    let mut open_sub: Option<(usize, Pos2)> = None;
+    for (i, it) in items.iter().enumerate() {
+        if it.sep {
+            ui.painter().hline(rect.left() + 14.0..=rect.right() - 14.0, y + 4.0, Stroke::new(1.0, t.border));
+            y += 9.0;
+        }
+        let row = Rect::from_min_size(pos2(rect.left() + pad, y), vec2(w - pad * 2.0, row_h));
+        let resp = ui.interact(row, id.with(i), Sense::click());
+        let hot = it.enabled && (resp.hovered() || (depth == 0 && *sub == Some(i) && !it.sub.is_empty()));
+        if hot {
+            ui.painter().rect_filled(row, rad.min(6.0), t.raised);
+        }
+        if resp.hovered() && depth == 0 {
+            *sub = (it.enabled && !it.sub.is_empty()).then_some(i);
+        }
+        let p = ui.painter();
+        let color = if it.enabled { t.fg } else { t.muted };
+        let label = elide(p, &it.label, font.clone(), w - 60.0);
+        p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
+        if !it.sub.is_empty() {
+            draw_icon(p, Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), vec2(10.0, 10.0)), Icon::ChevronRight, t.muted, t.muted);
+        } else if !it.hint.is_empty() {
+            p.text(pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, &it.hint, font.clone(), t.muted);
+        }
+        if resp.clicked() && it.enabled {
+            if let Some(a) = &it.action {
+                chosen = Some(a.clone());
+            }
+        }
+        if depth == 0 && *sub == Some(i) && !it.sub.is_empty() {
+            open_sub = Some((i, pos2(rect.right() - 3.0, y - pad)));
+        }
+        y += row_h;
+    }
+    if let Some((i, at)) = open_sub {
+        let mut none = None;
+        if let Some(a) = menu_panel(ui, lk, &items[i].sub, at, full, id.with(("sub", i)), &mut none, 1) {
+            chosen = Some(a);
+        }
+    }
+    chosen
+}
+
+/// El fondo oscurecido y el panel de un diálogo, con el borde de acento.
+pub fn dialog_frame(ui: &mut Ui, full: Rect, size: egui::Vec2, lk: &Look, id: Id, title: &str) -> Rect {
+    let title = tr(title);
+    let title: &str = &title;
+    let t = &lk.t;
+    ui.interact(full, id.with("block"), Sense::click_and_drag());
+    ui.painter().rect_filled(full, 0.0, alpha(Color32::BLACK, if t.light { 0.25 } else { 0.5 }));
+    let size = vec2(size.x.min(full.width() - 30.0), size.y.min(full.height() - 30.0));
+    let rect = Rect::from_center_size(full.center(), size);
+    ui.interact(rect, id.with("panel"), Sense::click());
+    let rad = lk.radius + 2.0;
+    ui.painter().rect_filled(rect, rad, t.surface);
+    ui.painter().rect_stroke(rect, rad, Stroke::new(2.0, t.accent), StrokeKind::Outside);
+    if !title.is_empty() {
+        ui.painter().text(rect.min + vec2(26.0, 22.0), Align2::LEFT_TOP, title, ui_bold(lk.size * 1.15), t.fg);
+    }
+    rect
+}
+
+/// [−] valor [+] «Por defecto». Devuelve -1, +1 o 0 (por defecto).
+fn stepper(ui: &mut Ui, lk: &Look, pos: Pos2, h: f32, id: Id, value: &str, is_default: bool) -> Option<i32> {
+    let t = &lk.t;
+    let mut out = None;
+    let b = vec2(h, h);
+    let minus = Rect::from_min_size(pos, b);
+    let plus = Rect::from_min_size(pos + vec2(h + 110.0, 0.0), b);
+    for (r, icon, d) in [(minus, Icon::Minimize, -1), (plus, Icon::Plus, 1)] {
+        let resp = ui.interact(r, id.with(d), Sense::click());
+        let rad = lk.radius.min(h * 0.5);
+        if resp.hovered() {
+            ui.painter().rect_filled(r, rad, t.raised);
+        }
+        ui.painter().rect_stroke(r, rad, Stroke::new(1.3, t.accent), StrokeKind::Inside);
+        draw_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(h * 0.42, h * 0.42)), icon, t.fg, t.fg);
+        if resp.clicked() {
+            out = Some(d);
+        }
+    }
+    ui.painter().text(pos2(pos.x + h + 55.0, pos.y + h * 0.5), Align2::CENTER_CENTER, value, ui_bold(lk.size), t.fg);
+    let dw = text_w(ui.painter(), &crate::i18n::tr("Por defecto"), ui_font(lk.size));
+    let dr = Rect::from_min_size(pos + vec2(h * 2.0 + 128.0, 0.0), vec2(dw + 8.0, h));
+    let resp = ui.interact(dr, id.with("def"), Sense::click());
+    let c = if is_default { t.muted } else if resp.hovered() { t.accent } else { t.fg };
+    ui.painter().text(dr.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, tr("Por defecto"), ui_font(lk.size), c);
+    if resp.clicked() {
+        out = Some(0);
+    }
+    out
+}
+
+impl App {
+    pub fn draw_menu(&mut self, ui: &mut Ui, full: Rect) {
+        let Some(mut menu) = self.menu.take() else { return };
+        let lk = self.look();
+        let id = Id::unique("cid-menu");
+        let blocker = ui.interact(full, id.with("block"), Sense::click());
+        let chosen = menu_panel(ui, &lk, &menu.items, menu.pos, full, id, &mut menu.sub, 0);
+        let esc = ui.input(|i| i.key_pressed(Key::Escape));
+        if let Some(a) = chosen {
+            self.actions.push(a);
+        } else if !(esc || blocker.clicked() || blocker.secondary_clicked()) {
+            self.menu = Some(menu);
+        }
+    }
+
+    pub fn draw_dialog(&mut self, ui: &mut Ui, full: Rect) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        let lk = self.look();
+        let t = lk.t.clone();
+        let s = lk.size;
+        let id = Id::unique("cid-dialog");
+        let (esc, enter, ctrl) = ui.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Enter), i.modifiers.ctrl));
+        let _ = ctrl;
+        let mut close = esc;
+        let bh = (s * 2.5).round(); // el alto de los botones
+        match &mut dialog {
+            Dialog::Settings => {
+                let row_h = (s * 2.9).round();
+                let rect = dialog_frame(ui, full, vec2(820.0, (70.0 + bh + 24.0 + 15.5 * row_h + bh + 62.0).min(full.height() - 20.0)), &lk, id, "Ajustes");
+                let x_label = rect.left() + 30.0;
+                let x_ctl = rect.left() + 290.0;
+                let mut y = rect.top() + 70.0;
+                let label = |ui: &Ui, y: f32, text: &str| {
+                    ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
+                };
+                // Las páginas, como en SkyTermX: botones arriba.
+                let mut x = x_label;
+                for (k, name) in ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas"].into_iter().enumerate() {
+                    let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                    let on = self.settings_page == k as u8;
+                    if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("page", k)), name, &lk, true, on).clicked() {
+                        self.settings_page = k as u8;
+                    }
+                    x += w + 10.0;
+                }
+                y += bh + 10.0;
+                ui.painter().hline(rect.left() + 20.0..=rect.right() - 20.0, y, egui::Stroke::new(1.0, t.border));
+                y += 16.0;
+                let mut changed = false;
+                // Una casilla en su fila.
+                let check = |ui: &mut Ui, y: &mut f32, key: &str, text: &str, v: &mut bool| -> bool {
+                    let c = checkbox(ui, pos2(x_ctl, *y), bh, id.with(("chk", key)), text, v, &lk).0;
+                    *y += (s * 2.5).round();
+                    c
+                };
+                match self.settings_page {
+                    0 => {
+                        // El tema, con una muestra de sus colores.
+                        label(ui, y, "Tema");
+                        // Un desplegable, como en SkyTermX: cada tema con sus colores.
+                        let cur = self.theme.clone();
+                        let combo = Rect::from_min_size(pos2(x_ctl, y), vec2(300.0, bh));
+                        let resp = ui.interact(combo, id.with("theme-combo"), Sense::click());
+                        let rad = lk.radius.min(bh * 0.5);
+                        ui.painter().rect_filled(combo, rad, if resp.hovered() { mix(t.raised, t.border, 0.6) } else { t.raised });
+                        ui.painter().text(pos2(combo.left() + 14.0, combo.center().y), Align2::LEFT_CENTER, cur.name, ui_bold(s), t.fg);
+                        let sw = [cur.accent, cur.red, cur.green, cur.warn, cur.blue, cur.ssh];
+                        for (k, c) in sw.iter().enumerate() {
+                            let sx = combo.right() - 34.0 - (sw.len() - k) as f32 * 11.0;
+                            ui.painter().rect_filled(Rect::from_min_size(pos2(sx, combo.center().y - 4.0), vec2(8.0, 8.0)), 2.0, *c);
+                        }
+                        draw_icon(ui.painter(), Rect::from_center_size(pos2(combo.right() - 16.0, combo.center().y + 1.0), vec2(9.0, 9.0)), Icon::ChevronDown, t.muted, t.muted);
+                        if resp.clicked() {
+                            self.theme_drop = !self.theme_drop;
+                        }
+                        ui.painter().text(
+                            pos2(combo.right() + 14.0, combo.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("{} {}", self.themes.len(), tr("temas (los de Omarchy incluidos)")),
+                            ui_font(s * 0.9),
+                            t.muted,
+                        );
+                        if self.theme_drop {
+                            let themes = self.themes.clone();
+                            let row = (s * 2.1).round();
+                            let area = egui::Area::new(id.with("theme-drop")).order(egui::Order::Tooltip).fixed_pos(combo.left_bottom() + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
+                                egui::Frame::new().fill(t.surface).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(8.0).inner_margin(6.0).show(ui, |ui| {
+                                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                                        for th in &themes {
+                                            let (r, rr) = ui.allocate_exact_size(vec2(combo.width() - 12.0, row), Sense::click());
+                                            let hot = rr.hovered();
+                                            let on = th.name == cur.name;
+                                            let p = ui.painter();
+                                            let bx = r.shrink2(vec2(1.0, 1.5));
+                                            p.rect_filled(bx, 4.0, th.surface);
+                                            p.rect_stroke(bx, 4.0, egui::Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { th.accent } else { th.border }), egui::StrokeKind::Inside);
+                                            let cy = r.center().y;
+                                            if on {
+                                                let cx = r.left() + 9.0;
+                                                p.line_segment([pos2(cx, cy), pos2(cx + 3.0, cy + 3.0)], egui::Stroke::new(1.6, th.accent));
+                                                p.line_segment([pos2(cx + 3.0, cy + 3.0), pos2(cx + 9.0, cy - 4.0)], egui::Stroke::new(1.6, th.accent));
+                                            }
+                                            p.text(pos2(r.left() + 26.0, cy), Align2::LEFT_CENTER, th.name, if on { ui_bold(s) } else { ui_font(s) }, th.fg);
+                                            let sw = [th.accent, th.red, th.green, th.warn, th.blue, th.ssh];
+                                            for (k, c) in sw.iter().enumerate() {
+                                                let sx = r.right() - 12.0 - (sw.len() - k) as f32 * 11.0;
+                                                p.rect_filled(Rect::from_min_size(pos2(sx, cy - 4.0), vec2(8.0, 8.0)), 2.0, *c);
+                                            }
+                                            if rr.clicked() {
+                                                self.actions.push(Action::SetTheme(th.name.to_string()));
+                                                self.theme_drop = false;
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                            let (pressed, esc, pos) = ui.input(|i| (i.pointer.any_pressed(), i.key_pressed(egui::Key::Escape), i.pointer.interact_pos()));
+                            if esc || (pressed && pos.is_some_and(|p| !area.response.rect.contains(p) && !combo.contains(p))) {
+                                self.theme_drop = false;
+                            }
+                        }
+                        y += row_h;
+                        for (is_ui, text, current, own) in [
+                            (false, "Tipografía del editor", self.settings.font.clone(), "JetBrains Mono"),
+                            (true, "Tipografía de la interfaz", self.settings.ui_font.clone(), "Ubuntu"),
+                        ] {
+                            label(ui, y, text);
+                            let name = if current.is_empty() { own.to_string() } else { current };
+                            let w = (text_w(ui.painter(), &name, ui_font(s)) + 44.0).max(200.0);
+                            let r = Rect::from_min_size(pos2(x_ctl, y), vec2(w, bh));
+                            let resp = ui.interact(r, id.with(("fontpick", is_ui)), Sense::click());
+                            ui.painter().rect_filled(r, lk.radius.min(bh * 0.5), if resp.hovered() { mix(t.raised, t.border, 0.6) } else { t.raised });
+                            ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &name, ui_font(s), t.fg);
+                            draw_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 16.0, r.center().y + 1.0), vec2(9.0, 9.0)), Icon::ChevronDown, t.muted, t.muted);
+                            if resp.clicked() {
+                                self.actions.push(Action::PickFont(is_ui));
+                            }
+                            y += row_h;
+                        }
+                        label(ui, y, "Tamaño de letra del editor");
+                        let v = format!("{} pt", self.settings.font_size);
+                        if let Some(d) = stepper(ui, &lk, pos2(x_ctl, y), bh, id.with("font"), &v, self.settings.font_size == DEFAULT_FONT) {
+                            self.settings.font_size = if d == 0 { DEFAULT_FONT } else { (self.settings.font_size + d as f32).clamp(8.0, 40.0) };
+                            changed = true;
+                        }
+                        y += row_h;
+                        label(ui, y, "Tamaño de letra de la interfaz");
+                        let v = format!("{} pt", self.settings.ui_font_size);
+                        if let Some(d) = stepper(ui, &lk, pos2(x_ctl, y), bh, id.with("uifont"), &v, self.settings.ui_font_size == DEFAULT_FONT) {
+                            self.settings.ui_font_size = if d == 0 { DEFAULT_FONT } else { (self.settings.ui_font_size + d as f32).clamp(10.0, 24.0) };
+                            changed = true;
+                        }
+                        y += row_h;
+                        label(ui, y, "Redondez de las esquinas");
+                        let v = format!("{} px", self.settings.corner_radius);
+                        if let Some(d) = stepper(ui, &lk, pos2(x_ctl, y), bh, id.with("radius"), &v, self.settings.corner_radius == DEFAULT_RADIUS) {
+                            self.settings.corner_radius = if d == 0 { DEFAULT_RADIUS } else { (self.settings.corner_radius + d as f32).clamp(0.0, 16.0) };
+                            changed = true;
+                        }
+                        y += row_h;
+                        label(ui, y, "Idioma");
+                        let mut x = x_ctl;
+                        for (code, name) in [("es", "Español"), ("en", "English")] {
+                            let w = text_w(ui.painter(), name, ui_bold(s)) + 30.0;
+                            let on = self.settings.lang == code || (code == "es" && self.settings.lang != "en");
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("lang", code)), name, &lk, true, on).clicked() && !on {
+                                self.actions.push(Action::SetLang(code.to_string()));
+                            }
+                            x += w + 10.0;
+                        }
+                        y += row_h;
+                        label(ui, y, "Botones de arriba");
+                        let mut x = x_ctl;
+                        for (code, name) in [("icon", "Solo icono"), ("text", "Solo texto"), ("both", "Icono y texto")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = self.settings.toolbar_style == code || (code == "icon" && !matches!(self.settings.toolbar_style.as_str(), "text" | "both"));
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("tbstyle", code)), name, &lk, true, on).clicked() && !on {
+                                self.settings.toolbar_style = code.to_string();
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                        y += row_h;
+                        // Los colores de las pestañas: uno por tipo; clic en uno para cambiarlo.
+                        label(ui, y, "Colores de las pestañas");
+                        let edit_id = id.with("tabcol-edit");
+                        let mut editing: Option<usize> = ui.data(|d| d.get_temp(edit_id)).flatten();
+                        let cols = t.tab_colors_with(&self.settings.tab_colors);
+                        let mut x = x_ctl;
+                        for (k, name) in ["Código", "Cabeceras", "Documentos"].into_iter().enumerate() {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0 + bh * 0.6;
+                            let r = Rect::from_min_size(pos2(x, y), vec2(w, bh));
+                            let on = editing == Some(k);
+                            let resp = ui.interact(r, id.with(("tabcol", k)), Sense::click());
+                            let rad = lk.radius.min(bh * 0.5);
+                            ui.painter().rect_filled(r, rad, if on { crate::theme::mix(t.surface, cols[k], 0.25) } else if resp.hovered() { t.raised } else { t.surface });
+                            ui.painter().rect_stroke(r, rad, egui::Stroke::new(if on { 1.5 } else { 1.0 }, if on { cols[k] } else { t.border }), egui::StrokeKind::Inside);
+                            let sw = Rect::from_center_size(pos2(r.left() + 12.0 + bh * 0.25, r.center().y), vec2(bh * 0.5, bh * 0.5));
+                            ui.painter().rect_filled(sw, 4.0, cols[k]);
+                            ui.painter().text(pos2(sw.right() + 8.0, r.center().y), Align2::LEFT_CENTER, tr(name), ui_bold(s), t.fg);
+                            if resp.clicked() {
+                                editing = if on { None } else { Some(k) };
+                            }
+                            x += w + 10.0;
+                        }
+                        if let Some(k) = editing {
+                            y += row_h;
+                            // Una paleta, el del tema y cualquier otro con el selector.
+                            const PALETTE: [u32; 12] = [0xE5484D, 0xF76B15, 0xFFC53D, 0x46A758, 0x12A594, 0x00A2C7, 0x0090FF, 0x3E63DD, 0x8E4EC6, 0xD6409F, 0xAD7F58, 0x8B8D98];
+                            let mut x = x_ctl;
+                            let d = bh * 0.8;
+                            for (i, v) in PALETTE.iter().enumerate() {
+                                let c = crate::theme::rgb(*v);
+                                let r = Rect::from_center_size(pos2(x + d * 0.5, y + bh * 0.5), vec2(d, d));
+                                let resp = ui.interact(r, id.with(("tabpal", i)), Sense::click());
+                                let sel = cols[k] == c && !self.settings.tab_colors[k].is_empty();
+                                ui.painter().rect_filled(r.shrink(if resp.hovered() { 0.0 } else { 1.5 }), 5.0, c);
+                                if sel {
+                                    ui.painter().rect_stroke(r.expand(2.0), 6.0, egui::Stroke::new(2.0, t.fg), egui::StrokeKind::Inside);
+                                }
+                                if resp.clicked() {
+                                    self.settings.tab_colors[k] = crate::theme::to_hex(c);
+                                    changed = true;
+                                }
+                                x += d + 6.0;
+                            }
+                            x += 6.0;
+                            // El selector de egui, para cualquier color.
+                            let mut rgbv = [cols[k].r(), cols[k].g(), cols[k].b()];
+                            let pr = Rect::from_min_size(pos2(x, y + (bh - d) * 0.5), vec2(d * 1.6, d));
+                            let presp = ui.scope_builder(egui::UiBuilder::new().max_rect(pr), |ui| {
+                                ui.spacing_mut().interact_size = pr.size();
+                                egui::color_picker::color_edit_button_srgb(ui, &mut rgbv)
+                            });
+                            if presp.inner.changed() {
+                                self.settings.tab_colors[k] = crate::theme::to_hex(egui::Color32::from_rgb(rgbv[0], rgbv[1], rgbv[2]));
+                                changed = true;
+                            }
+                            presp.inner.on_hover_text(tr("Cualquier otro color"));
+                            x += d * 1.6 + 12.0;
+                            let w = text_w(ui.painter(), &tr("El del tema"), ui_bold(s)) + 30.0;
+                            let is_theme = self.settings.tab_colors[k].is_empty();
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("tabtheme", k)), "El del tema", &lk, true, is_theme).clicked() && !is_theme {
+                                self.settings.tab_colors[k].clear();
+                                changed = true;
+                            }
+                        }
+                        ui.data_mut(|d| d.insert_temp(edit_id, editing));
+                        y += row_h;
+                        label(ui, y, "Pantalla completa (F11)");
+                        let mut x = x_ctl;
+                        for (code, name) in [("window", "Toda la ventana"), ("editor", "Solo el editor y la terminal")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = self.settings.f11_mode == code || (code == "window" && self.settings.f11_mode != "editor");
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("f11mode", code)), name, &lk, true, on).clicked() && !on {
+                                self.settings.f11_mode = code.to_string();
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                        if self.settings.f11_mode == "editor" && self.settings.agent_panel {
+                            y += row_h;
+                            let (c, _) = checkbox(ui, pos2(x_ctl, y), bh, id.with("f11agent"), "Con la barra del agente de IA", &mut self.settings.f11_agent, &lk);
+                            changed |= c;
+                        }
+                        y += row_h;
+                        label(ui, y, "Se ve en el editor");
+                        let st = &mut self.settings;
+                        changed |= check(ui, &mut y, "minimap", "Minimapa a la derecha del texto", &mut st.minimap);
+                        changed |= check(ui, &mut y, "guides", "Guías de sangría", &mut st.indent_guides);
+                        changed |= check(ui, &mut y, "sticky", "Cabecera fija con el bloque donde estás", &mut st.sticky_header);
+                        changed |= check(ui, &mut y, "crumbs", "Ruta y símbolos sobre el editor", &mut st.breadcrumbs);
+                        changed |= check(ui, &mut y, "colors", "Muestras de los colores (#hex, rgb)", &mut st.css_colors);
+                    }
+                    1 => {
+                        label(ui, y, "Líneas largas");
+                        let mut wrap = self.settings.wrap;
+                        if checkbox(ui, pos2(x_ctl, y), bh, id.with("wrap"), "Ajustarlas al ancho de la ventana", &mut wrap, &lk).0 {
+                            self.actions.push(Action::ToggleWrap);
+                        }
+                        y += row_h;
+                        label(ui, y, "Margen derecho");
+                        let m = self.settings.margin;
+                        let v = if m == 0 { tr("No").into_owned() } else { format!("{m} col.") };
+                        if let Some(d) = stepper(ui, &lk, pos2(x_ctl, y), bh, id.with("margin"), &v, m == 0) {
+                            self.settings.margin = match d {
+                                0 => 0,
+                                1 if m == 0 => 80,
+                                1 => (m + 10).min(200),
+                                _ if m <= 40 => 0,
+                                _ => m - 10,
+                            };
+                            changed = true;
+                        }
+                        y += row_h;
+                        let st = &mut self.settings;
+                        label(ui, y, "Al escribir");
+                        changed |= check(ui, &mut y, "pairs", "Cerrar solos los paréntesis y las comillas", &mut st.auto_pairs);
+                        changed |= check(ui, &mut y, "emmet", "Emmet con Tab en HTML y CSS", &mut st.emmet);
+                        y += 6.0;
+                        label(ui, y, "Ortografía");
+                        changed |= check(ui, &mut y, "spell", "Corregir la ortografía (textos y comentarios, con hunspell)", &mut st.spell_check);
+                        if st.spell_check {
+                            let fr = Rect::from_min_size(pos2(x_ctl + 28.0, y), vec2(200.0, bh));
+                            if crate::widgets::field(ui, fr, id.with("spell-lang"), &mut st.spell_lang, "es_ES", &lk, false).changed() {
+                                changed = true;
+                            }
+                            ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("diccionario (es_ES, en_US… o una ruta)"), ui_font(s * 0.9), lk.t.muted);
+                            y += row_h;
+                        }
+                        y += 6.0;
+                        label(ui, y, "Al guardar");
+                        changed |= check(ui, &mut y, "trim", "Quitar los espacios del final de las líneas", &mut st.trim_on_save);
+                        changed |= check(ui, &mut y, "format", "Dar formato (rustfmt, clang-format, prettier…)", &mut st.format_on_save);
+                        changed |= check(ui, &mut y, "autosave", "Guardar solo al dejar de escribir", &mut st.autosave);
+                        y += 6.0;
+                        label(ui, y, "Git");
+                        changed |= check(ui, &mut y, "gutter", "Marcas de cambios en el margen", &mut st.git_gutter);
+                        changed |= check(ui, &mut y, "blame", "Autor del último cambio de la línea", &mut st.inline_blame);
+                        y += 6.0;
+                        label(ui, y, "Notas");
+                        changed |= check(ui, &mut y, "notes", "Botón de las notas en la barra lateral", &mut st.notes);
+                        changed |= check(ui, &mut y, "runbtn", "Botón para ejecutar, compilar y depurar el fichero", &mut st.run_button);
+                        y += 6.0;
+                        label(ui, y, "Al salir");
+                        changed |= check(ui, &mut y, "session", "Recordar la sesión, también lo que no se ha guardado", &mut st.restore_session);
+                        y += 6.0;
+                        label(ui, y, "La terminal se abre");
+                        let mut x = x_ctl;
+                        for (in_file, name) in [(false, "En el proyecto"), (true, "En la carpeta del fichero")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = self.settings.terminal_in_file_dir == in_file;
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("termdir", in_file)), name, &lk, true, on).clicked() && !on {
+                                self.settings.terminal_in_file_dir = in_file;
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                    }
+                    2 => {
+                        label(ui, y, "Panel de agentes");
+                        let st = &mut self.settings;
+                        changed |= check(ui, &mut y, "agent", "Mostrar el botón de Claude en la barra de abajo", &mut st.agent_panel);
+                        y += 6.0;
+                        self.ai_settings(ui, &mut y, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
+                    }
+                    _ => {
+                        self.remote_settings(ui, &mut y, rect, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
+                    }
+                }
+                if changed {
+                    self.settings.save();
+                }
+                ui.painter().text(
+                    rect.left_bottom() + vec2(30.0, -24.0 - bh * 0.5),
+                    Align2::LEFT_CENTER,
+                    tr("Se guarda al momento · Esc: cerrar"),
+                    ui_font(s),
+                    t.muted,
+                );
+                let r = Rect::from_min_size(rect.right_bottom() - vec2(30.0 + 110.0, 24.0 + bh), vec2(110.0, bh));
+                if outline_button(ui, r, id.with("close"), "Cerrar", &lk, true).clicked() {
+                    close = true;
+                }
+            }
+            Dialog::About => {
+                let rect = dialog_frame(ui, full, vec2(520.0, 450.0f32.min(full.height() - 20.0)), &lk, id, "");
+                let c = rect.center();
+                draw_icon(ui.painter(), Rect::from_center_size(pos2(c.x, rect.top() + 86.0), vec2(110.0, 110.0)), Icon::Logo, t.accent, t.vnc);
+                ui.painter().text(pos2(c.x, rect.top() + 170.0), Align2::CENTER_CENTER, format!("{APP_NAME}."), ui_bold(s * 1.5), t.fg);
+                // «0.5.0» → «0.5», y su fecha.
+                let ver = env!("CARGO_PKG_VERSION").trim_end_matches(".0");
+                let lines: [(String, egui::FontId, egui::Color32); 4] = [
+                    (format!("{} {ver} · {}", tr("Versión"), tr(RELEASE_DATE)), ui_font(s), t.muted),
+                    (tr("Un editor de texto y código ligero escrito en Rust.").into_owned(), ui_font(s), t.fg),
+                    (tr("Por Julio Albisua.").into_owned(), ui_font(s), t.fg),
+                    (tr("Licencia GPL 3.0").into_owned(), ui_bold(s), t.fg),
+                ];
+                let mut y = rect.top() + 202.0;
+                for (text, font, color) in lines {
+                    ui.painter().text(pos2(c.x, y), Align2::CENTER_CENTER, text, font, color);
+                    y += s * 1.7;
+                }
+                // El aviso de siempre: tal cual, sin garantía.
+                let mut job = egui::text::LayoutJob::simple(tr(WARRANTY).into_owned(), ui_font(s * 0.85), t.muted, rect.width() - 80.0);
+                job.halign = egui::Align::Center;
+                let warranty = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(c.x, y - s * 0.4), warranty, t.muted);
+                let r = Rect::from_center_size(pos2(c.x, rect.bottom() - 24.0 - bh * 0.5), vec2(110.0, bh));
+                if outline_button(ui, r, id.with("close"), "Cerrar", &lk, true).clicked() || enter {
+                    close = true;
+                }
+            }
+            Dialog::Confirm { text, buttons } => {
+                let font = ui_font(s * 1.05);
+                let galley = ui.painter().layout(text.clone(), font, t.fg, (full.width() - 160.0).clamp(300.0, 760.0));
+                // Que quepan los botones.
+                let bw: f32 = buttons.iter().map(|(l, _, _)| text_w(ui.painter(), l, ui_bold(s)) + 44.0).sum::<f32>() + text_w(ui.painter(), &tr("Cancelar"), ui_bold(s)) + 44.0 + 60.0;
+                let size = vec2((galley.size().x + 70.0).max(520.0).max(bw).min(full.width() - 20.0), galley.size().y + 150.0 - s);
+                let rect = dialog_frame(ui, full, size, &lk, id, "");
+                ui.painter().galley(rect.min + vec2(30.0, 32.0), galley, t.fg);
+                let mut x = rect.right() - 30.0;
+                let y = rect.bottom() - 26.0 - bh;
+                let mut all: Vec<(String, Option<Action>, bool)> = vec![(if buttons.is_empty() { "Cerrar" } else { "Cancelar" }.into(), None, buttons.is_empty())];
+                all.extend(buttons.iter().rev().map(|(l, a, p)| (l.clone(), Some(a.clone()), *p)));
+                for (i, (label, action, primary)) in all.into_iter().enumerate() {
+                    let w = text_w(ui.painter(), &label, ui_bold(s)) + 34.0;
+                    let r = Rect::from_min_size(pos2(x - w, y), vec2(w, bh));
+                    x -= w + 10.0;
+                    let hit = outline_button(ui, r, id.with(("b", i)), &label, &lk, primary).clicked();
+                    if hit || (primary && enter) {
+                        if let Some(a) = action {
+                            self.actions.push(a);
+                        }
+                        close = true;
+                    }
+                }
+            }
+            Dialog::Prompt { title, value, kind, first } => {
+                let rect = dialog_frame(ui, full, vec2(480.0, 190.0), &lk, id, title);
+                let fid = id.with("prompt-field");
+                let fr = Rect::from_min_size(rect.min + vec2(26.0, 66.0), vec2(rect.width() - 52.0, (s * 2.5).round()));
+                field(ui, fr, fid, value, "", &lk, false);
+                if *first {
+                    *first = false;
+                    ui.memory_mut(|m| m.request_focus(fid));
+                }
+                let y = rect.bottom() - 24.0 - bh;
+                let ok = Rect::from_min_size(pos2(rect.right() - 26.0 - 110.0, y), vec2(110.0, bh));
+                let cancel = Rect::from_min_size(pos2(ok.left() - 120.0, y), vec2(110.0, bh));
+                if outline_button(ui, cancel, id.with("cancel"), "Cancelar", &lk, false).clicked() {
+                    close = true;
+                }
+                if outline_button(ui, ok, id.with("ok"), "Aceptar", &lk, true).clicked() || enter {
+                    self.prompt_done(kind.clone(), value.clone());
+                    close = true;
+                }
+            }
+            Dialog::Picker { title, filter, items, sel, scroll, first, quick, cache } => {
+                let wide = *quick || items.iter().any(|(l, _)| l.contains('\t'));
+                let rect = dialog_frame(ui, full, vec2(if wide { 680.0f32 } else { 440.0 }.min(full.width() - 40.0), 560.0f32.min(full.height() - 40.0)), &lk, id, title);
+                let fid = id.with("picker-field");
+                let fr = Rect::from_min_size(rect.min + vec2(24.0, 60.0), vec2(rect.width() - 48.0, (s * 2.5).round()));
+                let before = filter.clone();
+                let hint = if *quick { "Nombre del fichero · :línea · #función" } else { "Filtrar…" };
+                field(ui, fr, fid, filter, hint, &lk, false);
+                if *first || !ui.memory(|m| m.has_focus(fid)) {
+                    *first = false;
+                    ui.memory_mut(|m| m.request_focus(fid));
+                }
+                if *filter != before {
+                    *sel = 0;
+                    *scroll = 0.0;
+                }
+                let needle = filter.trim().to_string();
+                // `:N` en abrir rápido: ir a esa línea.
+                let goto_line = if *quick { needle.strip_prefix(':').and_then(|n| n.trim().parse::<usize>().ok()) } else { None };
+                if cache.as_ref().is_none_or(|(f, _)| *f != needle) {
+                    let symbols = needle.starts_with('#');
+                    let mut scored: Vec<(i32, usize, Vec<usize>)> = Vec::new();
+                    for (i, (label, _)) in items.iter().enumerate() {
+                        if *quick && label.starts_with('#') != symbols {
+                            continue;
+                        }
+                        let (name, rest) = label.split_once('\t').unwrap_or((label.as_str(), ""));
+                        let n = if symbols { needle.trim_start_matches('#') } else { needle.as_str() };
+                        let hit = if symbols { crate::palette::fuzzy(n, &name[1..]).map(|(s, h)| (s, h.into_iter().map(|k| k + 1).collect())) } else { crate::palette::fuzzy(n, name) };
+                        match hit {
+                            Some((sc, h)) => scored.push((sc, i, h)),
+                            // Si no casa el nombre, la ruta (y vale menos).
+                            None if !rest.is_empty() && !symbols => {
+                                if crate::palette::fuzzy(n, &format!("{rest}/{name}")).is_some() {
+                                    scored.push((-1000, i, vec![]));
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    if !needle.is_empty() {
+                        scored.sort_by_key(|(sc, i, _)| (std::cmp::Reverse(*sc), *i));
+                    }
+                    scored.truncate(3000);
+                    *cache = Some((needle.clone(), scored.into_iter().map(|(_, i, h)| (i, h)).collect()));
+                }
+                let matched: Vec<(usize, Vec<usize>)> = if goto_line.is_some() { vec![] } else { cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default() };
+                let shown: Vec<usize> = matched.iter().map(|(i, _)| *i).collect();
+                let list = Rect::from_min_max(pos2(rect.left() + 24.0, fr.bottom() + 10.0), rect.max - vec2(24.0, 22.0));
+                let row_h = (s * 2.0).round();
+                let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+                if down && *sel + 1 < shown.len() {
+                    *sel += 1;
+                }
+                if up && *sel > 0 {
+                    *sel -= 1;
+                }
+                *sel = (*sel).min(shown.len().saturating_sub(1));
+                if up || down {
+                    let y = *sel as f32 * row_h;
+                    if y < *scroll {
+                        *scroll = y;
+                    } else if y + row_h > *scroll + list.height() {
+                        *scroll = y + row_h - list.height();
+                    }
+                }
+                if ui.rect_contains_pointer(list) {
+                    *scroll -= ui.input(|i| i.smooth_scroll_delta().y);
+                }
+                *scroll = scroll.clamp(0.0, (shown.len() as f32 * row_h - list.height()).max(0.0));
+                let p = ui.painter_at(list);
+                let first_row = (*scroll / row_h) as usize;
+                let mut chosen = None;
+                for (k, &i) in shown.iter().enumerate().skip(first_row).take((list.height() / row_h) as usize + 2) {
+                    let r = Rect::from_min_size(pos2(list.left(), list.top() + k as f32 * row_h - *scroll), vec2(list.width(), row_h));
+                    let resp = ui.interact(r.intersect(list), id.with(("item", i)), Sense::click());
+                    if k == *sel {
+                        p.rect_filled(r, lk.radius.min(6.0), t.accent);
+                    } else if resp.hovered() {
+                        p.rect_filled(r, lk.radius.min(6.0), t.raised);
+                    }
+                    let on = k == *sel;
+                    let (name, rest) = items[i].0.split_once('\t').unwrap_or((items[i].0.as_str(), ""));
+                    let mut rw = 0.0;
+                    if !rest.is_empty() {
+                        let rest = elide(&p, rest, ui_font(s * 0.92), r.width() * 0.45);
+                        rw = text_w(&p, &rest, ui_font(s * 0.92)) + 16.0;
+                        p.text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, rest, ui_font(s * 0.92), if on { t.on_accent } else { t.muted });
+                    }
+                    // Las letras que casan, en otro color.
+                    let mut job = egui::text::LayoutJob::default();
+                    let hits = &matched[k].1;
+                    for (ci, ch) in name.chars().enumerate() {
+                        let hit = hits.contains(&ci);
+                        let color = if on { t.on_accent } else if hit { t.accent } else { t.fg };
+                        let font = if hit || on { ui_bold(s) } else { ui_font(s) };
+                        job.append(&ch.to_string(), 0.0, egui::TextFormat::simple(font, color));
+                    }
+                    job.wrap.max_width = (r.width() - rw - 24.0).max(20.0);
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = true;
+                    let g = p.layout_job(job);
+                    p.galley(pos2(r.left() + 12.0, r.center().y - g.size().y * 0.5), g, t.fg);
+                    if resp.clicked() {
+                        chosen = Some(i);
+                    }
+                }
+                if let Some(n) = goto_line {
+                    let label = format!("{} {n}", tr("Ir a la línea"));
+                    p.text(pos2(list.left() + 12.0, list.top() + row_h * 0.5), Align2::LEFT_CENTER, label, ui_font(s), t.fg);
+                    if enter {
+                        self.actions.push(Action::GotoLineN(n.saturating_sub(1)));
+                        close = true;
+                    }
+                } else if enter {
+                    chosen = shown.get(*sel).copied();
+                } else if shown.is_empty() && !needle.is_empty() {
+                    p.text(pos2(list.left() + 12.0, list.top() + row_h * 0.5), Align2::LEFT_CENTER, tr("Nada coincide"), ui_font(s), t.muted);
+                }
+                if let Some(i) = chosen {
+                    self.actions.push(items[i].1.clone());
+                    close = true;
+                }
+            }
+            Dialog::Event(f) => {
+                if self.event_form_ui(ui, full, f, &lk, id, enter, bh) {
+                    close = true;
+                }
+            }
+            Dialog::File(fd) => match self.file_dialog_ui(ui, full, fd, &lk, id, enter, bh) {
+                crate::filedialog::Outcome::Stay => {}
+                crate::filedialog::Outcome::Close => close = true,
+                crate::filedialog::Outcome::Replaced => return,
+            },
+        }
+        if !close {
+            self.dialog = Some(dialog);
+        } else {
+            crate::app::release_focus(ui.ctx());
+        }
+        let _ = widgets::mono;
+    }
+}
+
+pub fn expand_home(path: &str) -> String {
+    match (path.strip_prefix('~'), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) => format!("{home}{rest}"),
+        _ => path.to_string(),
+    }
+}

@@ -1,0 +1,472 @@
+//! Un cliente LSP mínimo para el autocompletado: arranca el servidor del
+//! lenguaje si está instalado (rust-analyzer, clangd, pyright, gopls...), le
+//! cuenta el texto abierto y le pide qué se puede escribir en el cursor.
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+
+/// El servidor de cada lenguaje (por el nombre de su gramática): sus órdenes
+/// posibles y el identificador que LSP le da al lenguaje.
+pub fn server_for(syntax: &str) -> Option<(&'static [&'static [&'static str]], &'static str)> {
+    Some(match syntax {
+        "Rust" => (&[&["rust-analyzer"]], "rust"),
+        "C" => (&[&["clangd"]], "c"),
+        "C++" => (&[&["clangd"]], "cpp"),
+        "Objective-C" => (&[&["clangd"]], "objective-c"),
+        "Python" => (&[&["pyright-langserver", "--stdio"], &["basedpyright-langserver", "--stdio"], &["pylsp"], &["jedi-language-server"]], "python"),
+        "JavaScript" | "JavaScript (Babel)" => (&[&["typescript-language-server", "--stdio"]], "javascript"),
+        "TypeScript" => (&[&["typescript-language-server", "--stdio"]], "typescript"),
+        "TypeScriptReact" => (&[&["typescript-language-server", "--stdio"]], "typescriptreact"),
+        "Go" => (&[&["gopls"]], "go"),
+        "Lua" => (&[&["lua-language-server"]], "lua"),
+        "Bourne Again Shell (bash)" => (&[&["bash-language-server", "start"]], "shellscript"),
+        "JSON" => (&[&["vscode-json-language-server", "--stdio"]], "json"),
+        "HTML" => (&[&["vscode-html-language-server", "--stdio"]], "html"),
+        "CSS" => (&[&["vscode-css-language-server", "--stdio"]], "css"),
+        "Java" => (&[&["jdtls"]], "java"),
+        "Zig" => (&[&["zls"]], "zig"),
+        "TOML" => (&[&["taplo", "lsp", "stdio"]], "toml"),
+        "YAML" => (&[&["yaml-language-server", "--stdio"]], "yaml"),
+        "C#" => (&[&["csharp-ls"]], "csharp"),
+        "Kotlin" => (&[&["kotlin-language-server"]], "kotlin"),
+        "PHP" => (&[&["intelephense", "--stdio"]], "php"),
+        "Ruby" => (&[&["ruby-lsp"], &["solargraph", "stdio"]], "ruby"),
+        _ => return None,
+    })
+}
+
+pub fn in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+pub struct Completion {
+    pub label: String,
+    pub insert: String,
+    pub detail: String,
+    pub kind: u64,
+}
+
+/// Un sitio de un fichero: línea y columna (en UTF-16, como lo cuenta LSP).
+#[derive(Clone, Debug)]
+pub struct Location {
+    pub path: PathBuf,
+    pub line: usize,
+    pub col16: usize,
+}
+
+/// Un aviso o un error del servidor sobre el texto.
+#[derive(Clone, Debug)]
+pub struct Diag {
+    pub line: usize,
+    pub col16: usize,
+    pub end_line: usize,
+    pub end_col16: usize,
+    pub severity: u8, // 1 error, 2 aviso, 3 información, 4 pista
+    pub message: String,
+}
+
+/// Un cambio de texto que pide el servidor (al renombrar).
+#[derive(Clone, Debug)]
+pub struct TextEdit {
+    pub line: usize,
+    pub col16: usize,
+    pub end_line: usize,
+    pub end_col16: usize,
+    pub text: String,
+}
+
+pub enum Event {
+    Completion(i64, Vec<Completion>),
+    Locations(i64, Vec<Location>),
+    Hover(i64, String),
+    Signature(i64, String),
+    Rename(i64, Vec<(PathBuf, Vec<TextEdit>)>),
+    Diagnostics(PathBuf, Vec<Diag>),
+    Failed(i64),
+}
+
+#[derive(Clone, Copy)]
+enum Req {
+    Complete,
+    Locations,
+    Hover,
+    Signature,
+    Rename,
+}
+
+pub struct Lsp {
+    pub name: String,
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    next_id: i64,
+    ready: bool,
+    queue: Vec<Value>,
+    open: HashMap<PathBuf, (i64, u64)>, // la versión mandada y la del texto
+    pending: HashMap<i64, Req>,
+}
+
+fn path_of(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(b) = std::str::from_utf8(&bytes[i + 1..(i + 3).min(bytes.len())]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+fn pos(v: &Value) -> (usize, usize) {
+    (v["line"].as_u64().unwrap_or(0) as usize, v["character"].as_u64().unwrap_or(0) as usize)
+}
+
+fn edits_of(v: &Value) -> Vec<TextEdit> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| {
+                    let (line, col16) = pos(&e["range"]["start"]);
+                    let (end_line, end_col16) = pos(&e["range"]["end"]);
+                    TextEdit { line, col16, end_line, end_col16, text: e["newText"].as_str().unwrap_or("").to_string() }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// El texto de un `hover`: una cadena, un {value} o una lista de ellos.
+fn hover_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(hover_text).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"),
+        Value::Object(o) => o.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        _ => String::new(),
+    }
+}
+
+fn uri(path: &Path) -> String {
+    let mut s = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
+impl Lsp {
+    pub fn start(cmd: &[&str], root: &Path, ctx: &egui::Context) -> Option<Self> {
+        let mut child = Command::new(cmd[0])
+            .args(&cmd[1..])
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(stdout);
+            loop {
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    match r.read_line(&mut line) {
+                        Ok(0) | Err(_) => return,
+                        _ => {}
+                    }
+                    let line = line.trim();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                if r.read_exact(&mut body).is_err() {
+                    return;
+                }
+                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                    if tx.send(v).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        });
+        let mut lsp = Self {
+            name: cmd[0].to_string(),
+            child,
+            stdin,
+            rx,
+            next_id: 1,
+            ready: false,
+            queue: vec![],
+            open: HashMap::new(),
+            pending: HashMap::new(),
+        };
+        let root_uri = uri(root);
+        lsp.write(&json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "processId": std::process::id(),
+                "rootUri": root_uri,
+                "workspaceFolders": [{"uri": root_uri, "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}],
+                "capabilities": {
+                    "textDocument": {
+                        "synchronization": {"didSave": false},
+                        "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext"]}},
+                        "hover": {"contentFormat": ["plaintext", "markdown"]},
+                        "signatureHelp": {"signatureInformation": {"documentationFormat": ["plaintext"]}},
+                        "definition": {"linkSupport": false},
+                        "declaration": {"linkSupport": false},
+                        "implementation": {"linkSupport": false},
+                        "references": {},
+                        "rename": {"prepareSupport": false},
+                        "publishDiagnostics": {"relatedInformation": false}
+                    }
+                },
+                "clientInfo": {"name": "Cid Text Editor"}
+            }
+        }));
+        Some(lsp)
+    }
+
+    fn write(&mut self, v: &Value) {
+        let body = v.to_string();
+        let _ = write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body);
+        let _ = self.stdin.flush();
+    }
+
+    fn send(&mut self, v: Value) {
+        if self.ready {
+            self.write(&v);
+        } else {
+            self.queue.push(v);
+        }
+    }
+
+    /// Cuenta al servidor el texto del fichero si ha cambiado.
+    pub fn sync(&mut self, path: &Path, lang: &str, version: u64, text: impl FnOnce() -> String) {
+        let u = uri(path);
+        match self.open.get_mut(path) {
+            None => {
+                self.open.insert(path.to_path_buf(), (1, version));
+                self.send(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": u, "languageId": lang, "version": 1, "text": text()}}}));
+            }
+            Some((sent, v)) if *v != version => {
+                *sent += 1;
+                *v = version;
+                let n = *sent;
+                self.send(json!({"jsonrpc": "2.0", "method": "textDocument/didChange",
+                    "params": {"textDocument": {"uri": u, "version": n}, "contentChanges": [{"text": text()}]}}));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn close(&mut self, path: &Path) {
+        if self.open.remove(path).is_some() {
+            self.send(json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri(path)}}}));
+        }
+    }
+
+    fn ask(&mut self, req: Req, method: &str, path: &Path, line: usize, col16: usize, extra: Option<(&str, Value)>) -> i64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut params = json!({"textDocument": {"uri": uri(path)}, "position": {"line": line, "character": col16}});
+        if let Some((k, v)) = extra {
+            params[k] = v;
+        }
+        self.pending.insert(id, req);
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// Pide el autocompletado en (línea, columna UTF-16); devuelve el número de la petición.
+    pub fn complete(&mut self, path: &Path, line: usize, col16: usize) -> i64 {
+        self.ask(Req::Complete, "textDocument/completion", path, line, col16, None)
+    }
+
+    /// `what`: definition, declaration, implementation, typeDefinition o references.
+    pub fn locations(&mut self, what: &str, path: &Path, line: usize, col16: usize) -> i64 {
+        let extra = (what == "references").then(|| ("context", json!({"includeDeclaration": true})));
+        self.ask(Req::Locations, &format!("textDocument/{what}"), path, line, col16, extra)
+    }
+
+    pub fn hover(&mut self, path: &Path, line: usize, col16: usize) -> i64 {
+        self.ask(Req::Hover, "textDocument/hover", path, line, col16, None)
+    }
+
+    pub fn signature(&mut self, path: &Path, line: usize, col16: usize) -> i64 {
+        self.ask(Req::Signature, "textDocument/signatureHelp", path, line, col16, None)
+    }
+
+    pub fn rename(&mut self, path: &Path, line: usize, col16: usize, new_name: &str) -> i64 {
+        self.ask(Req::Rename, "textDocument/rename", path, line, col16, Some(("newName", json!(new_name))))
+    }
+
+    /// Lo que ha llegado del servidor.
+    pub fn poll(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        while let Ok(msg) = self.rx.try_recv() {
+            let id = msg.get("id").cloned();
+            if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
+                if method == "textDocument/publishDiagnostics" {
+                    let p = &msg["params"];
+                    if let Some(path) = p["uri"].as_str().and_then(path_of) {
+                        let list = p["diagnostics"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .take(500)
+                                    .map(|d| {
+                                        let (line, col16) = pos(&d["range"]["start"]);
+                                        let (end_line, end_col16) = pos(&d["range"]["end"]);
+                                        Diag {
+                                            line,
+                                            col16,
+                                            end_line,
+                                            end_col16,
+                                            severity: d["severity"].as_u64().unwrap_or(1) as u8,
+                                            message: d["message"].as_str().unwrap_or("").to_string(),
+                                        }
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        out.push(Event::Diagnostics(path, list));
+                    }
+                    continue;
+                }
+                // Una petición del servidor: se le contesta que nada.
+                if let Some(id) = id {
+                    let result = if method == "workspace/configuration" {
+                        let n = msg["params"]["items"].as_array().map(|a| a.len()).unwrap_or(0);
+                        Value::Array(vec![Value::Null; n])
+                    } else {
+                        Value::Null
+                    };
+                    self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                }
+                continue;
+            }
+            let Some(id) = id.and_then(|i| i.as_i64()) else { continue };
+            if id == 0 {
+                self.ready = true;
+                self.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+                for v in std::mem::take(&mut self.queue) {
+                    self.write(&v);
+                }
+                continue;
+            }
+            let Some(req) = self.pending.remove(&id) else { continue };
+            let result = &msg["result"];
+            if msg.get("error").is_some() && !matches!(req, Req::Complete) {
+                out.push(Event::Failed(id));
+                continue;
+            }
+            match req {
+                Req::Complete => {
+                    let items = result.as_array().or_else(|| result["items"].as_array());
+                    let list = items
+                        .map(|items| {
+                            items
+                                .iter()
+                                .take(400)
+                                .filter_map(|it| {
+                                    let label = it["label"].as_str()?.trim().to_string();
+                                    let insert = it["textEdit"]["newText"]
+                                        .as_str()
+                                        .or_else(|| it["insertText"].as_str())
+                                        .unwrap_or(&label)
+                                        .to_string();
+                                    let detail = it["detail"].as_str().unwrap_or("").lines().next().unwrap_or("").to_string();
+                                    Some(Completion { label, insert, detail, kind: it["kind"].as_u64().unwrap_or(0) })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.push(Event::Completion(id, list));
+                }
+                Req::Locations => {
+                    let one = [result.clone()];
+                    let arr: &[Value] = match result {
+                        Value::Array(a) => a,
+                        Value::Object(_) => &one,
+                        _ => &[],
+                    };
+                    let list = arr
+                        .iter()
+                        .filter_map(|l| {
+                            // Location o LocationLink.
+                            let (u, range) = match l.get("uri") {
+                                Some(u) => (u, &l["range"]),
+                                None => (&l["targetUri"], &l["targetSelectionRange"]),
+                            };
+                            let (line, col16) = pos(&range["start"]);
+                            Some(Location { path: path_of(u.as_str()?)?, line, col16 })
+                        })
+                        .collect();
+                    out.push(Event::Locations(id, list));
+                }
+                Req::Hover => out.push(Event::Hover(id, hover_text(&result["contents"]).trim().to_string())),
+                Req::Signature => {
+                    let active = result["activeSignature"].as_u64().unwrap_or(0) as usize;
+                    let label = result["signatures"][active]["label"].as_str().or_else(|| result["signatures"][0]["label"].as_str());
+                    out.push(Event::Signature(id, label.unwrap_or("").to_string()));
+                }
+                Req::Rename => {
+                    let mut files: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
+                    if let Some(changes) = result["changes"].as_object() {
+                        for (u, e) in changes {
+                            if let Some(p) = path_of(u) {
+                                files.push((p, edits_of(e)));
+                            }
+                        }
+                    }
+                    if let Some(docs) = result["documentChanges"].as_array() {
+                        for d in docs {
+                            if let Some(p) = d["textDocument"]["uri"].as_str().and_then(path_of) {
+                                files.push((p, edits_of(&d["edits"])));
+                            }
+                        }
+                    }
+                    out.push(Event::Rename(id, files));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Drop for Lsp {
+    fn drop(&mut self) {
+        self.write(&json!({"jsonrpc": "2.0", "id": 999_999, "method": "shutdown"}));
+        self.write(&json!({"jsonrpc": "2.0", "method": "exit"}));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

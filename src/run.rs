@@ -1,0 +1,251 @@
+//! Ejecutar, compilar y depurar el fichero activo, según su lenguaje: los
+//! scripts (bash, Python, Node, Perl, Ruby, Lua… o lo que diga su `#!`) se
+//! ejecutan en una terminal de abajo; Python se depura en el panel
+//! «Depurar» (con debugpy: pila, variables y consola) y los demás con su
+//! depurador en la terminal (bashdb o `bash -x`, `perl -d`…). Los compilados
+//! (C, C++, Ada, Fortran, Go, Rust, Zig, Pascal) se compilan en la pestaña
+//! «Salida» (con los errores pulsables) y luego se ejecutan en la terminal o
+//! se depuran con gdb en el panel «Depurar».
+
+use crate::app::{Action, App, Focus};
+use crate::dialogs::{Menu, MenuItem};
+use crate::i18n::tr;
+use crate::terminal::TermPane;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RunKind {
+    /// Ctrl+F5: ejecutar el script, o compilar y ejecutar.
+    Primary,
+    /// Ctrl+Shift+F5: depurar el script, o compilar y depurar.
+    PrimaryDebug,
+    Run,
+    RunOutput,
+    Debug,
+    Build,
+    BuildRun,
+    BuildDebug,
+}
+
+pub struct Plan {
+    /// Donde se ejecuta todo (la carpeta del fichero, o la del proyecto con Cargo).
+    pub dir: PathBuf,
+    pub script: bool,
+    /// La herramienta, para los menús («gcc», «python3»…).
+    pub tool: String,
+    pub run: Option<String>,
+    pub debug: Option<(String, String)>,
+    /// Python con debugpy: se depura en el panel, no en la terminal.
+    pub dap: Option<PathBuf>,
+    pub build: Option<String>,
+    /// Lo que sale de compilar, para depurarlo con gdb.
+    pub binary: Option<PathBuf>,
+}
+
+/// Entre comillas, para la shell (sh; en Windows, cmd).
+#[cfg(not(windows))]
+pub fn q(p: impl AsRef<std::ffi::OsStr>) -> String {
+    format!("'{}'", p.as_ref().to_string_lossy().replace('\'', "'\\''"))
+}
+
+#[cfg(windows)]
+pub fn q(p: impl AsRef<std::ffi::OsStr>) -> String {
+    format!("\"{}\"", p.as_ref().to_string_lossy().replace('"', ""))
+}
+
+fn have(tool: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(tool).is_file()))
+}
+
+/// El intérprete de la primera línea (`#!/usr/bin/env python3` → «/usr/bin/env python3»).
+fn shebang(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let first = text.lines().next()?;
+    first.strip_prefix("#!").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Cómo se ejecuta, compila y depura un fichero. `root` es la carpeta del proyecto.
+pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let dir = path.parent()?.to_path_buf();
+    let file = q(path.file_name()?);
+    let stem_path = path.with_extension("");
+    let stem = q(stem_path.file_name()?);
+    let script = |tool: &str, run: String, debug: Option<(String, String)>| {
+        Some(Plan { dir: dir.clone(), script: true, tool: tool.to_string(), run: Some(run), debug, dap: None, build: None, binary: None })
+    };
+    let compiled = |tool: &str, build: String| {
+        let run = if cfg!(windows) { stem.clone() } else { format!("./{stem}") };
+        Some(Plan { dir: dir.clone(), script: false, tool: tool.to_string(), run: Some(run), debug: None, dap: None, build: Some(build), binary: Some(stem_path.clone()) })
+    };
+    match ext.as_str() {
+        "sh" | "bash" => {
+            let dbg = if have("bashdb") { ("bashdb".to_string(), format!("bashdb {file}")) } else { ("bash -x".to_string(), format!("bash -x {file}")) };
+            script("bash", format!("bash {file}"), Some(dbg))
+        }
+        "zsh" => script("zsh", format!("zsh {file}"), Some(("zsh -x".into(), format!("zsh -x {file}")))),
+        "fish" => script("fish", format!("fish {file}"), None),
+        "py" | "pyw" => {
+            let py = if have("python3") { "python3" } else { "python" };
+            let mut p = script(py, format!("{py} {file}"), Some(("pdb".into(), format!("{py} -m pdb {file}"))))?;
+            if crate::debug::debugpy().is_some() {
+                p.debug = Some(("debugpy".into(), String::new()));
+                p.dap = Some(path.to_path_buf());
+            }
+            Some(p)
+        }
+        "js" | "mjs" | "cjs" => script("node", format!("node {file}"), Some(("node inspect".into(), format!("node inspect {file}")))),
+        "ts" if have("deno") => script("deno", format!("deno run {file}"), None),
+        "pl" => script("perl", format!("perl {file}"), Some(("perl -d".into(), format!("perl -d {file}")))),
+        "rb" => script("ruby", format!("ruby {file}"), have("rdbg").then(|| ("rdbg".into(), format!("rdbg {file}")))),
+        "lua" => script("lua", format!("lua {file}"), None),
+        "php" => script("php", format!("php {file}"), None),
+        "r" => script("Rscript", format!("Rscript {file}"), None),
+        "c" => compiled("gcc", format!("gcc -g -O0 -Wall -o {stem} {file} -lm")),
+        "cpp" | "cc" | "cxx" | "c++" => compiled("g++", format!("g++ -std=c++20 -g -O0 -Wall -o {stem} {file}")),
+        "adb" => compiled("gnatmake", format!("gnatmake -g -o {stem} {file}")),
+        // Una especificación de Ada no se ejecuta: solo se comprueba.
+        "ads" => Some(Plan { dir: dir.clone(), script: false, tool: "gnatmake".into(), run: None, debug: None, dap: None, build: Some(format!("gnatmake -gnatc {file}")), binary: None }),
+        "f" | "for" | "f90" | "f95" | "f03" | "f08" => compiled("gfortran", format!("gfortran -g -O0 -Wall -o {stem} {file}")),
+        "go" => compiled("go", format!("go build -gcflags=all='-N -l' -o {stem} {file}")),
+        "zig" => compiled("zig", format!("zig build-exe -femit-bin={stem} {file}")),
+        "pas" | "pp" => compiled("fpc", format!("fpc -g {file}")),
+        "rs" => {
+            // Dentro de un proyecto de Cargo, el proyecto entero.
+            let cargo = path.ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file() && d.starts_with(root)).map(Path::to_path_buf);
+            match cargo {
+                Some(c) => {
+                    let name = std::fs::read_to_string(c.join("Cargo.toml"))
+                        .ok()
+                        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("name").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())));
+                    Some(Plan { dir: c.clone(), script: false, tool: "cargo".into(), run: Some("cargo run".into()), debug: None, dap: None, build: Some("cargo build".into()), binary: name.map(|n| c.join("target/debug").join(n)) })
+                }
+                None => compiled("rustc", format!("rustc -g -o {stem} {file}")),
+            }
+        }
+        _ => {
+            // Sin extensión conocida: lo que diga su «#!».
+            let interp = shebang(path)?;
+            if interp.contains("python") && crate::debug::debugpy().is_some() {
+                let tool = interp.rsplit(['/', ' ']).next().unwrap_or("").to_string();
+                let mut p = script(&tool, format!("{interp} {file}"), Some(("debugpy".into(), String::new())))?;
+                p.dap = Some(path.to_path_buf());
+                return Some(p);
+            }
+            let dbg = interp.contains("python").then(|| ("pdb".to_string(), format!("{interp} -m pdb {file}")));
+            let tool = interp.rsplit(['/', ' ']).next().unwrap_or("").to_string();
+            script(&tool, format!("{interp} {file}"), dbg)
+        }
+    }
+}
+
+impl App {
+    /// El plan del fichero activo (solo ficheros locales, de texto y guardados alguna vez).
+    pub fn run_plan(&self) -> Option<Plan> {
+        let d = self.doc()?;
+        if d.is_media() || d.remote.is_some() || d.diff.is_some() {
+            return None;
+        }
+        plan(d.path.as_ref()?, &self.root)
+    }
+
+    /// El menú del botón «Ejecutar» / «Compilar».
+    pub fn run_menu(&self, at: egui::Pos2) -> Option<Menu> {
+        let p = self.run_plan()?;
+        let mut items = Vec::new();
+        if p.script {
+            items.push(MenuItem::new(&format!("{} ({})", tr("Ejecutar"), p.tool), "Ctrl+F5", Action::RunFile(RunKind::Run)));
+            items.push(MenuItem::new("Ejecutar en «Salida»", "", Action::RunFile(RunKind::RunOutput)));
+            if let Some((name, _)) = &p.debug {
+                items.push(MenuItem::new(&format!("{} ({name})", tr("Depurar")), "Ctrl+Shift+F5", Action::RunFile(RunKind::Debug)).sep());
+            }
+        } else {
+            items.push(MenuItem::new(&format!("{} ({})", tr("Compilar"), p.tool), "", Action::RunFile(RunKind::Build)));
+            if p.run.is_some() {
+                items.push(MenuItem::new("Compilar y ejecutar", "Ctrl+F5", Action::RunFile(RunKind::BuildRun)));
+            }
+            if p.binary.is_some() {
+                items.push(MenuItem::new("Compilar y depurar", "Ctrl+Shift+F5", Action::RunFile(RunKind::BuildDebug)).sep());
+                items.push(MenuItem::new("Depurar con argumentos…", "", Action::AskDebug));
+            }
+        }
+        // Un Makefile en la carpeta del fichero o en la del proyecto.
+        for d in [p.dir.clone(), self.root.clone()] {
+            if d.join("Makefile").is_file() || d.join("makefile").is_file() {
+                items.push(MenuItem::new("make", "", Action::RunTask("make".into(), format!("cd {} && make", q(&d)))).sep());
+                break;
+            }
+        }
+        Some(Menu::new(at, items))
+    }
+
+    /// Una terminal nueva abajo que ejecuta `cmd` y luego se queda con la shell.
+    pub fn run_in_terminal(&mut self, cmd: &str, dir: &Path, ctx: &egui::Context) {
+        let done = tr("terminado, código");
+        // Al acabar, el código de salida y la shell, para seguir ahí.
+        #[cfg(not(windows))]
+        let shell = ("bash".to_string(), vec!["-c".to_string(), format!("{cmd}; c=$?; printf '\\n\\033[2m── {done} %s ──\\033[0m\\n' \"$c\"; exec \"${{SHELL:-bash}}\"")]);
+        #[cfg(windows)]
+        let shell = ("cmd".to_string(), vec!["/K".to_string(), format!("{cmd} & echo. & echo ── {done} %errorlevel% ──")]);
+        match TermPane::with_command(ctx, dir, Some(shell)) {
+            Ok(t) => {
+                self.terms.push(t);
+                self.term_cur = self.terms.len() - 1;
+                self.show_output = false;
+                self.debug.show = false;
+                self.term_open = true;
+                self.focus = Focus::Terminal;
+                crate::app::release_focus(ctx);
+            }
+            Err(e) => self.say(format!("{}: {e}", tr("No se pudo abrir la terminal")), true),
+        }
+    }
+
+    pub fn run_file(&mut self, kind: RunKind, ctx: &egui::Context) {
+        let Some(p) = self.run_plan() else {
+            self.say(tr("Este fichero no se puede ejecutar ni compilar").into_owned(), true);
+            return;
+        };
+        // Lo de este fichero, guardado antes.
+        if self.docs.get(self.active).is_some_and(|d| d.buf.dirty()) {
+            self.save_doc_pub(self.active);
+        }
+        let kind = match kind {
+            RunKind::Primary if p.script => RunKind::Run,
+            RunKind::Primary => RunKind::BuildRun,
+            RunKind::PrimaryDebug if p.script => RunKind::Debug,
+            RunKind::PrimaryDebug => RunKind::BuildDebug,
+            k => k,
+        };
+        let name = self.doc().map(|d| d.name.clone()).unwrap_or_default();
+        let in_dir = |cmd: &str| format!("cd {} && {cmd}", q(&p.dir));
+        match kind {
+            RunKind::Run => {
+                if let Some(r) = &p.run {
+                    self.run_in_terminal(r, &p.dir, ctx);
+                }
+            }
+            RunKind::RunOutput => {
+                if let Some(r) = &p.run {
+                    self.run_task(name, in_dir(r), ctx);
+                }
+            }
+            RunKind::Debug => match (&p.dap, &p.debug) {
+                (Some(file), _) => self.start_debug(q(file), ctx),
+                (None, Some((_, cmd))) => self.run_in_terminal(cmd, &p.dir, ctx),
+                (None, None) => self.say(tr("No hay depurador para este lenguaje").into_owned(), true),
+            },
+            RunKind::Build | RunKind::BuildRun | RunKind::BuildDebug => {
+                let Some(b) = &p.build else { return };
+                self.run_task(format!("{} {name}", tr("Compilar")), in_dir(b), ctx);
+                // Lo que se hace si compila bien.
+                self.after_task = match kind {
+                    RunKind::BuildRun => p.run.clone().map(|r| Action::RunInTerminal(r, p.dir.clone())),
+                    RunKind::BuildDebug => p.binary.as_ref().map(|b| Action::DebugStart(q(b))),
+                    _ => None,
+                };
+            }
+            RunKind::Primary | RunKind::PrimaryDebug => {}
+        }
+    }
+}

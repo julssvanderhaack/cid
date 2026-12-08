@@ -1,0 +1,957 @@
+//! La vista previa de un Markdown o de un HTML: el texto se pasa a bloques
+//! (títulos, párrafos, listas, citas, código, tablas, imágenes) y se dibuja
+//! con el tema. El Markdown lo lee pulldown-cmark; el HTML, un lector propio
+//! y tolerante que se queda con la estructura y el texto (sin CSS ni
+//! JavaScript: para eso está el navegador).
+
+use crate::i18n::tr;
+use crate::media::Picture;
+use crate::theme::mix;
+use crate::widgets::{mono, ui_bold, ui_font, Look};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, Ui};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Style {
+    bold: bool,
+    italic: bool,
+    code: bool,
+    strike: bool,
+    link: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Run {
+    text: String,
+    style: Style,
+}
+
+type Cell = Vec<Run>;
+
+#[derive(Clone, Debug)]
+pub enum Block {
+    Heading(u8, Vec<Run>),
+    Para(Vec<Run>),
+    Code(String),
+    List { ordered: bool, start: u64, items: Vec<Vec<Block>> },
+    Quote(Vec<Block>),
+    Rule,
+    Image { src: String, alt: String },
+    Table { rows: Vec<Vec<Cell>>, header: bool },
+}
+
+enum Frame {
+    Blocks(Vec<Block>, bool), // true: una cita; false: la raíz o un elemento de lista
+    List { ordered: bool, start: u64, items: Vec<Vec<Block>> },
+    Table { rows: Vec<Vec<Cell>>, row: Vec<Cell>, header: bool },
+}
+
+struct Builder {
+    stack: Vec<Frame>,
+    runs: Vec<Run>,
+    bold: u32,
+    italic: u32,
+    code: u32,
+    strike: u32,
+    links: Vec<String>,
+}
+
+impl Builder {
+    fn new() -> Self {
+        Self { stack: vec![Frame::Blocks(vec![], false)], runs: vec![], bold: 0, italic: 0, code: 0, strike: 0, links: vec![] }
+    }
+
+    fn style(&self) -> Style {
+        Style {
+            bold: self.bold > 0,
+            italic: self.italic > 0,
+            code: self.code > 0,
+            strike: self.strike > 0,
+            link: self.links.last().filter(|l| !l.is_empty()).cloned(),
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let style = self.style();
+        match self.runs.last_mut() {
+            Some(r) if r.style == style => r.text.push_str(text),
+            _ => self.runs.push(Run { text: text.to_string(), style }),
+        }
+    }
+
+    /// Texto de HTML: los espacios seguidos y los saltos son un solo espacio.
+    fn text_html(&mut self, text: &str) {
+        let mut out = String::with_capacity(text.len());
+        let mut space = match self.runs.last() {
+            Some(r) => r.text.ends_with([' ', '\n']),
+            None => true,
+        };
+        for c in text.chars() {
+            if c.is_whitespace() {
+                if !space {
+                    out.push(' ');
+                }
+                space = true;
+            } else {
+                out.push(c);
+                space = false;
+            }
+        }
+        self.text(&out);
+    }
+
+    fn take_runs(&mut self) -> Vec<Run> {
+        let mut runs = std::mem::take(&mut self.runs);
+        if let Some(last) = runs.last_mut() {
+            let n = last.text.trim_end().len();
+            last.text.truncate(n);
+        }
+        runs.retain(|r| !r.text.is_empty());
+        runs
+    }
+
+    fn push_block(&mut self, b: Block) {
+        if matches!(self.stack.last(), Some(Frame::List { .. })) {
+            self.stack.push(Frame::Blocks(vec![], false)); // un elemento sin abrir
+        }
+        if let Some(Frame::Blocks(v, _)) = self.stack.last_mut() {
+            v.push(b);
+        }
+    }
+
+    fn flush(&mut self) {
+        let runs = self.take_runs();
+        if runs.iter().any(|r| !r.text.trim().is_empty()) {
+            self.push_block(Block::Para(runs));
+        }
+    }
+
+    fn heading(&mut self, level: u8) {
+        let runs = self.take_runs();
+        if !runs.is_empty() {
+            self.push_block(Block::Heading(level, runs));
+        }
+    }
+
+    fn open_quote(&mut self) {
+        self.flush();
+        self.stack.push(Frame::Blocks(vec![], true));
+    }
+
+    fn close_quote(&mut self) {
+        self.flush();
+        if let Some(i) = self.stack.iter().rposition(|f| matches!(f, Frame::Blocks(_, true))) {
+            self.unwind_to(i + 1);
+            if let Some(Frame::Blocks(v, true)) = self.stack.pop() {
+                self.push_block(Block::Quote(v));
+            }
+        }
+    }
+
+    fn open_list(&mut self, ordered: bool, start: u64) {
+        self.flush();
+        self.stack.push(Frame::List { ordered, start, items: vec![] });
+    }
+
+    fn open_item(&mut self) {
+        self.flush();
+        // Un elemento sin cerrar se cierra al abrir el siguiente.
+        if matches!(self.stack.last(), Some(Frame::Blocks(_, false))) && self.stack.len() > 1 {
+            self.close_item();
+        }
+        if matches!(self.stack.last(), Some(Frame::List { .. })) {
+            self.stack.push(Frame::Blocks(vec![], false));
+        }
+    }
+
+    fn close_item(&mut self) {
+        self.flush();
+        let n = self.stack.len();
+        if n >= 2 && matches!(self.stack[n - 1], Frame::Blocks(_, false)) && matches!(self.stack[n - 2], Frame::List { .. }) {
+            if let Some(Frame::Blocks(v, _)) = self.stack.pop() {
+                if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
+                    items.push(v);
+                }
+            }
+        }
+    }
+
+    fn close_list(&mut self) {
+        self.flush();
+        if let Some(i) = self.stack.iter().rposition(|f| matches!(f, Frame::List { .. })) {
+            self.unwind_to(i + 1);
+            if let Some(Frame::List { ordered, start, items }) = self.stack.pop() {
+                if !items.is_empty() {
+                    self.push_block(Block::List { ordered, start, items });
+                }
+            }
+        }
+    }
+
+    fn open_table(&mut self) {
+        self.flush();
+        self.stack.push(Frame::Table { rows: vec![], row: vec![], header: false });
+    }
+
+    fn cell(&mut self, header: bool) {
+        let runs = self.take_runs();
+        if let Some(Frame::Table { row, header: h, rows }) = self.stack.last_mut() {
+            row.push(runs);
+            if header && rows.is_empty() {
+                *h = true;
+            }
+        }
+    }
+
+    fn row(&mut self) {
+        if !self.runs.is_empty() {
+            self.cell(false);
+        }
+        if let Some(Frame::Table { rows, row, .. }) = self.stack.last_mut() {
+            if !row.is_empty() {
+                rows.push(std::mem::take(row));
+            }
+        }
+    }
+
+    fn close_table(&mut self) {
+        if let Some(i) = self.stack.iter().rposition(|f| matches!(f, Frame::Table { .. })) {
+            self.unwind_to(i + 1);
+            self.row();
+            if let Some(Frame::Table { rows, header, .. }) = self.stack.pop() {
+                if !rows.is_empty() {
+                    self.push_block(Block::Table { rows, header });
+                }
+            }
+        }
+    }
+
+    /// Cierra lo que quede abierto por encima de `len` marcos.
+    fn unwind_to(&mut self, len: usize) {
+        while self.stack.len() > len.max(1) {
+            self.flush();
+            match self.stack.pop() {
+                Some(Frame::Blocks(v, true)) => self.push_block(Block::Quote(v)),
+                Some(Frame::Blocks(v, false)) => {
+                    if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
+                        items.push(v);
+                    } else if let Some(Frame::Blocks(top, _)) = self.stack.last_mut() {
+                        top.extend(v);
+                    }
+                }
+                Some(Frame::List { ordered, start, items }) => {
+                    if !items.is_empty() {
+                        self.push_block(Block::List { ordered, start, items });
+                    }
+                }
+                Some(Frame::Table { mut rows, row, header }) => {
+                    if !row.is_empty() {
+                        rows.push(row);
+                    }
+                    if !rows.is_empty() {
+                        self.push_block(Block::Table { rows, header });
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<Block> {
+        self.flush();
+        self.unwind_to(1);
+        match self.stack.pop() {
+            Some(Frame::Blocks(v, _)) => v,
+            _ => vec![],
+        }
+    }
+}
+
+// ---- Markdown -----------------------------------------------------------------
+
+pub fn markdown_blocks(src: &str) -> Vec<Block> {
+    use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut b = Builder::new();
+    let mut code: Option<String> = None;
+    let mut image: Option<(String, String)> = None;
+    for ev in Parser::new_ext(src, opts) {
+        match ev {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => b.flush(),
+                Tag::Heading { .. } => b.flush(),
+                Tag::BlockQuote(_) => b.open_quote(),
+                Tag::CodeBlock(_) => {
+                    b.flush();
+                    code = Some(String::new());
+                }
+                Tag::List(start) => b.open_list(start.is_some(), start.unwrap_or(1)),
+                Tag::Item => b.open_item(),
+                Tag::Emphasis => b.italic += 1,
+                Tag::Strong => b.bold += 1,
+                Tag::Strikethrough => b.strike += 1,
+                Tag::Link { dest_url, .. } => b.links.push(dest_url.to_string()),
+                Tag::Image { dest_url, .. } => image = Some((dest_url.to_string(), String::new())),
+                Tag::Table(_) => b.open_table(),
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => b.flush(),
+                TagEnd::Heading(level) => b.heading(match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                }),
+                TagEnd::BlockQuote(_) => b.close_quote(),
+                TagEnd::CodeBlock => {
+                    if let Some(c) = code.take() {
+                        b.push_block(Block::Code(c.trim_end_matches('\n').to_string()));
+                    }
+                }
+                TagEnd::List(_) => b.close_list(),
+                TagEnd::Item => b.close_item(),
+                TagEnd::Emphasis => b.italic = b.italic.saturating_sub(1),
+                TagEnd::Strong => b.bold = b.bold.saturating_sub(1),
+                TagEnd::Strikethrough => b.strike = b.strike.saturating_sub(1),
+                TagEnd::Link => {
+                    b.links.pop();
+                }
+                TagEnd::Image => {
+                    if let Some((src, alt)) = image.take() {
+                        b.flush();
+                        b.push_block(Block::Image { src, alt });
+                    }
+                }
+                TagEnd::TableCell => b.cell(false),
+                TagEnd::TableHead => {
+                    if let Some(Frame::Table { header, .. }) = b.stack.last_mut() {
+                        *header = true;
+                    }
+                    b.row();
+                }
+                TagEnd::TableRow => b.row(),
+                TagEnd::Table => b.close_table(),
+                _ => {}
+            },
+            Event::Text(t) => {
+                if let Some(c) = code.as_mut() {
+                    c.push_str(&t);
+                } else if let Some((_, alt)) = image.as_mut() {
+                    alt.push_str(&t);
+                } else {
+                    b.text(&t);
+                }
+            }
+            Event::Code(t) => {
+                b.code += 1;
+                b.text(&t);
+                b.code -= 1;
+            }
+            Event::SoftBreak => b.text(" "),
+            Event::HardBreak => b.text("\n"),
+            Event::Rule => {
+                b.flush();
+                b.push_block(Block::Rule);
+            }
+            Event::TaskListMarker(done) => {
+                b.code += 1;
+                b.text(if done { "[x]" } else { "[ ]" });
+                b.code -= 1;
+                b.text(" ");
+            }
+            Event::InlineHtml(t) | Event::Html(t) => {
+                if t.to_ascii_lowercase().starts_with("<br") {
+                    b.text("\n");
+                }
+            }
+            _ => {}
+        }
+    }
+    b.finish()
+}
+
+// ---- HTML ---------------------------------------------------------------------
+
+fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '#')).map(|e| e + 1).unwrap_or(rest.len());
+        let name = &rest[1..end];
+        let has_semi = rest[end..].starts_with(';');
+        let ch: Option<String> = if let Some(num) = name.strip_prefix('#') {
+            let code = match num.strip_prefix(['x', 'X']) {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => num.parse().ok(),
+            };
+            code.and_then(char::from_u32).map(|c| c.to_string())
+        } else {
+            let c = match name {
+                "amp" => "&",
+                "lt" => "<",
+                "gt" => ">",
+                "quot" => "\"",
+                "apos" => "'",
+                "nbsp" => "\u{a0}",
+                "copy" => "©",
+                "reg" => "®",
+                "trade" => "™",
+                "mdash" => "—",
+                "ndash" => "–",
+                "hellip" => "…",
+                "laquo" => "«",
+                "raquo" => "»",
+                "ldquo" => "“",
+                "rdquo" => "”",
+                "lsquo" => "‘",
+                "rsquo" => "’",
+                "euro" => "€",
+                "deg" => "°",
+                "middot" => "·",
+                "bull" => "•",
+                "rarr" => "→",
+                "larr" => "←",
+                "times" => "×",
+                "aacute" => "á",
+                "eacute" => "é",
+                "iacute" => "í",
+                "oacute" => "ó",
+                "uacute" => "ú",
+                "Aacute" => "Á",
+                "Eacute" => "É",
+                "Iacute" => "Í",
+                "Oacute" => "Ó",
+                "Uacute" => "Ú",
+                "ntilde" => "ñ",
+                "Ntilde" => "Ñ",
+                "uuml" => "ü",
+                "Uuml" => "Ü",
+                "iquest" => "¿",
+                "iexcl" => "¡",
+                "ccedil" => "ç",
+                _ => "",
+            };
+            (!c.is_empty()).then(|| c.to_string())
+        };
+        match ch {
+            Some(c) if !name.is_empty() => {
+                out.push_str(&c);
+                rest = &rest[end + has_semi as usize..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// El valor del atributo `name` de una etiqueta (lo que va tras su nombre).
+fn attr(attrs: &str, name: &str) -> Option<String> {
+    let lower = attrs.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(name) {
+        let at = from + i;
+        from = at + name.len();
+        let before_ok = at == 0 || lower.as_bytes()[at - 1].is_ascii_whitespace();
+        let rest = attrs[from..].trim_start();
+        if !before_ok || !rest.starts_with('=') {
+            continue;
+        }
+        let v = rest[1..].trim_start();
+        let val = match v.chars().next() {
+            Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
+            _ => v.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or(""),
+        };
+        return Some(decode_entities(val));
+    }
+    None
+}
+
+pub fn html_blocks(src: &str) -> Vec<Block> {
+    let mut b = Builder::new();
+    let mut pre: Option<String> = None;
+    let mut skip: Option<String> = None; // dentro de <script>, <style>...: hasta su cierre
+    let mut i = 0;
+    while i < src.len() {
+        let Some(lt) = src[i..].find('<') else {
+            if skip.is_none() {
+                let text = decode_entities(&src[i..]);
+                match pre.as_mut() {
+                    Some(p) => p.push_str(&text),
+                    None => b.text_html(&text),
+                }
+            }
+            break;
+        };
+        if lt > 0 && skip.is_none() {
+            let text = decode_entities(&src[i..i + lt]);
+            match pre.as_mut() {
+                Some(p) => p.push_str(&text),
+                None => b.text_html(&text),
+            }
+        }
+        i += lt;
+        let rest = &src[i..];
+        if rest.starts_with("<!--") {
+            i += rest.find("-->").map(|e| e + 3).unwrap_or(rest.len());
+            continue;
+        }
+        let Some(gt) = rest.find('>') else { break };
+        let inner = &rest[1..gt];
+        i += gt + 1;
+        if inner.starts_with('!') || inner.starts_with('?') {
+            continue;
+        }
+        let closing = inner.starts_with('/');
+        let body = inner.trim_start_matches('/').trim_end_matches('/');
+        let name_end = body.find(|c: char| c.is_whitespace()).unwrap_or(body.len());
+        let name = body[..name_end].to_ascii_lowercase();
+        let attrs = &body[name_end..];
+        if let Some(s) = &skip {
+            if closing && *s == name {
+                skip = None;
+            }
+            continue;
+        }
+        if pre.is_some() && !(closing && name == "pre") {
+            if name == "br" {
+                pre.as_mut().unwrap().push('\n');
+            }
+            continue;
+        }
+        match (name.as_str(), closing) {
+            ("script" | "style" | "head" | "template" | "svg" | "noscript" | "iframe" | "select" | "textarea", false) => {
+                if !inner.ends_with('/') {
+                    skip = Some(name);
+                }
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => b.flush(),
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => b.heading(name.as_bytes()[1] - b'0'),
+            ("br", _) => b.text("\n"),
+            ("hr", _) => {
+                b.flush();
+                b.push_block(Block::Rule);
+            }
+            ("b" | "strong", false) => b.bold += 1,
+            ("b" | "strong", true) => b.bold = b.bold.saturating_sub(1),
+            ("i" | "em" | "cite" | "var" | "dfn", false) => b.italic += 1,
+            ("i" | "em" | "cite" | "var" | "dfn", true) => b.italic = b.italic.saturating_sub(1),
+            ("code" | "kbd" | "tt" | "samp", false) => b.code += 1,
+            ("code" | "kbd" | "tt" | "samp", true) => b.code = b.code.saturating_sub(1),
+            ("s" | "del" | "strike", false) => b.strike += 1,
+            ("s" | "del" | "strike", true) => b.strike = b.strike.saturating_sub(1),
+            ("a", false) => b.links.push(attr(attrs, "href").unwrap_or_default()),
+            ("a", true) => {
+                b.links.pop();
+            }
+            ("pre", false) => {
+                b.flush();
+                pre = Some(String::new());
+            }
+            ("pre", true) => {
+                if let Some(p) = pre.take() {
+                    b.push_block(Block::Code(p.trim_matches('\n').to_string()));
+                }
+            }
+            ("ul", false) => b.open_list(false, 1),
+            ("ol", false) => b.open_list(true, attr(attrs, "start").and_then(|s| s.parse().ok()).unwrap_or(1)),
+            ("ul" | "ol", true) => b.close_list(),
+            ("li", false) => b.open_item(),
+            ("li", true) => b.close_item(),
+            ("blockquote", false) => b.open_quote(),
+            ("blockquote", true) => b.close_quote(),
+            ("img", _) => {
+                if let Some(src) = attr(attrs, "src") {
+                    b.flush();
+                    b.push_block(Block::Image { src, alt: attr(attrs, "alt").unwrap_or_default() });
+                }
+            }
+            ("table", false) => b.open_table(),
+            ("table", true) => b.close_table(),
+            ("tr", _) => b.row(),
+            ("td", true) => b.cell(false),
+            ("th", true) => b.cell(true),
+            ("td" | "th", false) => {
+                if !b.runs.is_empty() {
+                    b.cell(false);
+                }
+            }
+            (
+                "p" | "div" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside" | "figure" | "figcaption"
+                | "form" | "address" | "dl" | "dt" | "dd" | "center" | "body" | "html" | "details" | "summary" | "caption"
+                | "thead" | "tbody",
+                _,
+            ) => {
+                if !matches!(b.stack.last(), Some(Frame::Table { .. })) {
+                    b.flush();
+                }
+            }
+            _ => {}
+        }
+    }
+    b.finish()
+}
+
+// ---- el dibujo ----------------------------------------------------------------
+
+pub struct PreviewState {
+    pub html: bool,
+    blocks: Vec<Block>,
+    version: Option<u64>,
+    pub scroll: f32,
+    pictures: HashMap<String, Option<Picture>>,
+}
+
+struct Cx<'a> {
+    p: Painter,
+    lk: &'a Look,
+    size: f32,
+    clip: Rect,
+    base: &'a Path,
+    ctx: egui::Context,
+    links: Vec<(Pos2, Arc<Galley>, Vec<(usize, usize, String)>)>,
+    pictures: &'a mut HashMap<String, Option<Picture>>,
+}
+
+impl Cx<'_> {
+    fn job(&self, runs: &[Run], size: f32, heading: bool, color: egui::Color32, width: f32) -> (LayoutJob, Vec<(usize, usize, String)>) {
+        let t = &self.lk.t;
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = width.max(40.0);
+        let mut links = Vec::new();
+        let mut chars = 0;
+        for r in runs {
+            let bold = r.style.bold || heading;
+            let font = match (r.style.code, bold) {
+                (true, true) => FontId::new(size * 0.94, FontFamily::Name("mono-bold".into())),
+                (true, false) => mono(size * 0.94),
+                (false, true) => ui_bold(size),
+                (false, false) => ui_font(size),
+            };
+            let mut fmt = TextFormat::simple(font, color);
+            fmt.italics = r.style.italic;
+            if r.style.code {
+                fmt.background = t.raised;
+            }
+            if r.style.strike {
+                fmt.strikethrough = Stroke::new(1.0, color);
+            }
+            let n = r.text.chars().count();
+            if let Some(url) = &r.style.link {
+                fmt.color = t.blue;
+                fmt.underline = Stroke::new(1.0, t.blue);
+                links.push((chars, chars + n, url.clone()));
+            }
+            job.append(&r.text, 0.0, fmt);
+            chars += n;
+        }
+        (job, links)
+    }
+
+    /// Dibuja un texto con sus enlaces; devuelve su alto.
+    fn text(&mut self, runs: &[Run], size: f32, heading: bool, color: egui::Color32, x: f32, y: f32, w: f32) -> f32 {
+        let (job, links) = self.job(runs, size, heading, color, w);
+        let galley = self.p.layout_job(job);
+        let h = galley.size().y;
+        if y + h >= self.clip.top() && y <= self.clip.bottom() {
+            self.p.galley(pos2(x, y), galley.clone(), color);
+            if !links.is_empty() {
+                self.links.push((pos2(x, y), galley, links));
+            }
+        }
+        h
+    }
+
+    fn blocks(&mut self, blocks: &[Block], x: f32, w: f32, mut y: f32, muted: bool) -> f32 {
+        let t = self.lk.t.clone();
+        let size = self.size;
+        let color = if muted { t.muted } else { t.fg };
+        for b in blocks {
+            match b {
+                Block::Heading(level, runs) => {
+                    let scale = [2.0, 1.55, 1.3, 1.12, 1.0, 0.92][(*level as usize).clamp(1, 6) - 1];
+                    y += size * if *level <= 2 { 0.9 } else { 0.6 };
+                    let h = self.text(runs, size * scale, true, t.fg, x, y, w);
+                    y += h;
+                    if *level <= 2 {
+                        y += size * 0.35;
+                        self.p.hline(x..=x + w, y, Stroke::new(1.0, t.border));
+                    }
+                    y += size * 0.7;
+                }
+                Block::Para(runs) => {
+                    y += self.text(runs, size, false, color, x, y, w) + size * 0.85;
+                }
+                Block::Code(code) => {
+                    let galley = self.p.layout_no_wrap(code.clone(), mono(size * 0.94), t.fg);
+                    let h = galley.size().y + size * 1.4;
+                    let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                    if r.intersects(self.clip) {
+                        self.p.rect_filled(r, self.lk.radius, mix(t.surface, t.raised, 0.8));
+                        self.p.with_clip_rect(r.shrink(4.0)).galley(pos2(x + size * 0.9, y + size * 0.7), galley, t.fg);
+                    }
+                    y += h + size * 0.9;
+                }
+                Block::List { ordered, start, items } => {
+                    let pad = size * 1.9;
+                    for (i, item) in items.iter().enumerate() {
+                        let mark = if *ordered { format!("{}.", start + i as u64) } else { "•".to_string() };
+                        if y + size * 2.0 >= self.clip.top() && y <= self.clip.bottom() {
+                            self.p.text(pos2(x + pad - size * 0.55, y), Align2::RIGHT_TOP, mark, ui_font(size), t.muted);
+                        }
+                        let end = self.blocks(item, x + pad, w - pad, y, muted);
+                        // Dentro de una lista, los párrafos van más juntos.
+                        y = (end - size * 0.5).max(y + size * 1.3);
+                    }
+                    y += size * 0.5;
+                }
+                Block::Quote(inner) => {
+                    let top = y;
+                    let end = self.blocks(inner, x + size * 1.2, w - size * 1.2, y + size * 0.2, true);
+                    y = end - size * 0.4;
+                    self.p.rect_filled(Rect::from_min_max(pos2(x, top), pos2(x + 3.0, y)), 1.5, t.border);
+                    y += size * 0.9;
+                }
+                Block::Rule => {
+                    y += size * 0.4;
+                    self.p.hline(x..=x + w, y, Stroke::new(1.5, t.border));
+                    y += size * 1.2;
+                }
+                Block::Image { src, alt } => {
+                    y += self.image(src, alt, x, y, w) + size * 0.85;
+                }
+                Block::Table { rows, header } => {
+                    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+                    let cw = w / cols as f32;
+                    let pad = size * 0.55;
+                    let top = y;
+                    for (ri, row) in rows.iter().enumerate() {
+                        let head = *header && ri == 0;
+                        let galleys: Vec<(Arc<Galley>, Vec<(usize, usize, String)>)> = row
+                            .iter()
+                            .map(|cell| {
+                                let (job, links) = self.job(cell, size, head, color, cw - pad * 2.0);
+                                (self.p.layout_job(job), links)
+                            })
+                            .collect();
+                        let h = galleys.iter().map(|g| g.0.size().y).fold(size * 1.2, f32::max) + pad * 2.0;
+                        let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                        if r.intersects(self.clip) {
+                            if head {
+                                self.p.rect_filled(r, 0.0, mix(t.surface, t.raised, 0.8));
+                            }
+                            for (ci, (g, links)) in galleys.into_iter().enumerate() {
+                                let at = pos2(x + ci as f32 * cw + pad, y + pad);
+                                self.p.galley(at, g.clone(), color);
+                                if !links.is_empty() {
+                                    self.links.push((at, g, links));
+                                }
+                            }
+                        }
+                        y += h;
+                        self.p.hline(x..=x + w, y, Stroke::new(1.0, t.border));
+                    }
+                    self.p.hline(x..=x + w, top, Stroke::new(1.0, t.border));
+                    for c in 0..=cols {
+                        self.p.vline(x + c as f32 * cw, top..=y, Stroke::new(1.0, t.border));
+                    }
+                    y += size * 0.9;
+                }
+            }
+        }
+        y
+    }
+
+    fn image(&mut self, src: &str, alt: &str, x: f32, y: f32, w: f32) -> f32 {
+        let t = &self.lk.t;
+        let size = self.size;
+        let remote = src.contains("://") || src.starts_with("data:");
+        if !remote {
+            let entry = self.pictures.entry(src.to_string()).or_insert_with(|| {
+                let path = self.base.join(src.split(['#', '?']).next().unwrap_or(src));
+                path.is_file().then(|| Picture::open(&path, &self.ctx))
+            });
+            if let Some(pic) = entry {
+                if let Some((tex, dims)) = pic.get(&self.ctx) {
+                    let (iw, ih) = (dims[0] as f32, dims[1] as f32);
+                    let scale = (w / iw).min(1.0 / self.ctx.pixels_per_point().max(1.0)).min(1.0);
+                    let r = Rect::from_min_size(pos2(x, y), vec2(iw * scale, ih * scale));
+                    if r.intersects(self.clip) {
+                        self.p.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    }
+                    return r.height();
+                }
+                self.p.text(pos2(x, y), Align2::LEFT_TOP, tr("Cargando imagen…"), ui_font(size), t.muted);
+                return size * 1.4;
+            }
+        }
+        let label = if alt.is_empty() { format!("[{}: {src}]", crate::i18n::tr("imagen")) } else { format!("[{}: {alt}]", crate::i18n::tr("imagen")) };
+        self.p.text(pos2(x, y), Align2::LEFT_TOP, label, ui_font(size), t.muted);
+        size * 1.4
+    }
+}
+
+impl PreviewState {
+    pub fn new(html: bool) -> Self {
+        Self { html, blocks: vec![], version: None, scroll: 0.0, pictures: HashMap::new() }
+    }
+
+    /// Dibuja la vista previa. Devuelve si se ha hecho clic en ella y el
+    /// enlace pulsado, si lo hay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        version: u64,
+        source: impl FnOnce() -> String,
+        base: &Path,
+        lk: &Look,
+        interactive: bool,
+        keys: bool,
+    ) -> (bool, Option<String>) {
+        if self.version != Some(version) {
+            let src = source();
+            self.blocks = if self.html { html_blocks(&src) } else { markdown_blocks(&src) };
+            self.version = Some(version);
+        }
+        let t = &lk.t;
+        let resp = ui.interact(rect, ui.scope_id().with("preview"), Sense::click());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0.0, t.surface);
+        let size = lk.size * 1.08;
+        let sb = 10.0;
+        let w = (rect.width() - sb - 64.0).clamp(120.0, 900.0);
+        let x = rect.left() + ((rect.width() - sb - w) * 0.5).clamp(16.0, 4000.0).min(60.0).max(16.0);
+        if interactive && ui.rect_contains_pointer(rect) {
+            self.scroll -= ui.input(|i| i.smooth_scroll_delta().y);
+        }
+        if keys {
+            let page = rect.height() * 0.9;
+            ui.input(|i| {
+                for ev in &i.events {
+                    if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                        if modifiers.ctrl || modifiers.alt {
+                            continue;
+                        }
+                        match key {
+                            Key::ArrowDown => self.scroll += 50.0,
+                            Key::ArrowUp => self.scroll -= 50.0,
+                            Key::PageDown | Key::Space => self.scroll += page,
+                            Key::PageUp => self.scroll -= page,
+                            Key::Home => self.scroll = 0.0,
+                            Key::End => self.scroll = f32::MAX,
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+        self.scroll = self.scroll.max(0.0);
+        let blocks = std::mem::take(&mut self.blocks);
+        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures };
+        let top = rect.top() + 22.0 - self.scroll;
+        let end = cx.blocks(&blocks, x, w, top, false);
+        let links = std::mem::take(&mut cx.links);
+        self.blocks = blocks;
+        let total = end - top + 60.0;
+        let max_scroll = (total - rect.height()).max(0.0);
+        if self.scroll > max_scroll {
+            self.scroll = max_scroll;
+            ui.ctx().request_repaint();
+        }
+        if blocks_empty(&self.blocks) {
+            p.text(rect.center(), Align2::CENTER_CENTER, tr("Nada que mostrar"), ui_font(lk.size), t.muted);
+        }
+        // Los enlaces: la mano al pasar y abrirlos al pulsar.
+        let mut clicked_link = None;
+        if interactive {
+            if let Some(mouse) = resp.hover_pos() {
+                for (at, galley, ranges) in &links {
+                    let r = Rect::from_min_size(*at, galley.size());
+                    if r.contains(mouse) {
+                        let idx = galley.cursor_from_pos(mouse - *at).index.0;
+                        if let Some((_, _, url)) = ranges.iter().find(|(a, b, _)| idx >= *a && idx < *b) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                clicked_link = Some(url.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // La barra de desplazamiento.
+        if max_scroll > 0.0 {
+            let track = Rect::from_min_max(pos2(rect.right() - sb, rect.top()), rect.max);
+            let th = (rect.height() * rect.height() / total).max(28.0);
+            let span = (rect.height() - th).max(1.0);
+            let r = ui.interact(track, ui.scope_id().with("preview-sb"), Sense::click_and_drag());
+            if r.dragged() {
+                self.scroll = (self.scroll + r.drag_delta().y * max_scroll / span).clamp(0.0, max_scroll);
+            }
+            let thumb = Rect::from_min_size(pos2(track.left() + 2.0, track.top() + span * self.scroll / max_scroll), vec2(sb - 4.0, th));
+            ui.painter_at(track).rect_filled(thumb, 3.0, if r.hovered() || r.dragged() { t.muted } else { t.border });
+        }
+        (resp.clicked(), clicked_link)
+    }
+}
+
+fn blocks_empty(b: &[Block]) -> bool {
+    b.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(runs: &[Run]) -> String {
+        runs.iter().map(|r| r.text.as_str()).collect()
+    }
+
+    #[test]
+    fn markdown_structure() {
+        let b = markdown_blocks("# Título\n\nUn **texto** con [enlace](http://x.y).\n\n- uno\n- dos\n\n```\ncódigo\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+        assert!(matches!(&b[0], Block::Heading(1, r) if plain(r) == "Título"));
+        match &b[1] {
+            Block::Para(r) => {
+                assert_eq!(plain(r), "Un texto con enlace.");
+                assert!(r.iter().any(|x| x.style.bold && x.text == "texto"));
+                assert!(r.iter().any(|x| x.style.link.as_deref() == Some("http://x.y")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&b[2], Block::List { ordered: false, items, .. } if items.len() == 2));
+        assert!(matches!(&b[3], Block::Code(c) if c == "código"));
+        assert!(matches!(&b[4], Block::Table { rows, header: true } if rows.len() == 2 && rows[1].len() == 2));
+    }
+
+    #[test]
+    fn html_structure() {
+        let b = html_blocks(
+            "<html><head><title>x</title><style>p{}</style></head><body><h1>Hola &amp; adi&oacute;s</h1>\n<p>Un <b>texto</b>\n  con <a href='a.html'>enlace</a></p><ul><li>uno<li>dos</ul><pre>a\n b</pre><table><tr><th>c</th></tr><tr><td>1</td></tr></table></body></html>",
+        );
+        assert!(matches!(&b[0], Block::Heading(1, r) if plain(r) == "Hola & adiós"), "{b:?}");
+        assert!(matches!(&b[1], Block::Para(r) if plain(r) == "Un texto con enlace"), "{b:?}");
+        assert!(matches!(&b[2], Block::List { items, .. } if items.len() == 2), "{b:?}");
+        assert!(matches!(&b[3], Block::Code(c) if c == "a\n b"), "{b:?}");
+        assert!(matches!(&b[4], Block::Table { rows, header: true } if rows.len() == 2), "{b:?}");
+    }
+}

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Cid Text Editor
+GenericName=Editor de texto
+GenericName[en]=Text Editor
+Comment=Un editor de texto y código ligero escrito en Rust
+Comment[en]=A lightweight text and code editor written in Rust
+Exec=cid %f
+Icon=cid
+Terminal=false
+StartupNotify=true
+StartupWMClass=cid
+Categories=Development;TextEditor;IDE;
+Keywords=editor;texto;text;código;code;IDE;notas;notes;
+MimeType=text/plain;text/markdown;text/x-markdown;text/html;text/css;text/csv;text/xml;application/xml;application/json;application/toml;application/x-yaml;text/x-c;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-python;text/x-python3;text/x-shellscript;application/x-shellscript;text/x-script.python;text/x-rust;text/rust;text/x-go;text/x-java;text/javascript;application/javascript;text/x-adasrc;text/x-fortran;text/x-pascal;text/x-lua;text/x-perl;text/x-ruby;text/x-php;text/x-makefile;text/x-cmake;text/x-log;text/x-diff;text/x-patch;application/x-desktop;

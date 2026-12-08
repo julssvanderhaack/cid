@@ -1,0 +1,783 @@
+//! El depurador: un cliente DAP (Debug Adapter Protocol). Por defecto habla
+//! con `gdb -i dap` (C, C++, Ada, Fortran, Rust, Zig, Go…) y, para Python,
+//! con debugpy; el adaptador de los compilados se puede cambiar en Ajustes
+//! (p. ej. `lldb-dap`). Abajo, la consola de depuración evalúa expresiones
+//! (y, con gdb, acepta sus órdenes: `p x`, `bt`, `info locals`…). Los puntos de parada se ponen con F9 o
+//! pulsando a la izquierda del número de línea; al parar, el editor salta a la
+//! línea y abajo, en la pestaña «Depurar», están la pila, las variables y lo
+//! que escribe el programa.
+
+use crate::app::{Action, App};
+use crate::i18n::tr;
+use crate::widgets::{elide, outline_button, ui_bold, ui_font, Look};
+use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum State {
+    Starting,
+    Running,
+    Stopped,
+    Ended,
+}
+
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub id: i64,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct VarRow {
+    pub depth: usize,
+    pub name: String,
+    pub value: String,
+    /// Para abrirla (0: no tiene dentro).
+    pub reference: i64,
+    pub open: bool,
+}
+
+pub struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    seq: i64,
+    /// Lo pedido y aún sin respuesta: seq → (orden, dato).
+    pending: HashMap<i64, (String, i64)>,
+    pub state: State,
+    pub thread: i64,
+    pub frames: Vec<Frame>,
+    pub frame_sel: usize,
+    pub vars: Vec<VarRow>,
+    pub output: Vec<(String, bool)>,
+    pub reason: String,
+    pub title: String,
+    /// Con gdb (la consola distingue sus órdenes de las expresiones).
+    pub gdb: bool,
+    /// La última línea de la salida del programa aún sin su salto de línea.
+    partial: bool,
+}
+
+/// Las órdenes de gdb más usadas en la consola; lo demás se evalúa como expresión.
+const GDB_CMDS: &[&str] = &[
+    "p", "print", "bt", "backtrace", "where", "info", "i", "x", "set", "call", "display", "undisplay", "frame", "f", "up", "down", "list", "l", "ptype", "whatis", "finish", "watch", "rwatch", "awatch", "break", "b", "tbreak", "delete", "d", "disable", "enable", "disassemble", "shell", "echo", "output", "printf", "explore", "show", "help", "thread", "until", "advance", "return", "jump", "signal", "handle", "examine",
+];
+
+#[derive(Default)]
+pub struct Debug {
+    /// Los puntos de parada (líneas desde 0), por fichero.
+    pub breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
+    pub session: Option<Session>,
+    pub show: bool,
+    /// La línea de la consola de depuración y lo ya escrito (↑ para recuperarlo).
+    pub console: String,
+    pub history: Vec<String>,
+    pub hist_pos: usize,
+}
+
+/// El Python con debugpy (se mira una vez).
+pub fn debugpy() -> Option<&'static str> {
+    static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        ["python3", "python"].into_iter().find(|py| Command::new(py).args(["-c", "import debugpy"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+    })
+}
+
+/// Un mensaje DAP con su cabecera.
+fn frame_msg(v: &Value) -> Vec<u8> {
+    let body = v.to_string();
+    let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    out.extend(body.into_bytes());
+    out
+}
+
+/// Lee los mensajes del adaptador y los pasa por el canal.
+fn read_loop(out: impl Read, tx: std::sync::mpsc::Sender<Value>, ctx: egui::Context) {
+    let mut r = BufReader::new(out);
+    loop {
+        let mut len = None;
+        loop {
+            let mut line = String::new();
+            match r.read_line(&mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            let l = line.trim();
+            if l.is_empty() {
+                if len.is_some() {
+                    break;
+                }
+                continue;
+            }
+            if let Some(n) = l.strip_prefix("Content-Length:") {
+                len = n.trim().parse::<usize>().ok();
+            }
+        }
+        let mut buf = vec![0; len.unwrap_or(0)];
+        if r.read_exact(&mut buf).is_err() {
+            return;
+        }
+        if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+            if tx.send(v).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+impl Session {
+    fn send(&mut self, cmd: &str, args: Value, tag: i64) -> i64 {
+        self.seq += 1;
+        let v = json!({"seq": self.seq, "type": "request", "command": cmd, "arguments": args});
+        let _ = self.stdin.write_all(&frame_msg(&v));
+        let _ = self.stdin.flush();
+        self.pending.insert(self.seq, (cmd.to_string(), tag));
+        self.seq
+    }
+
+    fn set_breakpoints(&mut self, path: &Path, lines: &BTreeSet<usize>) {
+        let bps: Vec<Value> = lines.iter().map(|l| json!({"line": l + 1})).collect();
+        self.send("setBreakpoints", json!({"source": {"path": path, "name": path.file_name().map(|n| n.to_string_lossy().into_owned())}, "breakpoints": bps}), 0);
+    }
+
+    /// Lo que escribe el programa, que puede llegar a trozos: se junta hasta el salto de línea.
+    fn program_output(&mut self, raw: &str, err: bool) {
+        let mut pieces = raw.split('\n').peekable();
+        if self.partial {
+            if let (Some(first), Some(last)) = (pieces.next(), self.output.last_mut()) {
+                last.0.push_str(first);
+            }
+        }
+        while let Some(p) = pieces.next() {
+            // El trozo vacío tras el último salto no es una línea.
+            if pieces.peek().is_none() && p.is_empty() {
+                break;
+            }
+            self.output.push((p.to_string(), err));
+        }
+        self.partial = !raw.ends_with('\n');
+    }
+
+    fn say(&mut self, s: &str, err: bool) {
+        self.partial = false;
+        for l in s.lines() {
+            self.output.push((l.to_string(), err));
+        }
+        if self.output.len() > 5000 {
+            self.output.drain(..1000);
+        }
+    }
+}
+
+/// Lo que se le pasa al adaptador para lanzar `program`.
+fn launch_args(program: &str, args: &[String], cwd: &Path) -> Value {
+    json!({"program": program, "args": args, "cwd": cwd, "stopAtBeginningOfMainSubprogram": false})
+}
+
+/// Parte una línea de órdenes en palabras (con comillas simples o dobles).
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut q: Option<char> = None;
+    let mut any = false;
+    for c in s.chars() {
+        match q {
+            Some(qc) if c == qc => q = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                q = Some(c);
+                any = true;
+            }
+            None if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            None => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+impl App {
+    /// Lo más probable que se quiera depurar aquí.
+    pub fn guess_program(&self) -> String {
+        if !self.settings.debug_last.trim().is_empty() {
+            return self.settings.debug_last.clone();
+        }
+        // Rust: target/debug/<nombre del paquete>.
+        if let Ok(t) = std::fs::read_to_string(self.root.join("Cargo.toml")) {
+            if let Some(name) = t.lines().find_map(|l| l.trim().strip_prefix("name").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())) {
+                return format!("target/debug/{name}");
+            }
+        }
+        // C y demás: el fichero activo sin la extensión.
+        if let Some(p) = self.doc().and_then(|d| d.path.as_ref()) {
+            let stem = p.with_extension("");
+            return stem.strip_prefix(&self.root).unwrap_or(&stem).to_string_lossy().into_owned();
+        }
+        String::new()
+    }
+
+    pub fn ask_debug(&mut self) {
+        let guess = self.guess_program();
+        self.dialog = Some(crate::dialogs::Dialog::prompt("Depurar el programa (y sus argumentos)", guess, crate::dialogs::PromptKind::Debug));
+    }
+
+    pub fn start_debug(&mut self, line: String, ctx: &egui::Context) {
+        self.stop_debug();
+        let mut words = split_args(&line);
+        if words.is_empty() {
+            return;
+        }
+        self.settings.debug_last = line.clone();
+        self.settings.save();
+        let prog = words.remove(0);
+        let prog_path = if Path::new(&prog).is_absolute() { PathBuf::from(&prog) } else { self.root.join(&prog) };
+        if !prog_path.exists() {
+            self.say(format!("{} {}", tr("No existe"), prog_path.display()), true);
+            return;
+        }
+        // Python, con debugpy; lo demás, con gdb (o el adaptador de Ajustes).
+        let ext = prog_path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let python = matches!(ext.as_str(), "py" | "pyw");
+        let adapter = if python {
+            match debugpy() {
+                Some(py) => format!("{py} -m debugpy.adapter"),
+                None => {
+                    self.say(tr("Para depurar Python hace falta debugpy (pip install debugpy)").into_owned(), true);
+                    return;
+                }
+            }
+        } else if self.settings.debug_adapter.trim().is_empty() {
+            "gdb -q -i dap".to_string()
+        } else {
+            self.settings.debug_adapter.clone()
+        };
+        let cwd = if python { prog_path.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()) } else { self.root.clone() };
+        let mut aw = split_args(&adapter);
+        let bin = aw.remove(0);
+        let mut child = match Command::new(&bin).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.say(format!("{bin}: {e}"), true);
+                return;
+            }
+        };
+        let (tx, rx) = channel();
+        let out = child.stdout.take().unwrap();
+        let c2 = ctx.clone();
+        std::thread::spawn(move || read_loop(out, tx, c2));
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || {
+                for l in BufReader::new(err).lines().map_while(Result::ok) {
+                    eprintln!("dap: {l}");
+                }
+            });
+        }
+        let stdin = child.stdin.take().unwrap();
+        let mut s = Session {
+            child,
+            stdin,
+            rx,
+            seq: 0,
+            pending: HashMap::new(),
+            state: State::Starting,
+            thread: 1,
+            frames: vec![],
+            frame_sel: 0,
+            vars: vec![],
+            output: vec![],
+            reason: String::new(),
+            title: Path::new(&prog).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(prog.clone()),
+            gdb: bin.contains("gdb"),
+            partial: false,
+        };
+        // La ruta, corta: dentro del proyecto, relativa; si no, con «~».
+        let shown = prog_path.strip_prefix(&self.root).map(|p| p.display().to_string()).unwrap_or_else(|_| crate::chrome::short_path(&prog_path.to_string_lossy()));
+        s.say(&format!("{} {shown} ({bin})", tr("Depurando")), false);
+        s.send("initialize", json!({"adapterID": "cid", "clientID": "cid", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path"}), 0);
+        let args = if python {
+            json!({"type": "python", "request": "launch", "program": prog_path, "args": words, "cwd": cwd, "console": "internalConsole", "justMyCode": true, "redirectOutput": true})
+        } else {
+            launch_args(&prog_path.to_string_lossy(), &words, &cwd)
+        };
+        s.send("launch", args, 0);
+        self.debug.session = Some(s);
+        self.debug.show = true;
+        self.term_open = true;
+    }
+
+    pub fn stop_debug(&mut self) {
+        if let Some(mut s) = self.debug.session.take() {
+            if s.state != State::Ended {
+                s.send("disconnect", json!({"terminateDebuggee": true}), 0);
+            }
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+            });
+        }
+    }
+
+    /// continue, next, stepIn, stepOut, pause.
+    pub fn debug_cmd(&mut self, cmd: &str) {
+        let Some(s) = &mut self.debug.session else { return };
+        match cmd {
+            "pause" if s.state == State::Running => {
+                let t = s.thread;
+                s.send("pause", json!({"threadId": t}), 0);
+            }
+            "continue" | "next" | "stepIn" | "stepOut" if s.state == State::Stopped => {
+                let t = s.thread;
+                s.send(cmd, json!({"threadId": t}), 0);
+                s.state = State::Running;
+                s.frames.clear();
+                s.vars.clear();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn toggle_breakpoint(&mut self, line: Option<usize>) {
+        let Some(d) = self.doc() else { return };
+        let Some(path) = d.path.clone() else { return };
+        let line = line.unwrap_or_else(|| d.buf.line_of(d.caret));
+        let set = self.debug.breakpoints.entry(path.clone()).or_default();
+        if !set.remove(&line) {
+            set.insert(line);
+        }
+        let set = set.clone();
+        if set.is_empty() {
+            self.debug.breakpoints.remove(&path);
+        }
+        if let Some(s) = &mut self.debug.session {
+            if s.state != State::Ended {
+                s.set_breakpoints(&path, &set);
+            }
+        }
+    }
+
+    /// La consola de depuración: evalúa una expresión (o una orden del depurador).
+    pub fn debug_eval(&mut self, expr: String) {
+        let Some(s) = &mut self.debug.session else { return };
+        let expr = expr.trim().to_string();
+        if expr.is_empty() || s.state == State::Ended {
+            return;
+        }
+        s.say(&format!("› {expr}"), false);
+        // Con gdb, «repl» ejecuta órdenes suyas; una expresión suelta va como «watch».
+        let first = expr.split_whitespace().next().unwrap_or("").trim_end_matches(['/', ' ']);
+        let first = first.split('/').next().unwrap_or(first);
+        let context = if !s.gdb || GDB_CMDS.contains(&first) { "repl" } else { "watch" };
+        let mut args = json!({"expression": expr, "context": context});
+        if s.state == State::Stopped {
+            if let Some(f) = s.frames.get(s.frame_sel) {
+                args["frameId"] = json!(f.id);
+            }
+        }
+        s.send("evaluate", args, 0);
+        if self.debug.history.last() != Some(&expr) {
+            self.debug.history.push(expr);
+        }
+        self.debug.hist_pos = self.debug.history.len();
+    }
+
+    /// Dónde está parado el programa (para resaltar la línea).
+    pub fn exec_line(&self, path: Option<&PathBuf>) -> Option<usize> {
+        let s = self.debug.session.as_ref()?;
+        let f = s.frames.get(s.frame_sel)?;
+        (f.path.as_ref() == path && path.is_some()).then_some(f.line)
+    }
+
+    fn select_frame(&mut self, i: usize) {
+        let Some(s) = &mut self.debug.session else { return };
+        let Some(f) = s.frames.get(i).cloned() else { return };
+        s.frame_sel = i;
+        s.vars.clear();
+        s.send("scopes", json!({"frameId": f.id}), 0);
+        if let Some(p) = f.path {
+            if p.exists() {
+                self.open_path(&p);
+                if let Some(d) = self.doc_mut() {
+                    let pos = d.buf.line_start(f.line.min(d.buf.len_lines().saturating_sub(1)));
+                    d.caret = pos;
+                    d.anchor = pos;
+                    d.center = true;
+                }
+            }
+        }
+    }
+
+    pub fn debug_tick(&mut self) {
+        let Some(s) = &mut self.debug.session else { return };
+        let mut msgs = Vec::new();
+        while let Ok(v) = s.rx.try_recv() {
+            msgs.push(v);
+        }
+        let mut jump: Option<usize> = None;
+        let mut send_bps = false;
+        for v in msgs {
+            match v["type"].as_str() {
+                Some("event") => {
+                    let b = &v["body"];
+                    match v["event"].as_str().unwrap_or("") {
+                        "initialized" => send_bps = true,
+                        "stopped" => {
+                            s.state = State::Stopped;
+                            s.thread = b["threadId"].as_i64().unwrap_or(s.thread);
+                            s.reason = b["reason"].as_str().unwrap_or("").to_string();
+                            let t = s.thread;
+                            s.send("stackTrace", json!({"threadId": t, "levels": 50}), 0);
+                        }
+                        "continued" => {
+                            s.state = State::Running;
+                            s.frames.clear();
+                            s.vars.clear();
+                        }
+                        "output" => {
+                            let cat = b["category"].as_str().unwrap_or("console");
+                            // Sin los avisos de gdb de antes de cargar el programa.
+                            let raw = b["output"].as_str().unwrap_or("");
+                            let noise = raw.contains("No source file named") || raw.trim_end().ends_with("pending.");
+                            if cat != "telemetry" && !noise {
+                                let text: String = raw.chars().filter(|c| !('\u{2600}'..='\u{27bf}').contains(c) && *c != '\u{fe0f}' && *c != '\r').collect();
+                                if cat == "stdout" || cat == "stderr" {
+                                    s.program_output(&text, cat == "stderr");
+                                } else {
+                                    s.say(text.trim_end_matches('\n'), false);
+                                }
+                            }
+                        }
+                        "exited" => {
+                            let c = b["exitCode"].as_i64().unwrap_or(0);
+                            s.say(&format!("{} {c}", tr("El programa terminó con el código")), c != 0);
+                        }
+                        "terminated" => {
+                            s.state = State::Ended;
+                            s.frames.clear();
+                            s.vars.clear();
+                        }
+                        _ => {}
+                    }
+                }
+                Some("response") => {
+                    let req = v["request_seq"].as_i64().unwrap_or(0);
+                    let (cmd, tag) = s.pending.remove(&req).unwrap_or_default();
+                    if v["success"] == false {
+                        let m = v["message"].as_str().unwrap_or("error");
+                        if cmd != "disconnect" {
+                            s.say(&format!("{cmd}: {m}"), true);
+                        }
+                        if cmd == "launch" {
+                            s.state = State::Ended;
+                        }
+                        continue;
+                    }
+                    let b = &v["body"];
+                    match cmd.as_str() {
+                        "launch" => {
+                            if s.state == State::Starting {
+                                s.state = State::Running;
+                            }
+                        }
+                        "stackTrace" => {
+                            s.frames = b["stackFrames"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|f| Frame {
+                                    id: f["id"].as_i64().unwrap_or(0),
+                                    name: f["name"].as_str().unwrap_or("?").to_string(),
+                                    path: f["source"]["path"].as_str().map(PathBuf::from),
+                                    line: f["line"].as_u64().unwrap_or(1).saturating_sub(1) as usize,
+                                })
+                                .collect();
+                            // La primera con fuente propia.
+                            let first = s.frames.iter().position(|f| f.path.as_ref().is_some_and(|p| p.exists())).unwrap_or(0);
+                            jump = Some(first);
+                        }
+                        "scopes" => {
+                            s.vars.clear();
+                            let scopes: Vec<(String, i64, bool)> = b["scopes"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|sc| (sc["name"].as_str().unwrap_or("").to_string(), sc["variablesReference"].as_i64().unwrap_or(0), sc["expensive"] == true))
+                                .collect();
+                            for (name, r, expensive) in scopes {
+                                let open = !expensive && !name.contains("Register");
+                                s.vars.push(VarRow { depth: 0, name, value: String::new(), reference: r, open });
+                                if open && r > 0 {
+                                    s.send("variables", json!({"variablesReference": r}), r);
+                                }
+                            }
+                        }
+                        "evaluate" => {
+                            let r = b["result"].as_str().unwrap_or("");
+                            if !r.is_empty() {
+                                for l in r.lines() {
+                                    s.say(l, false);
+                                }
+                            }
+                            // Por si ha cambiado algo (p. ej. `set var`), las variables otra vez.
+                            if s.state == State::Stopped {
+                                if let Some(f) = s.frames.get(s.frame_sel) {
+                                    let id = f.id;
+                                    s.send("scopes", json!({"frameId": id}), 0);
+                                }
+                            }
+                        }
+                        "variables" => {
+                            let Some(at) = s.vars.iter().position(|r| r.reference == tag && r.open) else { continue };
+                            let depth = s.vars[at].depth + 1;
+                            // Quitar lo que hubiera debajo.
+                            let end = s.vars[at + 1..].iter().position(|r| r.depth < depth).map(|k| at + 1 + k).unwrap_or(s.vars.len());
+                            s.vars.drain(at + 1..end);
+                            let rows: Vec<VarRow> = b["variables"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|x| VarRow {
+                                    depth,
+                                    name: x["name"].as_str().unwrap_or("").to_string(),
+                                    value: x["value"].as_str().unwrap_or("").to_string(),
+                                    reference: x["variablesReference"].as_i64().unwrap_or(0),
+                                    open: false,
+                                })
+                                .collect();
+                            s.vars.splice(at + 1..at + 1, rows);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if send_bps {
+            let bps: Vec<(PathBuf, BTreeSet<usize>)> = self.debug.breakpoints.iter().map(|(p, l)| (p.clone(), l.clone())).collect();
+            let s = self.debug.session.as_mut().unwrap();
+            for (p, l) in bps {
+                s.set_breakpoints(&p, &l);
+            }
+            s.send("setExceptionBreakpoints", json!({"filters": []}), 0);
+            s.send("configurationDone", json!({}), 0);
+        }
+        if let Some(i) = jump {
+            self.select_frame(i);
+        }
+    }
+
+    pub fn debug_active(&self) -> bool {
+        self.debug.session.is_some()
+    }
+
+    /// La pestaña «Depurar» del panel de abajo.
+    pub fn debug_ui(&mut self, ui: &mut Ui, body: Rect, lk: &Look) {
+        let t = lk.t.clone();
+        let s = lk.size;
+        let p = ui.painter_at(body);
+        p.rect_filled(body, 0.0, t.surface);
+        let Some(sess) = &self.debug.session else { return };
+        let state = sess.state;
+        // La barra de botones.
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), (s * 2.2).round()));
+        p.rect_filled(bar, 0.0, crate::theme::mix(t.surface, t.bg, 0.5));
+        let (txt, color) = match state {
+            State::Starting => (tr("Arrancando…").into_owned(), t.warn),
+            State::Running => (tr("En marcha").into_owned(), t.warn),
+            State::Stopped => {
+                let why = match sess.reason.as_str() {
+                    "breakpoint" | "function breakpoint" | "data breakpoint" => tr("en un punto de parada"),
+                    "step" => tr("tras un paso"),
+                    "pause" => tr("en pausa"),
+                    "exception" => tr("por una excepción"),
+                    "entry" => tr("al empezar"),
+                    "signal" => tr("por una señal"),
+                    other => std::borrow::Cow::Owned(other.to_string()),
+                };
+                (format!("{} {why}", tr("Parado")), t.accent)
+            }
+            State::Ended => (tr("Terminado").into_owned(), t.muted),
+        };
+        let st = p.text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{} · {txt}", sess.title), ui_bold(s * 0.92), color);
+        let stopped = state == State::Stopped;
+        // Los botones, detrás del texto (que no se monten).
+        let mut x = (bar.left() + 260.0).max(st.right() + 18.0);
+        let mut act: Option<&str> = None;
+        let buttons: [(&str, &str, bool); 6] = [
+            ("continue", "Seguir F5", stopped),
+            ("pause", "Pausar", state == State::Running),
+            ("next", "Siguiente F10", stopped),
+            ("stepIn", "Entrar F11", stopped),
+            ("stepOut", "Salir Shift+F11", stopped),
+            ("stop", "Parar Shift+F5", state != State::Ended),
+        ];
+        for (cmd, label, on) in buttons {
+            let w = crate::widgets::text_w(&p, &tr(label), ui_bold(s * 0.9)) + 22.0;
+            let r = Rect::from_min_size(pos2(x, bar.top() + 3.0), vec2(w, bar.height() - 6.0));
+            if outline_button(ui, r, Id::unique(("dbg", cmd)), label, lk, on).clicked() && on {
+                act = Some(cmd);
+            }
+            x += w + 6.0;
+        }
+        if state == State::Ended {
+            let w = crate::widgets::text_w(&p, &tr("Otra vez"), ui_bold(s * 0.9)) + 22.0;
+            let r = Rect::from_min_size(pos2(x, bar.top() + 3.0), vec2(w, bar.height() - 6.0));
+            if outline_button(ui, r, Id::unique("dbg-again"), "Otra vez", lk, true).clicked() {
+                self.actions.push(Action::DebugStart(self.settings.debug_last.clone()));
+            }
+        }
+        match act {
+            Some("stop") => self.actions.push(Action::DebugStop),
+            Some(c) => self.debug_cmd(c),
+            None => {}
+        }
+        // Tres columnas: la pila, las variables y la salida.
+        let area = Rect::from_min_max(pos2(body.left(), bar.bottom()), body.max);
+        let w1 = (area.width() * 0.24).max(180.0);
+        let w2 = (area.width() * 0.36).max(220.0);
+        let stack = Rect::from_min_size(area.min, vec2(w1, area.height()));
+        let vars = Rect::from_min_size(pos2(stack.right(), area.top()), vec2(w2, area.height()));
+        let outr = Rect::from_min_max(pos2(vars.right(), area.top()), area.max);
+        p.vline(stack.right(), area.y_range(), egui::Stroke::new(1.0, t.border));
+        p.vline(vars.right(), area.y_range(), egui::Stroke::new(1.0, t.border));
+        let font = ui_font(s * 0.92);
+        let mono = egui::FontId::monospace(self.settings.font_size * 0.88);
+        let rh = (s * 1.75).round();
+        let head = |r: Rect, text: &str| {
+            p.text(pos2(r.left() + 10.0, r.top() + rh * 0.55), Align2::LEFT_CENTER, tr(text), ui_bold(s * 0.85), t.muted);
+        };
+        head(stack, "Pila");
+        head(vars, "Variables");
+        head(outr, "Consola de depuración");
+        let sess = self.debug.session.as_ref().unwrap();
+        // La pila.
+        let mut pick_frame = None;
+        for (i, f) in sess.frames.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(stack.left() + 4.0, stack.top() + rh * (i as f32 + 1.1)), vec2(stack.width() - 8.0, rh));
+            if r.bottom() > stack.bottom() {
+                break;
+            }
+            let resp = ui.interact(r, Id::unique(("frame", i)), Sense::click());
+            if i == sess.frame_sel || resp.hovered() {
+                p.rect_filled(r, 4.0, if i == sess.frame_sel { crate::theme::alpha(t.accent, 0.18) } else { t.raised });
+            }
+            let file = f.path.as_ref().and_then(|p| p.file_name()).map(|n| format!("  {}:{}", n.to_string_lossy(), f.line + 1)).unwrap_or_default();
+            let label = elide(&p, &format!("{}{file}", f.name), font.clone(), r.width() - 12.0);
+            p.text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, label, font.clone(), if f.path.is_some() { t.fg } else { t.muted });
+            if resp.clicked() {
+                pick_frame = Some(i);
+            }
+        }
+        if sess.frames.is_empty() && state == State::Running {
+            p.text(pos2(stack.left() + 10.0, stack.top() + rh * 1.6), Align2::LEFT_CENTER, tr("(en marcha)"), font.clone(), t.muted);
+        }
+        // Las variables.
+        let mut toggle = None;
+        for (i, v) in sess.vars.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(vars.left() + 4.0, vars.top() + rh * (i as f32 + 1.1)), vec2(vars.width() - 8.0, rh));
+            if r.bottom() > vars.bottom() {
+                break;
+            }
+            let x0 = r.left() + 6.0 + v.depth as f32 * 14.0;
+            if v.reference > 0 {
+                let resp = ui.interact(r, Id::unique(("var", i)), Sense::click());
+                if resp.hovered() {
+                    p.rect_filled(r, 4.0, t.raised);
+                }
+                let c = pos2(x0 + 4.0, r.center().y);
+                let h = 3.5;
+                let pts = if v.open { vec![c + vec2(-h, -h * 0.6), c + vec2(h, -h * 0.6), c + vec2(0.0, h * 0.8)] } else { vec![c + vec2(-h * 0.6, -h), c + vec2(h * 0.8, 0.0), c + vec2(-h * 0.6, h)] };
+                p.add(egui::Shape::convex_polygon(pts, t.muted, egui::Stroke::NONE));
+                if resp.clicked() {
+                    toggle = Some(i);
+                }
+            }
+            let nx = x0 + 14.0;
+            if v.depth == 0 {
+                p.text(pos2(nx, r.center().y), Align2::LEFT_CENTER, &v.name, ui_bold(s * 0.9), t.fg);
+            } else {
+                let name_w = crate::widgets::text_w(&p, &v.name, mono.clone());
+                p.text(pos2(nx, r.center().y), Align2::LEFT_CENTER, &v.name, mono.clone(), t.blue);
+                let val = elide(&p, &format!("= {}", v.value), mono.clone(), (r.right() - nx - name_w - 12.0).max(20.0));
+                p.text(pos2(nx + name_w + 8.0, r.center().y), Align2::LEFT_CENTER, val, mono.clone(), t.fg);
+            }
+        }
+        // La consola: abajo, la línea para escribir; encima, la salida (las últimas que quepan).
+        let input_h = (s * 2.0).round();
+        let input = Rect::from_min_max(pos2(outr.left() + 8.0, outr.bottom() - input_h - 6.0), pos2(outr.right() - 8.0, outr.bottom() - 6.0));
+        let fid = Id::unique("dbg-console");
+        let hint = if state == State::Stopped { "Expresión u orden (Intro) · flecha arriba: las anteriores" } else { "Expresión u orden del depurador" };
+        let mut line = std::mem::take(&mut self.debug.console);
+        let resp = crate::widgets::field(ui, input, fid, &mut line, hint, lk, true);
+        let (enter, up, down) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+        if resp.lost_focus() && enter {
+            self.debug_eval(std::mem::take(&mut line));
+            ui.memory_mut(|m| m.request_focus(fid));
+        } else if resp.has_focus() && (up || down) && !self.debug.history.is_empty() {
+            let n = self.debug.history.len();
+            let pos = if up { self.debug.hist_pos.saturating_sub(1) } else { (self.debug.hist_pos + 1).min(n) };
+            self.debug.hist_pos = pos;
+            line = self.debug.history.get(pos).cloned().unwrap_or_default();
+        }
+        self.debug.console = line;
+        let Some(sess) = self.debug.session.as_ref() else { return };
+        let n = (((input.top() - outr.top() - rh * 1.2) / (rh * 0.9)).floor() as usize).max(1);
+        let lines: Vec<&(String, bool)> = sess.output.iter().rev().take(n).collect();
+        for (k, (l, err)) in lines.iter().rev().enumerate() {
+            let y = outr.top() + rh * 1.1 + k as f32 * rh * 0.9;
+            let txt = elide(&p, l, mono.clone(), outr.width() - 20.0);
+            p.text(pos2(outr.left() + 10.0, y + rh * 0.45), Align2::LEFT_CENTER, txt, mono.clone(), if *err { t.red } else { t.fg });
+        }
+        if let Some(i) = pick_frame {
+            self.select_frame(i);
+        }
+        if let Some(i) = toggle {
+            let s = self.debug.session.as_mut().unwrap();
+            let open = !s.vars[i].open;
+            s.vars[i].open = open;
+            let r = s.vars[i].reference;
+            if open {
+                s.send("variables", json!({"variablesReference": r}), r);
+            } else {
+                let depth = s.vars[i].depth;
+                let end = s.vars[i + 1..].iter().position(|x| x.depth <= depth).map(|k| i + 1 + k).unwrap_or(s.vars.len());
+                s.vars.drain(i + 1..end);
+            }
+        }
+        if state == State::Running || state == State::Starting {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_and_frames() {
+        assert_eq!(split_args("target/debug/x --n 3 \"a b\" ''"), ["target/debug/x", "--n", "3", "a b", ""]);
+        let m = frame_msg(&json!({"a": 1}));
+        assert_eq!(String::from_utf8(m).unwrap(), "Content-Length: 7\r\n\r\n{\"a\":1}");
+        let (tx, rx) = channel();
+        let data = b"Content-Length: 7\r\n\r\n{\"a\":1}Content-Length: 7\r\n\r\n{\"b\":2}".to_vec();
+        read_loop(std::io::Cursor::new(data), tx, egui::Context::default());
+        assert_eq!(rx.try_recv().unwrap()["a"], 1);
+        assert_eq!(rx.try_recv().unwrap()["b"], 2);
+    }
+}

@@ -1,0 +1,236 @@
+//! La vista partida: dos ficheros lado a lado (o un Markdown / HTML junto a
+//! su vista previa). El panel con el teclado es el del fichero activo; un
+//! clic en el otro los cambia.
+
+use crate::app::{release_focus, Action, App, Focus};
+use crate::editor::{editor_ui, EdCx};
+use crate::widgets::{elide, icon_button, ui_bold, ui_font, Icon, Look};
+use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Stroke, Ui};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Split {
+    /// Al lado, otro fichero abierto (su id).
+    Doc(u64),
+    /// Al lado, la vista previa del fichero activo.
+    Preview,
+}
+
+#[derive(Default)]
+pub struct SplitState {
+    pub view: Option<Split>,
+    /// El fichero activo está en el panel derecho.
+    pub right: bool,
+    pub ratio: f32,
+    pub preview: Option<(u64, Box<crate::preview::PreviewState>)>,
+    cur: u64,
+    prev: u64,
+}
+
+impl App {
+    pub fn toggle_split(&mut self) {
+        if self.split.view.take().is_some() {
+            self.split.preview = None;
+            return;
+        }
+        let Some(doc) = self.doc() else { return };
+        let id = doc.id;
+        let prev = self.split.prev;
+        let other = self.docs.iter().find(|d| d.id == prev && d.id != id).or_else(|| self.docs.iter().find(|d| d.id != id)).map(|d| d.id);
+        if let Some(o) = other {
+            self.split.view = Some(Split::Doc(o));
+            self.split.right = false;
+        } else if doc.previewable().is_some() {
+            self.split.view = Some(Split::Preview);
+        } else {
+            self.say("Abre otro fichero para verlo al lado", true);
+        }
+    }
+
+    pub fn split_with(&mut self, i: usize) {
+        let Some(d) = self.docs.get(i) else { return };
+        if i == self.active {
+            return;
+        }
+        self.split.view = Some(Split::Doc(d.id));
+        self.split.right = false;
+    }
+
+    pub fn split_preview(&mut self) {
+        if self.split.view == Some(Split::Preview) {
+            self.split.view = None;
+            self.split.preview = None;
+        } else if self.doc().is_some_and(|d| d.previewable().is_some()) {
+            self.split.view = Some(Split::Preview);
+        }
+    }
+
+    /// Reparte el sitio del editor: el del fichero activo y, si la vista
+    /// está partida, el del otro. Dibuja sus cabeceras y la raya del medio.
+    pub fn split_rects(&mut self, ui: &mut Ui, full: Rect, lk: &Look) -> (Rect, Option<Rect>) {
+        let Some(active) = self.docs.get(self.active.min(self.docs.len().saturating_sub(1))) else {
+            self.split.view = None;
+            return (full, None);
+        };
+        let id = active.id;
+        if id != self.split.cur {
+            self.split.prev = self.split.cur;
+            self.split.cur = id;
+        }
+        // El otro panel no puede enseñar el mismo fichero, ni uno ya cerrado.
+        if let Some(Split::Doc(o)) = self.split.view {
+            if o == id {
+                let prev = self.split.prev;
+                self.split.view = self.docs.iter().any(|d| d.id == prev && d.id != id).then_some(Split::Doc(prev));
+            } else if !self.docs.iter().any(|d| d.id == o) {
+                self.split.view = None;
+            }
+        }
+        let Some(view) = self.split.view else { return (full, None) };
+        if full.width() < 320.0 {
+            return (full, None);
+        }
+        let t = &lk.t;
+        let s = lk.size;
+        if self.split.ratio <= 0.0 {
+            self.split.ratio = 0.5;
+        }
+        let right = view != Split::Preview && self.split.right;
+        let mid = (full.left() + full.width() * self.split.ratio).round();
+        let grip = Rect::from_min_max(pos2(mid - 3.0, full.top()), pos2(mid + 3.0, full.bottom()));
+        let r = ui.interact(grip, Id::unique("split-grip"), Sense::click_and_drag());
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if r.dragged() {
+            self.split.ratio = (self.split.ratio + r.drag_delta().x / full.width()).clamp(0.2, 0.8);
+        }
+        if r.double_clicked() {
+            self.split.ratio = 0.5;
+        }
+        let head_h = (s * 1.9).round();
+        let lrect = Rect::from_min_max(full.min, pos2(mid, full.bottom()));
+        let rrect = Rect::from_min_max(pos2(mid + 1.0, full.top()), full.max);
+        let (arect, orect) = if right { (rrect, lrect) } else { (lrect, rrect) };
+        let active_name = active.name.clone();
+        let other_name = match view {
+            Split::Doc(o) => self.docs.iter().find(|d| d.id == o).map(|d| d.name.clone()).unwrap_or_default(),
+            Split::Preview => format!("{} {active_name}", crate::i18n::tr("Vista previa de")),
+        };
+        let focused = self.focus == Focus::Editor;
+        for (rect, name, is_active) in [(arect, &active_name, true), (orect, &other_name, false)] {
+            let head = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + head_h));
+            let p = ui.painter_at(head);
+            p.rect_filled(head, 0.0, t.bg);
+            p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, t.border));
+            let on = is_active && focused;
+            if on {
+                p.rect_filled(Rect::from_min_size(head.left_bottom() - vec2(0.0, 2.0), vec2(head.width(), 2.0)), 0.0, t.accent);
+            }
+            let name = elide(&p, name, ui_bold(s * 0.95), head.width() - 50.0);
+            p.text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, name, if is_active { ui_bold(s * 0.95) } else { ui_font(s * 0.95) }, if on { t.fg } else { t.muted });
+            if !is_active {
+                let close = Rect::from_center_size(pos2(head.right() - 14.0, head.center().y), vec2(20.0, 20.0));
+                let resp = icon_button(ui, close, Id::unique("split-close"), Icon::Close, lk, false, true);
+                if resp.clicked() {
+                    self.actions.push(Action::ToggleSplit);
+                }
+                resp.on_hover_text(crate::i18n::tr("Cerrar la vista partida"));
+            }
+        }
+        ui.painter().vline(mid, full.y_range(), Stroke::new(1.0, if r.hovered() || r.dragged() { t.accent } else { t.border }));
+        let cut = |r: Rect| Rect::from_min_max(pos2(r.left(), r.top() + head_h), r.max);
+        (cut(arect), Some(cut(orect)))
+    }
+
+    /// El panel de al lado.
+    pub fn other_pane(&mut self, ui: &mut Ui, rect: Rect, lk: &Look, modal: bool) {
+        let Some(view) = self.split.view else { return };
+        let ctx = ui.ctx().clone();
+        let fs = self.settings.font_size;
+        let root = self.root.clone();
+        let mut clicked = false;
+        let mut link = None;
+        let mut action = None;
+        let mut swap = None;
+        ui.push_id("other-pane", |ui| match view {
+            Split::Preview => {
+                let Some(doc) = self.docs.get(self.active) else { return };
+                let Some(html) = doc.previewable() else {
+                    ui.painter().rect_filled(rect, 0.0, lk.t.surface);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Este fichero no tiene vista previa"), ui_font(lk.size), lk.t.muted);
+                    return;
+                };
+                if self.split.preview.as_ref().is_none_or(|(id, _)| *id != doc.id) {
+                    self.split.preview = Some((doc.id, Box::new(crate::preview::PreviewState::new(html))));
+                }
+                let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
+                let buf = &doc.buf;
+                if let Some((_, pv)) = self.split.preview.as_mut() {
+                    (_, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
+                }
+            }
+            Split::Doc(id) => {
+                let Some(idx) = self.docs.iter().position(|d| d.id == id) else { return };
+                let diags = self.docs[idx].path.as_ref().and_then(|p| self.code.diags.get(p)).map(|v| v.as_slice()).unwrap_or(&[]);
+                let doc = &mut self.docs[idx];
+                if let Some(dv) = doc.diff.as_mut() {
+                    (clicked, action) = dv.ui(ui, rect, lk, fs, !modal, false);
+                } else if let Some(img) = doc.image.as_mut() {
+                    clicked = img.ui(ui, rect, lk, !modal, 1.0);
+                } else if let Some(pdf) = doc.pdf.as_mut() {
+                    clicked = pdf.ui(ui, rect, lk, !modal, false);
+                } else if let Some(pv) = doc.preview.as_mut() {
+                    let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
+                    let buf = &doc.buf;
+                    (clicked, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
+                } else {
+                    let cx = EdCx {
+                        spell: None,
+                        breakpoints: None,
+                        exec: None,
+                        theme: &lk.t,
+                        syn: &self.syn,
+                        font_size: fs,
+                        focused: false,
+                        matches: &[],
+                        current: None,
+                        interactive: !modal,
+                        block: self.popup_rect,
+                        wrap: self.settings.wrap,
+                        margin: self.settings.margin,
+                guides: self.settings.indent_guides,
+                minimap: self.settings.minimap,
+                sticky: self.settings.sticky_header,
+                colors: self.settings.css_colors,
+                git: self.settings.git_gutter,
+                blame: None,
+                        diags,
+                    };
+                    let out = editor_ui(ui, rect, doc, &cx);
+                    clicked = out.clicked || out.context.is_some();
+                }
+                if clicked {
+                    swap = Some(idx);
+                }
+            }
+        });
+        if let Some(a) = action {
+            self.actions.push(a);
+        }
+        if let Some(url) = link {
+            self.actions.push(Action::OpenLink(url));
+        }
+        if let Some(idx) = swap {
+            // El teclado pasa a ese panel: los dos ficheros cambian de papel.
+            let old = self.docs[self.active].id;
+            self.active = idx;
+            self.split.view = Some(Split::Doc(old));
+            self.split.right = !self.split.right;
+            self.split.prev = old;
+            self.split.cur = self.docs[idx].id;
+            self.focus = Focus::Editor;
+            self.popup = None;
+            release_focus(&ctx);
+        }
+    }
+}

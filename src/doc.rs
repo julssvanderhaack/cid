@@ -1,0 +1,879 @@
+//! Un fichero abierto: su texto, de dónde vino, el cursor y la selección, y
+//! las órdenes de edición (como Xedit de SkyTermX).
+
+use crate::buffer::Buffer;
+use crate::syntax::{DocSyntax, Syntaxes};
+use std::path::{Path, PathBuf};
+
+pub const TAB_W: usize = 4;
+pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    None,
+    Type,
+    Del,
+    Other,
+}
+
+pub struct Doc {
+    pub id: u64,
+    pub buf: Buffer,
+    pub path: Option<PathBuf>,
+    pub name: String,
+    pub crlf: bool,
+    pub bom: bool,
+    pub latin1: bool,
+    pub indent: String,
+    pub caret: usize,
+    pub anchor: usize,
+    pub want_col: Option<usize>, // la columna (de pantalla) que ↑ ↓ mantienen
+    pub top: f32,                // desplazamiento, en píxeles
+    pub left: f32,
+    pub max_w: f32,
+    pub syn: DocSyntax,
+    pub reveal: bool, // llevar el cursor a la vista al dibujar
+    pub blink: f64,   // cuándo se movió el cursor por última vez
+    pub mtime: Option<std::time::SystemTime>,
+    /// Los demás cursores (cursor, ancla) de la edición en varias líneas.
+    pub extra: Vec<(usize, usize)>,
+    /// Dónde empezó una selección en columna (línea, columna de pantalla).
+    pub col_anchor: Option<(usize, usize)>,
+    /// Dejar la línea del cursor en el centro de la vista (al saltar a ella).
+    pub center: bool,
+    /// Con el ajuste de línea: en qué fila de pantalla empieza cada línea.
+    pub wrap: crate::editor::WrapMap,
+    /// Lo que no es texto: una imagen o un PDF, que se ven en lugar del editor.
+    pub image: Option<Box<crate::media::ImageView>>,
+    pub pdf: Option<Box<crate::media::PdfView>>,
+    /// Una nota (con formato), que se edita en lugar del texto.
+    pub note: Option<Box<crate::rich::NoteView>>,
+    /// La vista previa de un Markdown o un HTML, si está puesta.
+    pub preview: Option<Box<crate::preview::PreviewState>>,
+    /// Una comparación de dos textos, que se ve en lugar del editor.
+    pub diff: Option<Box<crate::diff::DiffView>>,
+    /// Una pestaña de paso (una versión antigua de git...): no se guarda ni se recuerda.
+    pub temp: bool,
+    /// Cerrar solos los paréntesis y las comillas (lo dicen los ajustes).
+    pub auto_pairs: bool,
+    /// Los pliegues y los marcadores.
+    pub folds: crate::fold::Folds,
+    /// La primera línea que tocó la última edición (para desplazar pliegues y marcadores).
+    pub edit_line: usize,
+    /// Zonas pulsables del editor, del último fotograma.
+    pub hot: Vec<(egui::Rect, crate::decor::Hot)>,
+    /// Lo de git: la versión de HEAD, los cambios y los conflictos.
+    pub git: crate::gitline::DocGit,
+    /// Si es la copia local de un fichero remoto: de dónde viene.
+    pub remote: Option<crate::remote::RemoteFile>,
+    last: Kind,
+}
+
+pub fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn class(c: char) -> u8 {
+    if c == '\n' {
+        3
+    } else if c.is_whitespace() {
+        0
+    } else if is_word(c) {
+        1
+    } else {
+        2
+    }
+}
+
+/// La columna de pantalla del carácter `col` de la línea (los tabuladores, a la siguiente de 4).
+pub fn disp_col(text: &str, col: usize) -> usize {
+    let mut d = 0;
+    for (i, c) in text.chars().enumerate() {
+        if i >= col {
+            break;
+        }
+        d += if c == '\t' { TAB_W - d % TAB_W } else { 1 };
+    }
+    d
+}
+
+/// El carácter de la línea que está en la columna de pantalla `dcol` (el más cercano).
+pub fn src_col(text: &str, dcol: usize) -> usize {
+    let mut d = 0;
+    for (i, c) in text.chars().enumerate() {
+        let w = if c == '\t' { TAB_W - d % TAB_W } else { 1 };
+        if d + w > dcol {
+            return if dcol - d > w / 2 { i + 1 } else { i };
+        }
+        d += w;
+    }
+    text.chars().count()
+}
+
+fn detect_indent(text: &str) -> String {
+    let (mut tabs, mut two, mut four) = (0, 0, 0);
+    for line in text.lines().take(400) {
+        if line.starts_with('\t') {
+            tabs += 1;
+        } else if line.starts_with("    ") {
+            four += 1;
+        } else if line.starts_with("  ") && !line.starts_with("   ") {
+            two += 1;
+        }
+    }
+    if tabs > two + four {
+        "\t".into()
+    } else if two > four {
+        "  ".into()
+    } else {
+        "    ".into()
+    }
+}
+
+impl Doc {
+    pub fn untitled(id: u64, n: usize, syn: &Syntaxes) -> Self {
+        Self::from_text(id, "", None, crate::i18n::tr(&format!("sin título {n}")).into_owned(), syn)
+    }
+
+    /// Un texto de paso, de solo lectura: una versión antigua, un parche...
+    pub fn scratch(id: u64, name: &str, text: &str, syn: &Syntaxes) -> Self {
+        let mut d = Self::from_text(id, text, None, name.to_string(), syn);
+        d.temp = true;
+        d
+    }
+
+    fn from_text(id: u64, text: &str, path: Option<PathBuf>, name: String, syn: &Syntaxes) -> Self {
+        let first = text.lines().next().unwrap_or("");
+        let syntax = syn.detect(&name, first);
+        Self {
+            id,
+            buf: Buffer::new(text),
+            path,
+            name,
+            crlf: false,
+            bom: false,
+            latin1: false,
+            indent: detect_indent(text),
+            caret: 0,
+            anchor: 0,
+            want_col: None,
+            top: 0.0,
+            left: 0.0,
+            max_w: 0.0,
+            syn: DocSyntax::new(syntax),
+            reveal: false,
+            blink: 0.0,
+            mtime: None,
+            extra: vec![],
+            col_anchor: None,
+            center: false,
+            wrap: Default::default(),
+            image: None,
+            note: None,
+            pdf: None,
+            preview: None,
+            diff: None,
+            temp: false,
+            auto_pairs: false,
+            folds: Default::default(),
+            edit_line: 0,
+            hot: Vec::new(),
+            git: Default::default(),
+            remote: None,
+            last: Kind::None,
+        }
+    }
+
+    /// Una imagen o un PDF: una pestaña que solo se mira.
+    pub fn media(id: u64, path: &Path, syn: &Syntaxes) -> Self {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut doc = Self::from_text(id, "", Some(path.to_path_buf()), name, syn);
+        doc.syn.set_syntax(syn.plain);
+        doc
+    }
+
+    pub fn is_media(&self) -> bool {
+        self.image.is_some() || self.pdf.is_some() || self.diff.is_some() || self.note.is_some()
+    }
+
+    /// El color de su pestaña: 0 código, 1 cabecera, 2 documento (PDF, HTML, Markdown, nota).
+    pub fn tab_kind(&self) -> usize {
+        if self.is_header() {
+            return 1;
+        }
+        let ext = self.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if self.pdf.is_some() || self.note.is_some() || matches!(ext.as_str(), "pdf" | "html" | "htm" | "xhtml" | "md" | "markdown" | "mdown" | "mkd") {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// Un fichero de cabecera (su pestaña es amarilla).
+    pub fn is_header(&self) -> bool {
+        // Por la ruta (las notas llevan su título como nombre) o, sin ella, por el nombre.
+        let ext = match self.path.as_ref().and_then(|p| p.extension()) {
+            Some(e) => e.to_string_lossy().to_lowercase(),
+            None => self.name.rsplit('.').next().unwrap_or("").to_lowercase(),
+        };
+        self.name.contains('.') && matches!(ext.as_str(), "h" | "hh" | "hpp" | "hxx" | "h++" | "inl")
+    }
+
+    /// Markdown o HTML: se puede ver además de leer.
+    pub fn previewable(&self) -> Option<bool> {
+        if self.is_media() {
+            return None;
+        }
+        // Por la ruta (las notas llevan su título como nombre) o, sin ella, por el nombre.
+        let ext = match self.path.as_ref().and_then(|p| p.extension()) {
+            Some(e) => e.to_string_lossy().to_lowercase(),
+            None => self.name.rsplit('.').next().unwrap_or("").to_lowercase(),
+        };
+        match ext.as_str() {
+            "md" | "markdown" | "mdown" | "mkd" => Some(false),
+            "html" | "htm" | "xhtml" => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn open(id: u64, path: &Path, syn: &Syntaxes) -> Result<Self, String> {
+        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_BYTES {
+            return Err("el fichero es demasiado grande (más de 64 MB)".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        if bytes.contains(&0) {
+            return Err("no es un fichero de texto (tiene bytes nulos)".into());
+        }
+        let (bom, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            Some(rest) => (true, rest),
+            None => (false, &bytes[..]),
+        };
+        let (mut text, latin1) = match std::str::from_utf8(body) {
+            Ok(s) => (s.to_string(), false),
+            Err(_) => (body.iter().map(|&b| b as char).collect(), true),
+        };
+        let crlf = text.contains("\r\n");
+        if text.contains('\r') {
+            text = text.replace("\r\n", "\n").replace('\r', "\n");
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut doc = Self::from_text(id, &text, Some(path.to_path_buf()), name, syn);
+        doc.crlf = crlf;
+        doc.bom = bom;
+        doc.latin1 = latin1;
+        doc.mtime = meta.modified().ok();
+        Ok(doc)
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        let path = self.path.clone().ok_or("sin nombre")?;
+        let mut text = self.buf.text();
+        if self.crlf {
+            text = text.replace('\n', "\r\n");
+        }
+        let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 3);
+        if self.bom {
+            bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        if self.latin1 && text.chars().all(|c| (c as u32) < 256) {
+            bytes.extend(text.chars().map(|c| c as u8));
+        } else {
+            self.latin1 = false;
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        self.buf.mark_saved();
+        self.buf.break_group();
+        self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Ok(())
+    }
+
+    pub fn set_path(&mut self, path: PathBuf, syn: &Syntaxes) {
+        self.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let first = self.buf.line_text(0);
+        let s = syn.detect(&self.name, &first);
+        if s != self.syn.syntax {
+            self.syn.set_syntax(s);
+        }
+        self.path = Some(path);
+    }
+
+    // ---- la selección ----------------------------------------------------
+
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        (self.caret != self.anchor).then(|| (self.caret.min(self.anchor), self.caret.max(self.anchor)))
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.selection().map(|(a, b)| self.buf.slice(a, b))
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = self.buf.len_chars();
+        self.moved();
+    }
+
+    pub fn word_at(&self, pos: usize) -> (usize, usize) {
+        let (line, _) = self.buf.line_col(pos);
+        let (ls, le) = (self.buf.line_start(line), self.buf.line_end(line));
+        let cls = match self.buf.char_at(pos) {
+            Some(c) if pos < le => class(c),
+            _ => match pos.checked_sub(1).and_then(|p| self.buf.char_at(p)) {
+                Some(c) if pos > ls => class(c),
+                _ => return (pos, pos),
+            },
+        };
+        let (mut a, mut b) = (pos, pos);
+        while a > ls && self.buf.char_at(a - 1).map(class) == Some(cls) {
+            a -= 1;
+        }
+        while b < le && self.buf.char_at(b).map(class) == Some(cls) {
+            b += 1;
+        }
+        (a, b)
+    }
+
+    pub fn select_word(&mut self, pos: usize) {
+        let (a, b) = self.word_at(pos);
+        self.anchor = a;
+        self.caret = b;
+        self.moved();
+    }
+
+    pub fn select_line(&mut self, pos: usize) {
+        let line = self.buf.line_of(pos);
+        self.anchor = self.buf.line_start(line);
+        self.caret = if line + 1 < self.buf.len_lines() { self.buf.line_start(line + 1) } else { self.buf.line_end(line) };
+        self.moved();
+    }
+
+    /// Lo que hay antes del cursor de la palabra que se está escribiendo.
+    pub fn word_prefix(&self) -> (usize, String) {
+        let ls = self.buf.line_start(self.buf.line_of(self.caret));
+        let mut a = self.caret;
+        while a > ls && self.buf.char_at(a - 1).is_some_and(is_word) {
+            a -= 1;
+        }
+        (a, self.buf.slice(a, self.caret))
+    }
+
+    // ---- moverse -----------------------------------------------------------
+
+    fn moved(&mut self) {
+        self.extra.clear();
+        self.want_col = None;
+        self.reveal = true;
+        self.buf.break_group();
+        self.last = Kind::None;
+    }
+
+    pub fn set_caret(&mut self, pos: usize, extend: bool) {
+        self.caret = pos.min(self.buf.len_chars());
+        if !extend {
+            self.anchor = self.caret;
+        }
+        self.moved();
+    }
+
+    pub fn goto_line(&mut self, line: usize) {
+        let line = line.min(self.buf.len_lines().saturating_sub(1));
+        self.set_caret(self.buf.line_start(line), false);
+    }
+
+    fn word_left(&self, mut p: usize) -> usize {
+        while p > 0 && self.buf.char_at(p - 1).map(class) == Some(0) {
+            p -= 1;
+        }
+        if p > 0 {
+            let cls = self.buf.char_at(p - 1).map(class);
+            if cls == Some(3) {
+                return p - 1;
+            }
+            while p > 0 && self.buf.char_at(p - 1).map(class) == cls {
+                p -= 1;
+            }
+        }
+        p
+    }
+
+    fn word_right(&self, mut p: usize) -> usize {
+        let n = self.buf.len_chars();
+        if p < n {
+            let cls = self.buf.char_at(p).map(class);
+            if cls == Some(3) {
+                return p + 1;
+            }
+            while p < n && self.buf.char_at(p).map(class) == cls && cls != Some(0) {
+                p += 1;
+            }
+        }
+        while p < n && self.buf.char_at(p).map(class) == Some(0) {
+            p += 1;
+        }
+        p
+    }
+
+    pub fn move_h(&mut self, right: bool, word: bool, extend: bool) {
+        let pos = match self.selection() {
+            Some((a, b)) if !extend && !word => {
+                if right {
+                    b
+                } else {
+                    a
+                }
+            }
+            _ => {
+                if word {
+                    if right {
+                        self.word_right(self.caret)
+                    } else {
+                        self.word_left(self.caret)
+                    }
+                } else if right {
+                    (self.caret + 1).min(self.buf.len_chars())
+                } else {
+                    self.caret.saturating_sub(1)
+                }
+            }
+        };
+        self.set_caret(pos, extend);
+    }
+
+    pub fn move_v(&mut self, delta: isize, extend: bool) {
+        let (line, col) = self.buf.line_col(self.caret);
+        let want = self.want_col.unwrap_or_else(|| disp_col(&self.buf.line_text(line), col));
+        let last = self.buf.len_lines() as isize - 1;
+        let mut target = (line as isize + delta).clamp(0, last) as usize;
+        // Lo plegado se salta.
+        if !self.folds.hidden.is_empty() {
+            target = self.skip_hidden(target, delta > 0);
+            if self.is_hidden(target) {
+                target = line;
+            }
+        }
+        let pos = if target == line && delta < 0 && line == 0 {
+            0
+        } else if target == line && delta > 0 {
+            self.buf.line_end(line)
+        } else {
+            self.buf.line_start(target) + src_col(&self.buf.line_text(target), want)
+        };
+        self.set_caret(pos, extend);
+        self.want_col = Some(want);
+    }
+
+    /// Inicio: primero a lo que no es espacio, y luego al principio.
+    pub fn home(&mut self, extend: bool) {
+        let (line, col) = self.buf.line_col(self.caret);
+        let text = self.buf.line_text(line);
+        let first = text.chars().take_while(|c| c.is_whitespace()).count();
+        let to = if col == first { 0 } else { first };
+        self.set_caret(self.buf.line_start(line) + to, extend);
+    }
+
+    pub fn end(&mut self, extend: bool) {
+        let line = self.buf.line_of(self.caret);
+        self.set_caret(self.buf.line_end(line), extend);
+    }
+
+    // ---- editar ------------------------------------------------------------
+
+    fn edited(&mut self) {
+        self.extra.clear();
+        self.want_col = None;
+        self.reveal = true;
+        if self.buf.touched != usize::MAX {
+            self.edit_line = self.buf.touched;
+            self.syn.invalidate(self.buf.touched);
+            self.buf.touched = usize::MAX;
+        }
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        match self.selection() {
+            Some((a, b)) => {
+                self.buf.delete(a, b);
+                self.caret = a;
+                self.anchor = a;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Lo que se teclea: seguido, es un solo paso de deshacer (hasta el espacio).
+    pub fn type_text(&mut self, text: &str) {
+        let space = text.chars().all(|c| c.is_whitespace());
+        if self.last != Kind::Type || self.selection().is_some() || space {
+            self.buf.break_group();
+        }
+        self.delete_selection();
+        self.caret = self.buf.insert(self.caret, text);
+        self.anchor = self.caret;
+        self.last = if space { Kind::Other } else { Kind::Type };
+        self.edited();
+    }
+
+    /// Pegar u otro texto de una vez: un paso propio.
+    pub fn insert_text(&mut self, text: &str) {
+        self.buf.break_group();
+        self.delete_selection();
+        self.caret = self.buf.insert(self.caret, text);
+        self.anchor = self.caret;
+        self.buf.break_group();
+        self.last = Kind::Other;
+        self.edited();
+    }
+
+    /// Cambia [start, end) por `text`, dentro del paso de deshacer abierto.
+    pub fn replace_range(&mut self, start: usize, end: usize, text: &str) {
+        self.buf.delete(start, end);
+        self.caret = self.buf.insert(start, text);
+        self.anchor = self.caret;
+        self.last = Kind::Other;
+        self.edited();
+    }
+
+    pub fn backspace(&mut self, word: bool) {
+        if self.last != Kind::Del {
+            self.buf.break_group();
+        }
+        if !self.delete_selection() {
+            if self.caret == 0 {
+                return;
+            }
+            let mut from = if word { self.word_left(self.caret) } else { self.caret - 1 };
+            // Una sangría de espacios se quita entera.
+            if !word && self.indent != "\t" {
+                let (line, col) = self.buf.line_col(self.caret);
+                let n = self.indent.len();
+                let text = self.buf.line_text(line);
+                if col > 0 && col % n == 0 && text.chars().take(col).all(|c| c == ' ') {
+                    from = self.caret - n;
+                }
+            }
+            self.buf.delete(from, self.caret);
+            self.caret = from;
+            self.anchor = from;
+        }
+        self.last = Kind::Del;
+        self.edited();
+    }
+
+    pub fn delete_forward(&mut self, word: bool) {
+        if self.last != Kind::Del {
+            self.buf.break_group();
+        }
+        if !self.delete_selection() {
+            let to = if word { self.word_right(self.caret) } else { (self.caret + 1).min(self.buf.len_chars()) };
+            self.buf.delete(self.caret, to);
+        }
+        self.last = Kind::Del;
+        self.edited();
+    }
+
+    /// Intro, con la sangría de la línea (y una más tras lo que abre un bloque).
+    pub fn newline(&mut self) {
+        self.buf.break_group();
+        self.delete_selection();
+        let (line, col) = self.buf.line_col(self.caret);
+        let text = self.buf.line_text(line);
+        let mut ins = String::from("\n");
+        ins.extend(text.chars().take(col).take_while(|c| *c == ' ' || *c == '\t'));
+        let before = text.chars().take(col).collect::<String>();
+        if matches!(before.trim_end().chars().last(), Some('{' | '[' | '(' | ':')) && col >= before.trim_end().chars().count() {
+            ins.push_str(&self.indent);
+        }
+        self.caret = self.buf.insert(self.caret, &ins);
+        self.anchor = self.caret;
+        self.buf.break_group();
+        self.last = Kind::Other;
+        self.edited();
+    }
+
+    /// Tab y Mayús+Tab: con varias líneas elegidas las sangra o les quita una sangría.
+    pub fn tab(&mut self, shift: bool) {
+        let (a, b) = self.selection().unwrap_or((self.caret, self.caret));
+        let (la, lb) = (self.buf.line_of(a), self.buf.line_of(b));
+        if la == lb && !shift {
+            let ind = if self.indent == "\t" {
+                "\t".to_string()
+            } else {
+                let (line, col) = self.buf.line_col(a);
+                let d = disp_col(&self.buf.line_text(line), col);
+                let n = self.indent.len();
+                " ".repeat(n - d % n)
+            };
+            self.insert_text(&ind);
+            return;
+        }
+        self.buf.break_group();
+        // No cuenta la última línea si la selección acaba en su principio.
+        let lb = if lb > la && b == self.buf.line_start(lb) { lb - 1 } else { lb };
+        let (mut caret, mut anchor) = (self.caret, self.anchor);
+        for line in (la..=lb).rev() {
+            let ls = self.buf.line_start(line);
+            if shift {
+                let text = self.buf.line_text(line);
+                let n = if text.starts_with('\t') {
+                    1
+                } else {
+                    text.chars().take(self.indent.len().max(1)).take_while(|c| *c == ' ').count()
+                };
+                if n > 0 {
+                    self.buf.delete(ls, ls + n);
+                    let fix = |p: usize| if p > ls { p - n.min(p - ls) } else { p };
+                    caret = fix(caret);
+                    anchor = fix(anchor);
+                }
+            } else if self.buf.line_len(line) > 0 {
+                let n = self.indent.chars().count();
+                self.buf.insert(ls, &self.indent.clone());
+                let fix = |p: usize| if p >= ls && !(p == ls && la != lb && p == a) { p + n } else { p };
+                caret = fix(caret);
+                anchor = fix(anchor);
+            }
+        }
+        self.caret = caret.min(self.buf.len_chars());
+        self.anchor = anchor.min(self.buf.len_chars());
+        self.buf.break_group();
+        self.last = Kind::Other;
+        self.edited();
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(p) = self.buf.undo() {
+            self.caret = p;
+            self.anchor = p;
+            self.last = Kind::None;
+            self.edited();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(p) = self.buf.redo() {
+            self.caret = p;
+            self.anchor = p;
+            self.last = Kind::None;
+            self.edited();
+        }
+    }
+
+    /// Corta la selección (o nada); devuelve lo cortado.
+    pub fn cut(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        self.buf.break_group();
+        self.delete_selection();
+        self.buf.break_group();
+        self.last = Kind::Other;
+        self.edited();
+        Some(text)
+    }
+
+    // ---- varios cursores ----------------------------------------------------
+
+    pub fn multi(&self) -> bool {
+        !self.extra.is_empty()
+    }
+
+    /// Todos los cursores (cursor, ancla); el primero es el principal.
+    pub fn cursors(&self) -> Vec<(usize, usize)> {
+        let n = self.buf.len_chars();
+        let mut v = vec![(self.caret.min(n), self.anchor.min(n))];
+        v.extend(self.extra.iter().map(|(c, a)| ((*c).min(n), (*a).min(n))));
+        v
+    }
+
+    pub fn single_cursor(&mut self) {
+        self.extra.clear();
+        self.col_anchor = None;
+    }
+
+    /// Hace `f` en cada cursor, de abajo arriba, como un solo paso de deshacer.
+    pub fn each(&mut self, mut f: impl FnMut(&mut Doc)) {
+        let mut cs: Vec<(usize, usize, bool)> = self.cursors().into_iter().enumerate().map(|(i, (c, a))| (c, a, i == 0)).collect();
+        cs.sort_by_key(|c| std::cmp::Reverse(c.0.min(c.1)));
+        self.buf.break_group();
+        self.buf.hold = true;
+        let mut done: Vec<(usize, usize, bool)> = Vec::with_capacity(cs.len());
+        for (c, a, primary) in cs {
+            let before = self.buf.len_chars() as isize;
+            self.caret = c;
+            self.anchor = a;
+            f(self);
+            let d = self.buf.len_chars() as isize - before;
+            if d != 0 {
+                for x in done.iter_mut() {
+                    x.0 = (x.0 as isize + d).max(0) as usize;
+                    x.1 = (x.1 as isize + d).max(0) as usize;
+                }
+            }
+            done.push((self.caret, self.anchor, primary));
+        }
+        self.buf.hold = false;
+        self.buf.break_group();
+        self.set_cursors(done);
+    }
+
+    /// Pone los cursores, sin repetir los que caen en el mismo sitio.
+    fn set_cursors(&mut self, mut cs: Vec<(usize, usize, bool)>) {
+        cs.sort_by_key(|c| (c.0, !c.2));
+        cs.dedup_by(|b, a| {
+            if a.0 == b.0 {
+                a.2 |= b.2;
+                true
+            } else {
+                false
+            }
+        });
+        let pi = cs.iter().position(|c| c.2).unwrap_or(0);
+        let p = cs.remove(pi);
+        self.caret = p.0;
+        self.anchor = p.1;
+        self.extra = cs.into_iter().map(|c| (c.0, c.1)).collect();
+        self.reveal = true;
+    }
+
+    /// Otro cursor en la línea de abajo (o de arriba), en la misma columna.
+    pub fn add_cursor_v(&mut self, down: bool) {
+        let (line, col) = self.buf.line_col(self.caret);
+        let last = self.buf.len_lines() - 1;
+        if (down && line >= last) || (!down && line == 0) {
+            return;
+        }
+        let dcol = self.want_col.unwrap_or_else(|| disp_col(&self.buf.line_text(line), col));
+        let target = if down { line + 1 } else { line - 1 };
+        let pos = self.buf.line_start(target) + src_col(&self.buf.line_text(target), dcol);
+        let mut cs: Vec<(usize, usize, bool)> = self.cursors().into_iter().map(|(c, a)| (c, a, false)).collect();
+        // Volver sobre el anterior lo quita.
+        if let Some(i) = cs.iter().skip(1).position(|c| c.0 == pos) {
+            cs.remove(0);
+            cs[i].2 = true;
+        } else {
+            cs.push((pos, pos, true));
+        }
+        self.set_cursors(cs);
+        self.want_col = Some(dcol);
+    }
+
+    /// Otro cursor donde se ha hecho Alt+clic.
+    pub fn add_cursor_at(&mut self, pos: usize) {
+        let mut cs: Vec<(usize, usize, bool)> = self.cursors().into_iter().map(|(c, a)| (c, a, false)).collect();
+        cs.push((pos, pos, true));
+        self.set_cursors(cs);
+        let (line, col) = self.buf.line_col(pos);
+        self.col_anchor = Some((line, disp_col(&self.buf.line_text(line), col)));
+    }
+
+    /// La selección en columna, de donde empezó a (línea, columna de pantalla).
+    pub fn column_select(&mut self, line: usize, dcol: usize) {
+        let Some((l0, d0)) = self.col_anchor else { return };
+        let (from, to) = (l0.min(line), l0.max(line).min(self.buf.len_lines() - 1));
+        let mut cs = Vec::new();
+        for l in from..=to {
+            let text = self.buf.line_text(l);
+            let ls = self.buf.line_start(l);
+            let (a, c) = (ls + src_col(&text, d0), ls + src_col(&text, dcol));
+            cs.push((c, a, l == line));
+        }
+        if !cs.iter().any(|c| c.2) {
+            if let Some(c) = cs.last_mut() {
+                c.2 = true;
+            }
+        }
+        self.set_cursors(cs);
+    }
+
+    /// Lo elegido por todos los cursores, una línea por cada uno.
+    pub fn selected_all(&self) -> Option<String> {
+        let mut cs = self.cursors();
+        cs.sort_by_key(|c| c.0.min(c.1));
+        let parts: Vec<String> = cs.iter().filter(|(c, a)| c != a).map(|(c, a)| self.buf.slice(*c.min(a), *c.max(a))).collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
+
+    /// Pegar con varios cursores: una línea en cada uno si hay tantas como cursores.
+    pub fn paste_multi(&mut self, text: &str) {
+        let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+        let n = self.cursors().len();
+        if lines.len() == n && n > 1 {
+            let mut i = n;
+            self.each(|d| {
+                i -= 1;
+                d.insert_text(lines[i]);
+            });
+        } else {
+            self.each(|d| d.insert_text(text));
+        }
+    }
+
+    /// Inserta un esqueleto de código con la sangría de la línea; `$0` marca
+    /// dónde queda el cursor.
+    pub fn insert_snippet(&mut self, body: &str) {
+        self.single_cursor();
+        let (line, col) = self.buf.line_col(self.caret.min(self.anchor));
+        let lead: String = self.buf.line_text(line).chars().take(col).take_while(|c| *c == ' ' || *c == '\t').collect();
+        let text = body.replace('\t', &self.indent).replace('\n', &format!("\n{lead}"));
+        let mark = text.find("$0");
+        let clean = text.replacen("$0", "", 1);
+        let start = self.caret.min(self.anchor);
+        self.insert_text(&clean);
+        if let Some(b) = mark {
+            let pos = start + clean[..b].chars().count();
+            self.set_caret(pos, false);
+        }
+    }
+
+    pub fn encoding(&self) -> &'static str {
+        if self.latin1 {
+            "Latin-1"
+        } else if self.bom {
+            "UTF-8 BOM"
+        } else {
+            "UTF-8"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_cursors() {
+        let syn = Syntaxes::new();
+        let mut d = Doc::from_text(1, "uno\ndos\ntres\n", None, "t.txt".into(), &syn);
+        d.set_caret(1, false);
+        d.add_cursor_v(true);
+        d.add_cursor_v(true);
+        assert_eq!(d.cursors().len(), 3);
+        d.each(|d| d.type_text("X"));
+        assert_eq!(d.buf.text(), "uXno\ndXos\ntXres\n");
+        assert_eq!(d.cursors().len(), 3);
+        d.each(|d| d.backspace(false));
+        assert_eq!(d.buf.text(), "uno\ndos\ntres\n");
+        // Todo lo anterior son dos pasos de deshacer.
+        d.each(|d| d.type_text("ab"));
+        d.undo();
+        assert_eq!(d.buf.text(), "uno\ndos\ntres\n");
+        // Una selección en columna.
+        d.set_caret(0, false);
+        d.add_cursor_at(1);
+        d.column_select(2, 3);
+        assert_eq!(d.selected_all().as_deref(), Some("no\nos\nre"));
+        d.paste_multi("1\n2\n3");
+        assert_eq!(d.buf.text(), "u1\nd2\nt3s\n");
+    }
+
+    #[test]
+    fn snippet_keeps_indent() {
+        let syn = Syntaxes::new();
+        let mut d = Doc::from_text(1, "    ", None, "t.c".into(), &syn);
+        d.set_caret(4, false);
+        d.insert_snippet("if ($0) {\n\t\n}");
+        assert_eq!(d.buf.text(), "    if () {\n        \n    }");
+        assert_eq!(d.caret, 8);
+    }
+}

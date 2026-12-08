@@ -170,6 +170,9 @@ pub enum Action {
     /// Ejecutar la prueba de esa línea (o la del cursor) / las del fichero.
     RunTest(Option<usize>),
     RunFileTests,
+    /// El historial de lo copiado / pegar uno de él.
+    PasteHistory,
+    PasteClip(String),
     /// Depurar con esta configuración (de launch.json), quizá tras una tarea.
     DebugWith(Box<crate::debug::DebugCfg>, Option<String>),
     DebugStop,
@@ -295,6 +298,8 @@ pub struct App {
     pub after_task: Option<Action>,
     /// Las pruebas del fichero y lo que han dado.
     pub tests: crate::testrun::Tests,
+    /// Lo último copiado (Ctrl+Alt+V).
+    pub clips: crate::cliphist::Clips,
     /// Lo copiado de una nota (texto, con su formato, y de qué carpeta).
     pub note_clip: Option<(String, Vec<crate::rich::model::Block>, PathBuf)>,
     /// Las tipografías del sistema cargadas para las notas, y si tienen cursiva propia.
@@ -433,6 +438,7 @@ impl App {
             compare_pick: None,
             after_task: None,
             tests: Default::default(),
+            clips: Default::default(),
             note_clip: None,
             note_fonts: vec![],
             note_font_italic: Default::default(),
@@ -1553,6 +1559,8 @@ impl App {
             Action::DebugStart(line) => self.start_debug(line, ctx),
             Action::RunTest(line) => self.run_test_at(line, ctx),
             Action::RunFileTests => self.run_file_tests(ctx),
+            Action::PasteHistory => self.paste_history(),
+            Action::PasteClip(s) => self.paste_clip(s, ctx),
             Action::DebugWith(cfg, before) => self.debug_with(*cfg, before, ctx),
             Action::DebugStop => self.stop_debug(),
             Action::DebugCmd(c) => self.debug_cmd(c),
@@ -2005,6 +2013,9 @@ impl App {
         }
         if ctrl && m.alt && !m.shift && key == Key::N {
             return Some(Action::NewWindow);
+        }
+        if ctrl && m.alt && !m.shift && key == Key::V && !term {
+            return Some(Action::PasteHistory);
         }
         if key == Key::F5 && ctrl && !term {
             return Some(Action::RunFile(if m.shift { crate::run::RunKind::PrimaryDebug } else { crate::run::RunKind::Primary }));

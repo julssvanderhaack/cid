@@ -28,6 +28,7 @@ impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         { let _t = crate::prof::t("begin_frame"); self.begin_frame(&ctx); }
+        self.clips_begin(&ctx);
         { let _t = crate::prof::t("apply_visuals"); self.apply_visuals(&ctx); }
         { let _t = crate::prof::t("window_state"); self.window_state(&ctx); }
         { let _t = crate::prof::t("poll_lsp"); self.poll_lsp(); }
@@ -148,6 +149,7 @@ impl App {
         for a in std::mem::take(&mut self.actions) {
             self.run(a, &ctx);
         }
+        self.clips_end(&ctx);
         self.own_keys = self.menu.is_none() && self.dialog.is_none() && ctx.memory(|m| m.focused().is_none());
     }
 
@@ -1587,6 +1589,7 @@ impl App {
                         MenuItem::new("Cortar", "Ctrl+X", Action::Cut).sep().enabled(sel),
                         MenuItem::new("Copiar", "Ctrl+C", Action::Copy).enabled(sel),
                         MenuItem::new("Pegar", "Ctrl+V", Action::Paste),
+                        MenuItem::new("Pegar del historial…", "Ctrl+Alt+V", Action::PasteHistory).enabled(!self.clips.list.is_empty()),
                         MenuItem::new("Eliminar", "Supr", Action::Delete).enabled(sel),
                         MenuItem::new("Seleccionar todo", "Ctrl+A", Action::SelectAll).sep(),
                         MenuItem::new("Ir a la línea…", "Ctrl+G", Action::GotoLine),

@@ -37,6 +37,7 @@ pub static COMMANDS: &[Cmd] = cmds![
     ("Ventana nueva", "Ctrl+Alt+N", Action::NewWindow),
     ("Ajustes", "Ctrl+,", Action::Settings),
     ("Salir", "Ctrl+Q", Action::Quit),
+    ("Pegar del historial…", "Ctrl+Alt+V", Action::PasteHistory),
     ("Buscar", "Ctrl+F", Action::Find),
     ("Reemplazar", "Ctrl+H", Action::Replace),
     ("Buscar el siguiente", "F3", Action::FindNext),

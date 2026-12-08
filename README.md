@@ -169,6 +169,10 @@ ruta en `CID_JS_DEBUG`).
   seleccionado (extraer, reescribir…). Los **tipos deducidos** salen al final
   de la línea (se puede quitar en Ajustes). Sin LSP, la definición se busca en
   un índice del proyecto, y el autocompletado sugiere sus funciones.
+- **Historial de lo copiado** (`Ctrl+Alt+V`, o «Pegar del historial…» en
+  el menú del botón derecho): lo último que se ha copiado o cortado en Cid, y
+  lo pegado de fuera (hasta 20), para volver a pegarlo. Solo en memoria: no
+  se guarda en el disco.
 - **Herramientas de edición**, como las de gedit (menú Edición): comentar
   (`Ctrl+/`), subir y bajar líneas (`Alt+↑/↓`), borrar línea
   (`Ctrl+Shift+K`), unir, ordenar, quitar repetidas, mayúsculas / minúsculas
@@ -408,6 +412,7 @@ que quepa) y sus enlaces se abren con un clic.
 | Otro cursor | `Alt+clic`, `Ctrl+Alt+↑/↓` |
 | Ajustar las líneas largas | `Alt+Z` |
 | Vista previa (Markdown, HTML) | `Ctrl+Shift+V` |
+| Pegar del historial de lo copiado | `Ctrl+Alt+V` |
 | Buscar en el proyecto | `Ctrl+Shift+F` |
 | Ir a la definición / declaración / usos; renombrar | `F12` / `Ctrl+F12` / `Shift+F12`; `F2` |
 | Ver la definición aquí | `Alt+F12` |
@@ -498,6 +503,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/tasks.rs` | Tareas, la salida y dar formato |
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
 | `src/spell.rs` | El corrector ortográfico |
+| `src/cliphist.rs` | El historial de lo copiado |
 | `src/print.rs` | Imprimir y exportar a HTML y PDF (y las notas, a Markdown) |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
 | `src/testrun.rs` | Las pruebas del fichero: encontrarlas, ejecutarlas y leer qué salió |

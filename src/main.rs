@@ -8,6 +8,7 @@ mod app;
 mod run;
 mod buffer;
 mod chrome;
+mod cliphist;
 mod code;
 mod complete;
 mod dialogs;

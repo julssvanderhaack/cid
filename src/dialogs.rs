@@ -406,6 +406,43 @@ impl App {
                             x += w + 10.0;
                         }
                         y += row_h;
+                        label(ui, y, "Botones de la ventana");
+                        {
+                            // Cada estilo con su muestra: los tres botones en pequeño.
+                            let mut x = x_ctl;
+                            let cur = self.settings.win_buttons.clone();
+                            for (code, name) in crate::winbtns::STYLES {
+                                let tw = text_w(ui.painter(), name, ui_bold(s));
+                                let w = tw + 30.0 + 100.0;
+                                let r = Rect::from_min_size(pos2(x, y), vec2(w, bh));
+                                let on = cur == code || (code == "cid" && !crate::winbtns::STYLES.iter().any(|(c, _)| *c == cur));
+                                if button(ui, r, id.with(("winbtn", code)), "", &lk, true, on).clicked() && !on {
+                                    self.settings.win_buttons = code.to_string();
+                                    changed = true;
+                                }
+                                let fg = if on { t.on_accent } else { t.fg };
+                                ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, name, ui_bold(s), fg);
+                                // La muestra, sobre una franja del color de la barra.
+                                let strip = Rect::from_min_max(pos2(r.right() - 104.0, r.top() + 4.0), pos2(r.right() - 6.0, r.bottom() - 4.0));
+                                let pp = ui.painter_at(strip);
+                                pp.rect_filled(strip, 3.0, t.bg);
+                                let sh = (strip.height() - 6.0).max(8.0);
+                                let rects = crate::winbtns::layout(code, strip, strip.top() + 3.0, sh);
+                                for (k, b) in [crate::winbtns::Btn::Close, crate::winbtns::Btn::Max, crate::winbtns::Btn::Min].into_iter().enumerate() {
+                                    crate::winbtns::draw(&pp, code, b, rects[k], false, false, &t, sh * 0.6, lk.radius);
+                                }
+                                x += w + 8.0;
+                                if x + 150.0 > rect.right() - 20.0 {
+                                    x = x_ctl;
+                                    y += bh + 8.0;
+                                }
+                            }
+                            if x != x_ctl {
+                                y += row_h;
+                            } else {
+                                y += row_h - bh - 8.0;
+                            }
+                        }
                         label(ui, y, "Botones de arriba");
                         let mut x = x_ctl;
                         for (code, name) in [("icon", "Solo icono"), ("text", "Solo texto"), ("both", "Icono y texto")] {

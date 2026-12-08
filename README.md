@@ -180,6 +180,8 @@ Python, `debugpy` (`pip install debugpy`).
   activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
   `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
   salida; `Ctrl+clic` los abre.
+- **Botones de la ventana** con el aspecto de GNOME, KDE, Windows 11,
+  Windows XP, Omarchy o el propio de Cid (Ajustes → Apariencia).
 - **Temas**: CWP, Roadster y Catppuccin Latte, con los mismos colores que en
   SkyTermX, y todos los de Omarchy (los de `~/.config/omarchy/themes` y los
   del sistema, de su `colors.toml`). Se eligen en un desplegable en Ajustes,

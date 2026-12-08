@@ -389,30 +389,26 @@ impl App {
             self.menu = Some(self.logo_menu(pos2(logo.left(), bar.bottom() + 2.0)));
         }
 
-        // A la derecha: F11, minimizar, maximizar y cerrar.
-        let bw = (h * 1.25).round();
-        let mut x = bar.right() - 4.0;
-        let win_btn = |ui: &mut Ui, x: &mut f32, id: &str, icon: Icon, danger: bool| -> bool {
-            let r = Rect::from_min_size(pos2(*x - bw, y), vec2(bw, h));
-            *x -= bw + 2.0;
+        // A la derecha: minimizar, maximizar y cerrar, con el estilo elegido.
+        use crate::winbtns::{self, Btn};
+        let wstyle = self.settings.win_buttons.clone();
+        let rects = winbtns::layout(&wstyle, bar, y, h);
+        let win_btn = |ui: &mut Ui, r: Rect, id: &str, b: Btn| -> bool {
             let resp = ui.interact(r, Id::unique(id), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(r, lk.radius.min(h * 0.5), if danger { t.red } else { t.raised });
-            }
-            let color = if resp.hovered() && danger { egui::Color32::WHITE } else { t.fg };
-            draw_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(s * 1.05, s * 1.05)), icon, color, color);
+            winbtns::draw(ui.painter(), &wstyle, b, r, resp.hovered(), resp.is_pointer_button_down_on(), t, s * 1.05, lk.radius);
             resp.clicked()
         };
-        if win_btn(ui, &mut x, "win-close", Icon::Close, true) {
+        if win_btn(ui, rects[0], "win-close", Btn::Close) {
             // Con más ventanas abiertas cierra solo esta; si no, es salir.
             self.actions.push(Action::CloseWindow);
         }
-        if win_btn(ui, &mut x, "win-max", if maximized { Icon::Restore } else { Icon::Maximize }, false) {
+        if win_btn(ui, rects[1], "win-max", if maximized { Btn::Restore } else { Btn::Max }) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
-        if win_btn(ui, &mut x, "win-min", Icon::Minimize, false) {
+        if win_btn(ui, rects[2], "win-min", Btn::Min) {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
+        let mut x = rects[2].left() - 2.0;
         x -= 8.0;
         // Junto al logo: Edición, guardar, deshacer y rehacer, y la vista.
         let (has, dirty, can_undo, can_redo, previewable, previewing, text) = match self.doc() {

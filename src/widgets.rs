@@ -56,8 +56,6 @@ pub enum Icon {
     ChevronRight,
     Close,
     Minimize,
-    Maximize,
-    Restore,
     Fullscreen,
     Plus,
     Play,
@@ -140,13 +138,6 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             line(at(-0.6, 0.6), at(0.6, -0.6));
         }
         Icon::Minimize => line(at(-0.65, 0.0), at(0.65, 0.0)),
-        Icon::Maximize => {
-            p.rect_stroke(Rect::from_min_max(at(-0.7, -0.7), at(0.7, 0.7)), 2.0, s, StrokeKind::Inside);
-        }
-        Icon::Restore => {
-            p.rect_stroke(Rect::from_min_max(at(-0.65, -0.35), at(0.35, 0.65)), 2.0, s, StrokeKind::Inside);
-            p.line(vec![at(-0.35, -0.35), at(-0.35, -0.65), at(0.65, -0.65), at(0.65, 0.35), at(0.35, 0.35)], s);
-        }
         Icon::Fullscreen => {
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 p.line(vec![at(sx * 0.7, sy * 0.25), at(sx * 0.7, sy * 0.7), at(sx * 0.25, sy * 0.7)], s);

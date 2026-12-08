@@ -28,6 +28,7 @@ mod fsutil;
 mod gestures;
 mod procs;
 mod prof;
+mod winbtns;
 mod git;
 mod gitline;
 mod i18n;

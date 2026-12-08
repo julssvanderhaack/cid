@@ -80,6 +80,8 @@ pub struct Settings {
     pub notes: bool,
     /// Los botones de la barra de arriba: "icon", "text" o "both".
     pub toolbar_style: String,
+    /// El aspecto de minimizar, maximizar y cerrar: cid, gnome, kde, win11, winxp u omarchy.
+    pub win_buttons: String,
     /// Qué pone F11 a pantalla completa: "window" (todo) o "editor" (solo el editor, la vista partida y la terminal).
     pub f11_mode: String,
     /// En «solo el editor», dejar también la barra del agente.
@@ -139,6 +141,7 @@ impl Default for Settings {
             debug_last: String::new(),
             notes: true,
             toolbar_style: "icon".into(),
+            win_buttons: "cid".into(),
             f11_mode: "window".into(),
             f11_agent: true,
             tab_colors: Default::default(),

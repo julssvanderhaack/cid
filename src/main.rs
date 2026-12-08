@@ -28,6 +28,7 @@ mod fsutil;
 mod gestures;
 mod procs;
 mod keys;
+mod launch;
 mod prof;
 mod tags;
 mod actions;

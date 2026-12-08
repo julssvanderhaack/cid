@@ -268,6 +268,15 @@ impl App {
         if let Some((title, cmd)) = self.output.last.clone() {
             items.push((format!("{} {title}\tF5", tr("Repetir:")), Action::RunTask(title, cmd)));
         }
+        // Las del proyecto (.cid/tareas.toml, .vscode/tasks.json) y sus lanzadores.
+        let file = self.doc().and_then(|d| d.path.clone());
+        for t in crate::launch::tasks(&self.root, file.as_deref()) {
+            items.push((format!("{}\t{}", t.name, t.cmd), Action::RunTask(t.name, t.cmd)));
+        }
+        for l in crate::launch::launches(&self.root, file.as_deref()) {
+            let hint = l.before.as_ref().map(|b| format!("{} {b}", tr("tras"))).unwrap_or_else(|| l.cfg.program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            items.push((format!("{} {}\t{hint}", tr("Depurar:"), l.cfg.name), Action::DebugWith(Box::new(l.cfg), l.before)));
+        }
         for (name, cmd) in detect(&self.root) {
             items.push((format!("{name}\t{cmd}"), Action::RunTask(name, cmd)));
         }
@@ -360,6 +369,23 @@ impl App {
         };
         self.show_output = true;
         self.term_open = true;
+    }
+
+    /// Un lanzador: primero su tarea (si la tiene) y, si sale bien, a depurar.
+    pub fn debug_with(&mut self, cfg: crate::debug::DebugCfg, before: Option<String>, ctx: &egui::Context) {
+        if let Some(name) = before {
+            let file = self.doc().and_then(|d| d.path.clone());
+            let all = crate::launch::tasks(&self.root, file.as_deref());
+            match all.into_iter().find(|t| t.name == name) {
+                Some(t) => {
+                    self.run_task(t.name, t.cmd, ctx);
+                    self.after_task = Some(Action::DebugWith(Box::new(cfg), None));
+                }
+                None => self.say(format!("{} «{name}»", tr("No está la tarea")), true),
+            }
+            return;
+        }
+        self.start_debug_cfg(cfg, ctx);
     }
 
     pub fn stop_task(&mut self) {

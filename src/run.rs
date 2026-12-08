@@ -98,7 +98,15 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
             }
             Some(p)
         }
-        "js" | "mjs" | "cjs" => script("node", format!("node {file}"), Some(("node inspect".into(), format!("node inspect {file}")))),
+        "js" | "mjs" | "cjs" => {
+            let mut p = script("node", format!("node {file}"), Some(("node inspect".into(), format!("node inspect {file}"))))?;
+            // Con js-debug, en el panel «Depurar» como Python.
+            if crate::debug::js_debug().is_some() {
+                p.debug = Some(("js-debug".into(), String::new()));
+                p.dap = Some(path.to_path_buf());
+            }
+            Some(p)
+        }
         "ts" if have("deno") => script("deno", format!("deno run {file}"), None),
         "pl" => script("perl", format!("perl {file}"), Some(("perl -d".into(), format!("perl -d {file}")))),
         "rb" => script("ruby", format!("ruby {file}"), have("rdbg").then(|| ("rdbg".into(), format!("rdbg {file}")))),
@@ -172,6 +180,12 @@ impl App {
                 items.push(MenuItem::new("Compilar y depurar", "Ctrl+Shift+F5", Action::RunFile(RunKind::BuildDebug)).sep());
                 items.push(MenuItem::new("Depurar con argumentos…", "", Action::AskDebug));
             }
+        }
+        // Los lanzadores de .vscode/launch.json.
+        let file = self.doc().and_then(|d| d.path.clone());
+        for (i, l) in crate::launch::launches(&self.root, file.as_deref()).into_iter().enumerate() {
+            let item = MenuItem::new(&format!("{} {}", tr("Depurar:"), l.cfg.name), "", Action::DebugWith(Box::new(l.cfg), l.before));
+            items.push(if i == 0 { item.sep() } else { item });
         }
         // Un Makefile en la carpeta del fichero o en la del proyecto.
         for d in [p.dir.clone(), self.root.clone()] {

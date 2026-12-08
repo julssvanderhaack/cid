@@ -1,7 +1,8 @@
-//! El depurador: un cliente DAP (Debug Adapter Protocol). Por defecto habla
-//! con `gdb -i dap` (C, C++, Ada, Fortran, Rust, Zig, Go…) y, para Python,
-//! con debugpy; el adaptador de los compilados se puede cambiar en Ajustes
-//! (p. ej. `lldb-dap`). Abajo, la consola de depuración evalúa expresiones
+//! El depurador: un cliente DAP (Debug Adapter Protocol). Habla con
+//! `gdb -i dap` o `lldb-dap` (C, C++, Ada, Fortran, Rust, Zig, Go…), con
+//! debugpy (Python) y con js-debug (JavaScript con Node, por TCP y con una
+//! sesión hija por programa); el adaptador de los compilados se puede cambiar
+//! en Ajustes. También arranca lo que diga `.vscode/launch.json`. Abajo, la consola de depuración evalúa expresiones
 //! (y, con gdb, acepta sus órdenes: `p x`, `bt`, `info locals`…). Los puntos de parada se ponen con F9 o
 //! pulsando a la izquierda del número de línea; al parar, el editor salta a la
 //! línea y abajo, en la pestaña «Depurar», están la pila, las variables y lo
@@ -15,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,10 +45,65 @@ pub struct VarRow {
     pub open: bool,
 }
 
+/// Con qué se depura.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DapKind {
+    Gdb,
+    Lldb,
+    Python,
+    Node,
+    /// La orden de un adaptador cualquiera (de Ajustes), que habla por stdio.
+    Custom(String),
+}
+
+/// Qué depurar y cómo (de F5, del botón de ejecutar o de launch.json).
+#[derive(Clone, Debug)]
+pub struct DebugCfg {
+    pub name: String,
+    pub kind: DapKind,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub stop_on_entry: bool,
+}
+
+/// El adaptador de lldb que haya: `lldb-dap` (antes `lldb-vscode`).
+pub fn lldb_dap() -> Option<&'static str> {
+    ["lldb-dap", "lldb-vscode"].into_iter().find(|t| have(t))
+}
+
+fn have(tool: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(tool).is_file()))
+}
+
+/// El servidor DAP de js-debug (`dapDebugServer.js`): en `CID_JS_DEBUG`, en
+/// `~/.local/share/cid/js-debug/` o donde lo deja Mason.
+pub fn js_debug() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CID_JS_DEBUG").map(PathBuf::from) {
+        let p = if p.is_dir() { p.join("src/dapDebugServer.js") } else { p };
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    [
+        data.join("cid/js-debug/src/dapDebugServer.js"),
+        data.join("cid/js-debug/js-debug/src/dapDebugServer.js"),
+        data.join("nvim/mason/packages/js-debug-adapter/js-debug/src/dapDebugServer.js"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
 pub struct Session {
-    child: Child,
-    stdin: ChildStdin,
+    /// El adaptador (las sesiones hijas de js-debug no tienen proceso propio).
+    child: Option<Child>,
+    out: Box<dyn Write + Send>,
     rx: Receiver<Value>,
+    /// js-debug: dónde escucha, para abrir las sesiones hijas.
+    port: Option<u16>,
     seq: i64,
     /// Lo pedido y aún sin respuesta: seq → (orden, dato).
     pending: HashMap<i64, (String, i64)>,
@@ -75,6 +131,8 @@ pub struct Debug {
     /// Los puntos de parada (líneas desde 0), por fichero.
     pub breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     pub session: Option<Session>,
+    /// js-debug: la sesión de arriba (la del adaptador), mientras se depura en su hija.
+    parent: Option<Session>,
     pub show: bool,
     /// La línea de la consola de depuración y lo ya escrito (↑ para recuperarlo).
     pub console: String,
@@ -139,10 +197,18 @@ impl Session {
     fn send(&mut self, cmd: &str, args: Value, tag: i64) -> i64 {
         self.seq += 1;
         let v = json!({"seq": self.seq, "type": "request", "command": cmd, "arguments": args});
-        let _ = self.stdin.write_all(&frame_msg(&v));
-        let _ = self.stdin.flush();
+        let _ = self.out.write_all(&frame_msg(&v));
+        let _ = self.out.flush();
         self.pending.insert(self.seq, (cmd.to_string(), tag));
         self.seq
+    }
+
+    /// La respuesta a algo que pide el adaptador (`startDebugging`…).
+    fn reply(&mut self, req: &Value, ok: bool) {
+        self.seq += 1;
+        let v = json!({"seq": self.seq, "type": "response", "request_seq": req["seq"], "command": req["command"], "success": ok});
+        let _ = self.out.write_all(&frame_msg(&v));
+        let _ = self.out.flush();
     }
 
     fn set_breakpoints(&mut self, path: &Path, lines: &BTreeSet<usize>) {
@@ -176,6 +242,52 @@ impl Session {
         if self.output.len() > 5000 {
             self.output.drain(..1000);
         }
+    }
+}
+
+/// Conecta con el adaptador que escucha en `port` (espera a que arranque).
+fn connect(port: u16) -> Option<std::net::TcpStream> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        if let Ok(s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s.set_nodelay(true);
+            return Some(s);
+        }
+        if std::time::Instant::now() > until {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+}
+
+impl Session {
+    fn new(child: Option<Child>, out: Box<dyn Write + Send>, rx: Receiver<Value>, port: Option<u16>, title: String, gdb: bool) -> Self {
+        Session {
+            child,
+            out,
+            rx,
+            port,
+            seq: 0,
+            pending: HashMap::new(),
+            state: State::Starting,
+            thread: 1,
+            frames: vec![],
+            frame_sel: 0,
+            vars: vec![],
+            output: vec![],
+            reason: String::new(),
+            title,
+            gdb,
+            partial: false,
+        }
+    }
+
+    fn initialize(&mut self, adapter_id: &str) {
+        self.send(
+            "initialize",
+            json!({"adapterID": adapter_id, "clientID": "cid", "clientName": "Cid", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsStartDebuggingRequest": true, "supportsVariableType": true}),
+            0,
+        );
     }
 }
 
@@ -238,8 +350,8 @@ impl App {
         self.dialog = Some(crate::dialogs::Dialog::prompt("Depurar el programa (y sus argumentos)", guess, crate::dialogs::PromptKind::Debug));
     }
 
+    /// F5 y el botón de ejecutar: el programa y sus argumentos en una línea.
     pub fn start_debug(&mut self, line: String, ctx: &egui::Context) {
-        self.stop_debug();
         let mut words = split_args(&line);
         if words.is_empty() {
             return;
@@ -247,41 +359,95 @@ impl App {
         self.settings.debug_last = line.clone();
         self.settings.save();
         let prog = words.remove(0);
-        let prog_path = if Path::new(&prog).is_absolute() { PathBuf::from(&prog) } else { self.root.join(&prog) };
-        if !prog_path.exists() {
-            self.say(format!("{} {}", tr("No existe"), prog_path.display()), true);
+        let program = if Path::new(&prog).is_absolute() { PathBuf::from(&prog) } else { self.root.join(&prog) };
+        let ext = program.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let kind = match ext.as_str() {
+            "py" | "pyw" => DapKind::Python,
+            "js" | "mjs" | "cjs" => DapKind::Node,
+            _ if !self.settings.debug_adapter.trim().is_empty() => DapKind::Custom(self.settings.debug_adapter.clone()),
+            _ if !have("gdb") && lldb_dap().is_some() => DapKind::Lldb,
+            _ => DapKind::Gdb,
+        };
+        // Python y Node, desde la carpeta del script; lo compilado, desde el proyecto.
+        let cwd = if matches!(kind, DapKind::Python | DapKind::Node) { program.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()) } else { self.root.clone() };
+        let name = Path::new(&prog).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(prog.clone());
+        self.start_debug_cfg(DebugCfg { name, kind, program, args: words, cwd, env: vec![], stop_on_entry: false }, ctx);
+    }
+
+    /// Arranca el adaptador que toca y le pide que lance el programa.
+    pub fn start_debug_cfg(&mut self, cfg: DebugCfg, ctx: &egui::Context) {
+        self.stop_debug();
+        if !cfg.program.exists() {
+            self.say(format!("{} {}", tr("No existe"), cfg.program.display()), true);
             return;
         }
-        // Python, con debugpy; lo demás, con gdb (o el adaptador de Ajustes).
-        let ext = prog_path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let python = matches!(ext.as_str(), "py" | "pyw");
-        let adapter = if python {
-            match debugpy() {
-                Some(py) => format!("{py} -m debugpy.adapter"),
+        let env_map: serde_json::Map<String, Value> = cfg.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+        let (adapter, launch) = match &cfg.kind {
+            DapKind::Python => match debugpy() {
+                Some(py) => (
+                    format!("{py} -m debugpy.adapter"),
+                    json!({"type": "python", "request": "launch", "program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "env": env_map, "stopOnEntry": cfg.stop_on_entry, "console": "internalConsole", "justMyCode": true, "redirectOutput": true}),
+                ),
                 None => {
                     self.say(tr("Para depurar Python hace falta debugpy (pip install debugpy)").into_owned(), true);
                     return;
                 }
-            }
-        } else if self.settings.debug_adapter.trim().is_empty() {
-            "gdb -q -i dap".to_string()
-        } else {
-            self.settings.debug_adapter.clone()
+            },
+            DapKind::Node => match (js_debug(), have("node")) {
+                (Some(js), true) => (
+                    format!("node {}", crate::run::q(&js)),
+                    json!({"type": "pwa-node", "request": "launch", "name": cfg.name, "program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "env": env_map, "stopOnEntry": cfg.stop_on_entry, "console": "internalConsole", "outputCapture": "std"}),
+                ),
+                (_, false) => {
+                    self.say(tr("Para depurar JavaScript hace falta Node").into_owned(), true);
+                    return;
+                }
+                (None, true) => {
+                    self.say(tr("Para depurar JavaScript hace falta js-debug: el «js-debug-dap» de github.com/microsoft/vscode-js-debug/releases, descomprimido en ~/.local/share/cid/js-debug").into_owned(), true);
+                    return;
+                }
+            },
+            DapKind::Lldb => match lldb_dap() {
+                Some(l) => {
+                    let env: Vec<String> = cfg.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    (l.to_string(), json!({"program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "env": env, "stopOnEntry": cfg.stop_on_entry}))
+                }
+                None => {
+                    self.say(tr("Para depurar con lldb hace falta lldb-dap (en el paquete lldb)").into_owned(), true);
+                    return;
+                }
+            },
+            DapKind::Gdb => ("gdb -q -i dap".to_string(), {
+                let mut a = launch_args(&cfg.program.to_string_lossy(), &cfg.args, &cfg.cwd);
+                a["env"] = Value::Object(env_map);
+                a["stopOnEntry"] = cfg.stop_on_entry.into();
+                a
+            }),
+            DapKind::Custom(cmd) => (cmd.clone(), {
+                let mut a = launch_args(&cfg.program.to_string_lossy(), &cfg.args, &cfg.cwd);
+                a["env"] = Value::Object(env_map);
+                a["stopOnEntry"] = cfg.stop_on_entry.into();
+                a
+            }),
         };
-        let cwd = if python { prog_path.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()) } else { self.root.clone() };
+        let node = cfg.kind == DapKind::Node;
         let mut aw = split_args(&adapter);
         let bin = aw.remove(0);
-        let mut child = match crate::procs::own_group(&mut Command::new(&bin)).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        // js-debug escucha en un puerto (libre) en vez de hablar por stdio.
+        let port = if node { std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()) } else { None };
+        if let Some(p) = port {
+            aw.push(p.to_string());
+            aw.push("127.0.0.1".into());
+        }
+        let mut cmd = Command::new(&bin);
+        crate::procs::own_group(&mut cmd).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 self.say(format!("{bin}: {e}"), true);
                 return;
             }
         };
-        let (tx, rx) = channel();
-        let out = child.stdout.take().unwrap();
-        let c2 = ctx.clone();
-        std::thread::spawn(move || read_loop(out, tx, c2));
         if let Some(err) = child.stderr.take() {
             std::thread::spawn(move || {
                 for l in BufReader::new(err).lines().map_while(Result::ok) {
@@ -289,48 +455,57 @@ impl App {
                 }
             });
         }
-        let stdin = child.stdin.take().unwrap();
-        let mut s = Session {
-            child,
-            stdin,
-            rx,
-            seq: 0,
-            pending: HashMap::new(),
-            state: State::Starting,
-            thread: 1,
-            frames: vec![],
-            frame_sel: 0,
-            vars: vec![],
-            output: vec![],
-            reason: String::new(),
-            title: Path::new(&prog).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(prog.clone()),
-            gdb: bin.contains("gdb"),
-            partial: false,
+        let (tx, rx) = channel();
+        let out: Box<dyn Write + Send> = match port {
+            Some(p) => {
+                // Lo que dice al arrancar no importa; se lee para que no se llene.
+                if let Some(o) = child.stdout.take() {
+                    std::thread::spawn(move || for _ in BufReader::new(o).lines().map_while(Result::ok) {});
+                }
+                match connect(p) {
+                    Some(stream) => {
+                        let r = stream.try_clone().expect("socket");
+                        let c2 = ctx.clone();
+                        std::thread::spawn(move || read_loop(r, tx, c2));
+                        Box::new(stream)
+                    }
+                    None => {
+                        crate::procs::kill_tree(&mut child);
+                        self.say(tr("js-debug no ha arrancado").into_owned(), true);
+                        return;
+                    }
+                }
+            }
+            None => {
+                let o = child.stdout.take().unwrap();
+                let c2 = ctx.clone();
+                std::thread::spawn(move || read_loop(o, tx, c2));
+                Box::new(child.stdin.take().unwrap())
+            }
         };
+        let gdb = cfg.kind == DapKind::Gdb || matches!(&cfg.kind, DapKind::Custom(c) if c.contains("gdb"));
+        let mut s = Session::new(Some(child), out, rx, port, cfg.name.clone(), gdb);
         // La ruta, corta: dentro del proyecto, relativa; si no, con «~».
-        let shown = prog_path.strip_prefix(&self.root).map(|p| p.display().to_string()).unwrap_or_else(|_| crate::chrome::short_path(&prog_path.to_string_lossy()));
+        let shown = cfg.program.strip_prefix(&self.root).map(|p| p.display().to_string()).unwrap_or_else(|_| crate::chrome::short_path(&cfg.program.to_string_lossy()));
         s.say(&format!("{} {shown} ({bin})", tr("Depurando")), false);
-        s.send("initialize", json!({"adapterID": "cid", "clientID": "cid", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path"}), 0);
-        let args = if python {
-            json!({"type": "python", "request": "launch", "program": prog_path, "args": words, "cwd": cwd, "console": "internalConsole", "justMyCode": true, "redirectOutput": true})
-        } else {
-            launch_args(&prog_path.to_string_lossy(), &words, &cwd)
-        };
-        s.send("launch", args, 0);
+        s.initialize(if node { "pwa-node" } else { "cid" });
+        s.send("launch", launch, 0);
         self.debug.session = Some(s);
         self.debug.show = true;
         self.term_open = true;
     }
 
     pub fn stop_debug(&mut self) {
-        if let Some(mut s) = self.debug.session.take() {
+        for mut s in [self.debug.session.take(), self.debug.parent.take()].into_iter().flatten() {
             if s.state != State::Ended {
                 s.send("disconnect", json!({"terminateDebuggee": true}), 0);
             }
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                crate::procs::kill_tree(&mut s.child);
-                let _ = s.child.wait();
+                if let Some(c) = s.child.as_mut() {
+                    crate::procs::kill_tree(c);
+                    let _ = c.wait();
+                }
             });
         }
     }
@@ -425,6 +600,25 @@ impl App {
     }
 
     pub fn debug_tick(&mut self) {
+        // La sesión de arriba de js-debug: lo que escribe, y que siga contestando.
+        if let (Some(p), Some(s)) = (&mut self.debug.parent, &mut self.debug.session) {
+            while let Ok(v) = p.rx.try_recv() {
+                match (v["type"].as_str(), v["event"].as_str()) {
+                    (Some("request"), _) => p.reply(&v, v["command"] == "startDebugging"),
+                    (Some("event"), Some("output")) => {
+                        let b = &v["body"];
+                        let cat = b["category"].as_str().unwrap_or("console");
+                        let raw = b["output"].as_str().unwrap_or("");
+                        if cat == "stdout" || cat == "stderr" {
+                            s.program_output(raw, cat == "stderr");
+                        } else if cat != "telemetry" {
+                            s.say(raw.trim_end_matches('\n'), false);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let Some(s) = &mut self.debug.session else { return };
         let mut msgs = Vec::new();
         while let Ok(v) = s.rx.try_recv() {
@@ -432,8 +626,18 @@ impl App {
         }
         let mut jump: Option<usize> = None;
         let mut send_bps = false;
+        let mut child_cfg: Option<(String, Value)> = None;
         for v in msgs {
             match v["type"].as_str() {
+                // Lo que pide el adaptador: js-debug, una sesión por programa.
+                Some("request") => {
+                    let ok = v["command"] == "startDebugging" && s.port.is_some();
+                    s.reply(&v, ok);
+                    if ok {
+                        let a = &v["arguments"];
+                        child_cfg = Some((a["request"].as_str().unwrap_or("launch").to_string(), a["configuration"].clone()));
+                    }
+                }
                 Some("event") => {
                     let b = &v["body"];
                     match v["event"].as_str().unwrap_or("") {
@@ -581,6 +785,33 @@ impl App {
         if let Some(i) = jump {
             self.select_frame(i);
         }
+        if let Some((request, conf)) = child_cfg {
+            self.start_child_session(&request, conf);
+        }
+    }
+
+    /// js-debug: otra conexión para el programa que se depura de verdad; la
+    /// de arriba queda detrás.
+    fn start_child_session(&mut self, request: &str, conf: Value) {
+        let Some(parent) = self.debug.session.take() else { return };
+        let Some(port) = parent.port else {
+            self.debug.session = Some(parent);
+            return;
+        };
+        let Some(stream) = connect(port) else {
+            self.debug.session = Some(parent);
+            return;
+        };
+        let (tx, rx) = channel();
+        let r = stream.try_clone().expect("socket");
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || read_loop(r, tx, ctx));
+        let mut s = Session::new(None, Box::new(stream), rx, None, parent.title.clone(), false);
+        s.output = parent.output.clone();
+        s.initialize("pwa-node");
+        s.send(request, conf, 0);
+        self.debug.session = Some(s);
+        self.debug.parent = Some(parent);
     }
 
     pub fn debug_active(&self) -> bool {

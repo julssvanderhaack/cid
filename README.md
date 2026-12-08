@@ -51,8 +51,12 @@ cid [carpeta o fichero]
 Sin argumento abre la carpeta actual como proyecto. Con una carpeta, esa; con
 un fichero, lo abre (el proyecto es la carpeta actual).
 
-Para depurar hace falta `gdb` (C, C++, Ada, Fortran, Go, Rust…) y, para
-Python, `debugpy` (`pip install debugpy`).
+Para depurar hace falta `gdb` o `lldb-dap` (C, C++, Ada, Fortran, Go,
+Rust…); para Python, `debugpy` (`pip install debugpy`), y para JavaScript con
+Node, js-debug (el `js-debug-dap-*.tar.gz` de
+[vscode-js-debug](https://github.com/microsoft/vscode-js-debug/releases)
+descomprimido en `~/.local/share/cid/js-debug`; también vale el de Mason o la
+ruta en `CID_JS_DEBUG`).
 
 ## Qué tiene
 
@@ -250,9 +254,23 @@ Python, `debugpy` (`pip install debugpy`).
 
 ### Compilar, ejecutar y depurar
 
-- **Tareas** (`F5` repite la última): detecta cargo, make, npm/pnpm/yarn,
-  cmake, meson, go y pytest. La salida va a la pestaña «Salida», con los
-  `fichero:línea` pulsables.
+- **Tareas** (`F5` repite la última): las del proyecto primero
+  (`.cid/tareas.toml` y `.vscode/tasks.json`) y luego lo que detecta: cargo,
+  make, npm/pnpm/yarn, cmake, meson, go y pytest. La salida va a la pestaña
+  «Salida», con los `fichero:línea` pulsables. En `.cid/tareas.toml`:
+
+  ```toml
+  [[tarea]]
+  nombre = "Servir la documentación"
+  orden = "python3 -m http.server"
+  carpeta = "docs"   # opcional
+  ```
+- **Lanzadores** de `.vscode/launch.json` (tipos `cppdbg`, `lldb`,
+  `debugpy`/`python` y `node`/`pwa-node`, con `program`, `args`, `cwd`,
+  `env`, `stopOnEntry` y `preLaunchTask`), en «Tareas…» y en el menú del
+  botón de ejecutar. Se entienden los comentarios, las comas de sobra y las
+  variables (`${workspaceFolder}`, `${file}`, `${fileDirname}`,
+  `${fileBasenameNoExtension}`, `${env:X}`…).
 - **Dar formato** (`Ctrl+Shift+I`, o al guardar): rustfmt, clang-format,
   prettier, ruff/black, gofmt, shfmt, zig fmt, stylua, taplo.
 - **Varias terminales**, en pestañas.
@@ -264,10 +282,11 @@ Python, `debugpy` (`pip install debugpy`).
   Zig, Pascal) se compilan en «Salida», con los errores pulsables, y luego se
   ejecutan en la terminal (`Ctrl+F5`) o se depuran (`Ctrl+Shift+F5`); con un
   `Makefile`, también `make`. Dentro de un proyecto de Cargo, `cargo build`.
-- **Depurador** (DAP): gdb (`gdb -i dap`) para los compilados (vale
-  `lldb-dap` con `debug_adapter` en los ajustes) y debugpy para Python
-  (`pip install debugpy`; sin él, pdb en la terminal); bash con bashdb o
-  `bash -x`, Perl con `perl -d`, Node con `node inspect`, en la terminal.
+- **Depurador** (DAP): gdb (`gdb -i dap`) o lldb (`lldb-dap`, si no hay gdb
+  o con `debug_adapter` en los ajustes) para los compilados, debugpy para
+  Python (`pip install debugpy`; sin él, pdb en la terminal) y js-debug para
+  Node (sin él, `node inspect` en la terminal); bash con bashdb o `bash -x`
+  y Perl con `perl -d`, en la terminal.
   `F9` o clic a la izquierda del número para los puntos de parada (se
   guardan con la sesión de la carpeta), `F5`
   seguir, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` parar.
@@ -469,7 +488,8 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
 | `src/spell.rs` | El corrector ortográfico |
 | `src/print.rs` | Imprimir y exportar a HTML y PDF |
-| `src/debug.rs` | El depurador (cliente DAP: gdb y debugpy) y su consola |
+| `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
+| `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |
 | `src/agent.rs` | El panel de Claude |

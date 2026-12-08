@@ -167,6 +167,8 @@ pub enum Action {
     RunFile(crate::run::RunKind),
     RunInTerminal(String, std::path::PathBuf),
     DebugStart(String),
+    /// Depurar con esta configuración (de launch.json), quizá tras una tarea.
+    DebugWith(Box<crate::debug::DebugCfg>, Option<String>),
     DebugStop,
     DebugCmd(&'static str),
     ToggleBreakpoint(Option<usize>),
@@ -1543,6 +1545,7 @@ impl App {
             Action::OpenNote(p) => self.open_note(p),
             Action::DeleteNote(p) => self.delete_note(p),
             Action::DebugStart(line) => self.start_debug(line, ctx),
+            Action::DebugWith(cfg, before) => self.debug_with(*cfg, before, ctx),
             Action::DebugStop => self.stop_debug(),
             Action::DebugCmd(c) => self.debug_cmd(c),
             Action::ToggleBreakpoint(l) => self.toggle_breakpoint(l),

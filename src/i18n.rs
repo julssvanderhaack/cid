@@ -665,6 +665,7 @@ const EN: &[(&str, &str)] = &[
     ("Esquema del fichero", "File outline"),
     ("Pestañas abiertas", "Open tabs"),
     ("Panel del agente de IA", "AI agent panel"),
+    ("Logo de Cid", "Cid logo"),
     ("Margen derecho", "Right margin"), ("Abrir rápido", "Quick open"), ("Órdenes", "Commands"), ("Panel", "Panel"),
     ("Nombre del fichero · :línea · #función", "File name · :line · #function"), ("Aún se está leyendo el proyecto", "The project is still being read"),
     ("Cambiar el lenguaje del fichero", "Change the file's language"), ("Pantalla completa", "Full screen"), ("La terminal se abre", "Terminal opens"),

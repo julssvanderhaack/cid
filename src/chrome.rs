@@ -376,15 +376,27 @@ impl App {
 
         // El logo y su menú.
         let name_w = text_w(ui.painter(), &crate::i18n::tr("Cid"), ui_bold(s * 1.08));
-        let logo = Rect::from_min_size(pos2(bar.left() + 6.0, y), vec2(name_w + h + 34.0, h));
+        // Icono y texto, solo el icono o solo el texto (Ajustes → Apariencia).
+        let (show_icon, show_text) = match self.settings.logo_style.as_str() {
+            "icon" => (true, false),
+            "text" => (false, true),
+            _ => (true, true),
+        };
+        let lw = if show_icon { h + 6.0 } else { 6.0 } + if show_text { name_w + 8.0 } else { 0.0 } + 22.0;
+        let logo = Rect::from_min_size(pos2(bar.left() + 6.0, y), vec2(lw, h));
         let resp = ui.interact(logo, Id::unique("logo"), Sense::click());
         let open = self.menu.is_some();
         if resp.hovered() || open {
             ui.painter().rect_filled(logo, lk.radius.min(h * 0.5), t.raised);
         }
         let side = h * 0.82;
-        draw_icon(ui.painter(), Rect::from_center_size(pos2(logo.left() + 6.0 + h * 0.5, logo.center().y), vec2(side, side)), Icon::Logo, t.accent, t.vnc);
-        ui.painter().text(pos2(logo.left() + h + 8.0, logo.center().y), Align2::LEFT_CENTER, tr("Cid"), ui_bold(s * 1.08), t.fg);
+        if show_icon {
+            draw_icon(ui.painter(), Rect::from_center_size(pos2(logo.left() + 6.0 + h * 0.5, logo.center().y), vec2(side, side)), Icon::Logo, t.accent, t.vnc);
+        }
+        if show_text {
+            let tx = logo.left() + if show_icon { h + 8.0 } else { 12.0 };
+            ui.painter().text(pos2(tx, logo.center().y), Align2::LEFT_CENTER, tr("Cid"), ui_bold(s * 1.08), t.fg);
+        }
         draw_icon(ui.painter(), Rect::from_center_size(pos2(logo.right() - 13.0, logo.center().y + 1.0), vec2(11.0, 11.0)), Icon::ChevronDown, t.muted, t.muted);
         if resp.clicked() {
             self.menu = Some(self.logo_menu(pos2(logo.left(), bar.bottom() + 2.0)));
@@ -524,30 +536,8 @@ impl App {
         if !tab_row && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
             self.actions.push(Action::NewFile);
         }
-        // En el hueco, el fichero (si no hay fila de pestañas) y el proyecto.
-        let free = limit - x - 24.0;
-        if free > 80.0 {
-            let proj = self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
-            let cx = x + 12.0 + free * 0.5;
-            match self.doc().filter(|_| self.docs.len() == 1) {
-                Some(d) => {
-                    let name = elide(ui.painter(), &d.name, ui_bold(s), free * 0.6);
-                    let nw = text_w(ui.painter(), &name, ui_bold(s));
-                    let proj = elide(ui.painter(), &format!("  ·  {proj}"), ui_font(s), free - nw);
-                    let pw = text_w(ui.painter(), &proj, ui_font(s));
-                    let left = cx - (nw + pw) * 0.5;
-                    if d.buf.dirty() {
-                        ui.painter().circle_filled(pos2(left - 10.0, bar.center().y), 4.0, t.warn);
-                    }
-                    ui.painter().text(pos2(left, bar.center().y), Align2::LEFT_CENTER, name, ui_bold(s), t.fg);
-                    ui.painter().text(pos2(left + nw, bar.center().y), Align2::LEFT_CENTER, proj, ui_font(s), t.muted);
-                }
-                None => {
-                    let name = elide(ui.painter(), &proj, ui_font(s), free);
-                    ui.painter().text(pos2(cx, bar.center().y), Align2::CENTER_CENTER, name, ui_font(s), t.muted);
-                }
-            }
-        }
+        // El hueco se queda limpio (el fichero ya sale en su pestaña y abajo).
+        let _ = limit;
     }
 
     // ---- la fila de pestañas ----
@@ -1340,6 +1330,10 @@ impl App {
                 self.tabs.clear();
                 self.caret_screen = None;
                 let root = self.root.clone();
+                // Lo que se busca en el panel de Buscar (el del fichero) se marca también en la vista previa.
+                let finding = self.settings.sidebar && self.side == crate::app::SideTab::Search && !self.psearch.on;
+                let find = if finding { self.search.query.clone() } else { String::new() };
+                let ignore_case = self.settings.ignore_case;
                 let doc = &mut self.docs[self.active];
                 let mut clicked = false;
                 let mut link = None;
@@ -1369,7 +1363,36 @@ impl App {
                         pdf.set_zoom(pdf.zoom * pinch);
                     }
                     clicked = pdf.ui(ui, ed, lk, !modal, editor_keys);
-                } else if let Some(pv) = doc.preview.as_mut() {
+                } else if doc.preview.is_some() {
+                    // Los atajos del editor también valen aquí: deshacer, rehacer, seleccionar todo, copiar.
+                    if editor_keys {
+                        let events = ctx.input(|i| i.events.clone());
+                        for ev in &events {
+                            match ev {
+                                egui::Event::Key { key, pressed: true, modifiers: m, .. } if m.ctrl || m.command => match key {
+                                    Key::Z if m.shift => doc.redo(),
+                                    Key::Z => doc.undo(),
+                                    Key::Y => doc.redo(),
+                                    Key::A => doc.select_all(),
+                                    _ => {}
+                                },
+                                egui::Event::Copy | egui::Event::Cut => {
+                                    // Lo seleccionado; si no hay nada, todo el texto.
+                                    let text = doc.selected_text().unwrap_or_else(|| doc.buf.text());
+                                    ctx.copy_text(text);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let pv = doc.preview.as_mut().unwrap();
+                    pv.find = find;
+                    pv.find_ignore_case = ignore_case;
+                    // Ctrl+rueda y el pellizco: el tamaño de la letra de la vista previa.
+                    let z = if over { ui.input(|i| i.zoom_delta()) * pinch } else { 1.0 };
+                    if (z - 1.0).abs() > 0.0005 {
+                        pv.zoom = (pv.zoom * z).clamp(0.5, 3.0);
+                    }
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
                     (clicked, link) = pv.ui(ui, ed, buf.version(), || buf.text(), &base, lk, !modal, editor_keys);

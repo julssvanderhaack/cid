@@ -62,14 +62,16 @@ Python, `debugpy` (`pip install debugpy`).
   previa, ajuste de línea, barra lateral, terminal, Ajustes, Acerca de,
   Salir), los botones de guardar, deshacer y rehacer (solo el icono), el de
   ajustar las líneas y el de vista previa, `F11` y minimizar / maximizar /
-  cerrar. La barra se arrastra para mover la ventana; doble clic la maximiza.
+  cerrar; el resto de la barra queda limpio. El logo puede ser icono y texto,
+  solo el icono o solo el texto (Ajustes → Apariencia). La barra se arrastra
+  para mover la ventana; doble clic la maximiza.
 - **Fila de pestañas** debajo, también a todo lo ancho, con los colores del
   tema en tres grupos (o los que elijas en Ajustes → Apariencia → «Colores
   de las pestañas»: paleta o cualquier color): código, cabeceras (`.h`, `.hpp`…) y documentos (PDF,
   HTML, Markdown y notas). Clic derecho en una pestaña no activa: «Abrir» o
   «Ver al lado». No está mientras se ve el
-  panel de pestañas de la barra lateral, ni con un solo fichero (entonces su
-  nombre va arriba y el `+` de nuevo archivo, en la barra de arriba).
+  panel de pestañas de la barra lateral, ni con un solo fichero (entonces el
+  `+` de nuevo archivo va en la barra de arriba).
   Las pestañas se **arrastran** para cambiarlas de sitio.
 - **Varias ventanas**, como SkyTermX (`Ctrl+Alt+N` o «Ventana nueva» en el
   menú): cada una con sus pestañas, su carpeta, su terminal y su panel de
@@ -117,7 +119,10 @@ Python, `debugpy` (`pip install debugpy`).
   la estructura y el texto, sin CSS ni JavaScript. Los enlaces a otra parte
   del documento (`[Índice](#índice)`, con los nombres de los títulos como en
   GitHub, `{#id}` o un `id` de HTML) llevan a ella, y `otro.md#sección` abre
-  ese fichero por esa sección.
+  ese fichero por esa sección. Los atajos siguen valiendo: `Ctrl+F` marca lo
+  buscado en lo que se ve y `F3` / `Shift+F3` van de uno a otro; `Ctrl+Z` /
+  `Ctrl+Y`, `Ctrl+A` y `Ctrl+C` (lo seleccionado o todo); `Ctrl++` / `Ctrl+-`
+  / `Ctrl+0` y `Ctrl+rueda` cambian el tamaño de la letra.
 - **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
   acerca, arrastrar mueve, doble clic ajusta) y los PDF (hace falta
   `poppler`; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
@@ -127,7 +132,8 @@ Python, `debugpy` (`pip install debugpy`).
 - **Vista partida** (`Ctrl+\` o su botón): otro fichero al lado, o la vista
   previa junto al Markdown / HTML. Un clic en un lado le da el teclado; la
   raya del medio se arrastra.
-- **Comparador**, como el DiffCompare de SkyTermX: lado a lado o unificado,
+- **Comparador**, como el DiffCompare de SkyTermX, con los colores de la
+  sintaxis como en el editor: lado a lado o unificado,
   las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
   cambio (`N` / `P`, `F7` / `F8`), las marcas en la barra de desplazamiento y
   guardar como `.patch`. Desde «Comparar…»: con lo guardado en el disco, con
@@ -193,7 +199,8 @@ Python, `debugpy` (`pip install debugpy`).
   `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
   salida; `Ctrl+clic` los abre.
 - **Botones de la ventana** con el aspecto de GNOME, KDE, Windows 11,
-  Windows XP, Omarchy o el propio de Cid (Ajustes → Apariencia).
+  Windows XP, Omarchy o el propio de Cid (Ajustes → Apariencia, un
+  desplegable con la muestra de cada uno).
 - **Temas**: CWP, Roadster y Catppuccin Latte, con los mismos colores que en
   SkyTermX, y todos los de Omarchy (los de `~/.config/omarchy/themes` y los
   del sistema, de su `colors.toml`). Se eligen en un desplegable en Ajustes,
@@ -280,7 +287,8 @@ Python, `debugpy` (`pip install debugpy`).
 - **Visor hexadecimal** para los binarios.
 - **Imprimir y exportar** (menú del logo): a HTML, a PDF (con Chromium sin
   ventana) e imprimir con `lp`. El código sale con colores y números de
-  línea; el Markdown, ya formateado.
+  línea; el Markdown, ya formateado. Al exportar, una ventanita pregunta la
+  carpeta y el nombre del fichero (y si se sustituye uno que ya existe).
 
 ### Sesiones remotas (SSH)
 

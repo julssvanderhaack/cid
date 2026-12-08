@@ -161,6 +161,8 @@ pub enum Action {
     SpellReplace(usize, usize, String),
     SpellAdd(String),
     Export(crate::print::Export),
+    /// Exportar a ese fichero (elegido en la ventanita).
+    ExportTo(crate::print::Export, PathBuf),
     AskDebug,
     RunFile(crate::run::RunKind),
     RunInTerminal(String, std::path::PathBuf),
@@ -279,6 +281,7 @@ pub struct App {
     pub settings_scroll: f32,
     pub settings_flash: Option<(String, std::time::Instant, bool)>,
     pub theme_drop: bool,
+    pub winbtn_drop: bool,
     /// F11 en «solo el editor».
     pub zen: bool,
     /// Lo elegido para comparar después con otro (pestaña o fichero).
@@ -418,6 +421,7 @@ impl App {
             settings_scroll: 0.0,
             settings_flash: None,
             theme_drop: false,
+            winbtn_drop: false,
             zen: false,
             compare_pick: None,
             after_task: None,
@@ -1116,6 +1120,11 @@ impl App {
                     }
                 }
             }
+            Action::Zoom(d) if self.doc().is_some_and(|x| x.preview.is_some()) => {
+                if let Some(pv) = self.doc_mut().and_then(|x| x.preview.as_mut()) {
+                    pv.zoom = if d == 0 { 1.0 } else { (pv.zoom * 1.1f32.powi(d)).clamp(0.5, 3.0) };
+                }
+            }
             Action::Zoom(d) => {
                 self.settings.font_size =
                     if d == 0 { DEFAULT_FONT } else { (self.settings.font_size + d as f32).clamp(8.0, 40.0) };
@@ -1517,7 +1526,10 @@ impl App {
                 }
             }
             Action::SpellAdd(w) => self.spell_add(w),
-            Action::Export(e) => self.export_doc(e),
+            // PDF y HTML: primero dónde y cómo se llama; imprimir va directo.
+            Action::Export(e) if e != crate::print::Export::Print => self.export_dialog(e),
+            Action::Export(e) => self.export_doc(e, None),
+            Action::ExportTo(e, p) => self.export_doc(e, Some(p)),
             Action::AskDebug => self.ask_debug(),
             Action::RunFile(k) => self.run_file(k, ctx),
             Action::RunInTerminal(cmd, dir) => self.run_in_terminal(&cmd, &dir, ctx),
@@ -1769,6 +1781,11 @@ impl App {
     }
 
     pub fn find_step(&mut self, forward: bool) {
+        // En la vista previa, la siguiente coincidencia de lo que se ve.
+        if let Some(pv) = self.docs.get_mut(self.active).and_then(|d| d.preview.as_mut()) {
+            pv.step = Some(forward);
+            return;
+        }
         self.refresh_search();
         let n = self.search.matches.len();
         let Some(doc) = self.docs.get(self.active) else { return };

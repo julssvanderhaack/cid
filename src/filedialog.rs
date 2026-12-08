@@ -151,6 +151,8 @@ impl App {
             FileMode::OpenFile => "Abrir archivo",
             FileMode::OpenFolder => "Abrir carpeta",
             FileMode::SaveAs => "Guardar como",
+            FileMode::Export(crate::print::Export::Html) => "Exportar a HTML",
+            FileMode::Export(_) => "Exportar a PDF",
             FileMode::Image => "Insertar una imagen",
         };
         let size = vec2(920.0f32.min(full.width() - 40.0), 640.0f32.min(full.height() - 40.0));
@@ -187,7 +189,7 @@ impl App {
                 go = Some(p);
             } else if p.is_file() && matches!(fd.mode, FileMode::OpenFile | FileMode::Image) {
                 accept.push(p);
-            } else if let (Some(parent), true) = (p.parent().filter(|d| d.is_dir()), fd.mode == FileMode::SaveAs) {
+            } else if let (Some(parent), true) = (p.parent().filter(|d| d.is_dir()), fd.mode.saves()) {
                 // Una ruta entera al guardar: su carpeta y su nombre.
                 fd.name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 go = Some(parent.to_path_buf());
@@ -203,7 +205,7 @@ impl App {
         }
         let nid = id.with("file-name");
         if fd.first {
-            ui.memory_mut(|m| m.request_focus(if fd.mode == FileMode::SaveAs { nid } else { fid }));
+            ui.memory_mut(|m| m.request_focus(if fd.mode.saves() { nid } else { fid }));
         }
         let filter_focus = ui.memory(|m| m.has_focus(fid));
         let no_field = ui.memory(|m| m.focused().is_none());
@@ -249,13 +251,13 @@ impl App {
                 fd.sel = Some(0);
             }
             open_sel = true;
-            if fd.mode != FileMode::SaveAs {
+            if !fd.mode.saves() {
                 ui.memory_mut(|m| m.request_focus(fid));
             }
         }
 
         // A la izquierda, los lugares.
-        let bottom_h = bh + 24.0 + if fd.mode == FileMode::SaveAs { fh + 10.0 } else { 0.0 };
+        let bottom_h = bh + 24.0 + if fd.mode.saves() { fh + 10.0 } else { 0.0 };
         let places_w = 176.0f32.min(rect.width() * 0.24);
         let area_top = top + fh + 12.0;
         let area_bottom = rect.bottom() - bottom_h - 12.0;
@@ -396,7 +398,7 @@ impl App {
                 } else {
                     fd.picked.clear();
                     fd.sel = Some(k);
-                    if !e.dir && fd.mode == FileMode::SaveAs {
+                    if !e.dir && fd.mode.saves() {
                         fd.name = e.name.clone();
                     }
                 }
@@ -409,7 +411,7 @@ impl App {
 
         // Abajo: el nombre (al guardar), los ocultos y los botones.
         let mut y = area_bottom + 12.0;
-        if fd.mode == FileMode::SaveAs {
+        if fd.mode.saves() {
             let nr = Rect::from_min_size(pos2(rect.left() + 24.0, y), vec2(rect.width() - 48.0, fh));
             let nresp = field(ui, nr, nid, &mut fd.name, "Nombre del archivo", lk, false);
             if nresp.lost_focus() && enter && !fd.name.trim().is_empty() {
@@ -424,6 +426,7 @@ impl App {
             FileMode::OpenFile => "Abrir",
             FileMode::OpenFolder => "Abrir esta carpeta",
             FileMode::SaveAs => "Guardar",
+            FileMode::Export(_) => "Exportar",
         };
         let w = text_w(ui.painter(), &tr(ok_label), ui_bold(s)) + 36.0;
         let ok = Rect::from_min_size(pos2(rect.right() - 24.0 - w, y), vec2(w, bh));
@@ -473,7 +476,7 @@ impl App {
                         }
                     }
                 }
-                FileMode::SaveAs => match chosen {
+                FileMode::SaveAs | FileMode::Export(_) => match chosen {
                     Some((name, true)) if open_sel => go = Some(fd.dir.join(name)),
                     _ if ok_clicked && !fd.name.trim().is_empty() => accept.push(fd.dir.join(fd.name.trim())),
                     _ => {}
@@ -507,6 +510,19 @@ impl App {
                     return Outcome::Replaced;
                 }
                 self.actions.push(Action::SaveAsPath(p));
+            }
+            FileMode::Export(what) => {
+                let mut p = accept.remove(0);
+                let ext = if what == crate::print::Export::Html { "html" } else { "pdf" };
+                if p.extension().is_none_or(|e| !e.eq_ignore_ascii_case(ext)) {
+                    p.set_extension(ext);
+                }
+                if p.exists() {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.dialog = Some(Dialog::confirm(format!("«{name}» ya existe. ¿Sustituirlo?"), vec![("Sustituir".into(), Action::ExportTo(what, p), true)]));
+                    return Outcome::Replaced;
+                }
+                self.actions.push(Action::ExportTo(what, p));
             }
         }
         Outcome::Close

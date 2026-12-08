@@ -6,7 +6,7 @@
 
 use crate::i18n::tr;
 use crate::media::Picture;
-use crate::theme::mix;
+use crate::theme::{alpha, mix};
 use crate::widgets::{mono, ui_bold, ui_font, Look};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, Ui};
@@ -642,7 +642,7 @@ pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &
     let at = ui.cursor().min;
     let clip = ui.clip_rect();
     let p = ui.painter().with_clip_rect(clip);
-    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true };
+    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None };
     let end = cx.blocks(blocks, at.x, w, at.y, false);
     let links = std::mem::take(&mut cx.links);
     // El último bloque deja aire debajo: aquí sobra.
@@ -675,6 +675,68 @@ pub struct PreviewState {
     anchors: Vec<(String, f32)>,
     /// Un destino al que ir en cuanto se sepa dónde está («otro.md#algo»).
     pub jump: Option<String>,
+    /// Lo que se busca (del panel de Buscar), sin distinguir mayúsculas o sí.
+    pub find: String,
+    pub find_ignore_case: bool,
+    /// F3 / Mayús+F3: ir al siguiente o al anterior.
+    pub step: Option<bool>,
+    /// Dónde está cada coincidencia (altura en el documento) y la actual.
+    hits: Vec<f32>,
+    cur: Option<f32>,
+    /// Ctrl++ / Ctrl+-: el tamaño de la letra.
+    pub zoom: f32,
+}
+
+/// Dónde está `needle` en `hay`, en bytes de `hay`.
+fn find_ranges(hay: &str, needle: &str, ignore_case: bool) -> Vec<(usize, usize)> {
+    if needle.is_empty() {
+        return vec![];
+    }
+    let fold = |c: char| if ignore_case { c.to_lowercase().next().unwrap_or(c) } else { c };
+    let h: Vec<(usize, char)> = hay.char_indices().map(|(b, c)| (b, fold(c))).collect();
+    let n: Vec<char> = needle.chars().map(fold).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + n.len() <= h.len() {
+        if h[i..i + n.len()].iter().map(|x| x.1).eq(n.iter().copied()) {
+            let end = h.get(i + n.len()).map(|x| x.0).unwrap_or(hay.len());
+            out.push((h[i].0, end));
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Pone un fondo a esos trozos del texto.
+fn highlight(job: &mut LayoutJob, ranges: &[(usize, usize)], bg: egui::Color32) {
+    if ranges.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(job.sections.len() + ranges.len() * 2);
+    for sec in job.sections.drain(..) {
+        let (a, b) = (sec.byte_range.start.0, sec.byte_range.end.0);
+        let mut cuts = vec![a, b];
+        for &(x, y) in ranges {
+            for c in [x, y] {
+                if c > a && c < b {
+                    cuts.push(c);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let mut s = sec.clone();
+            s.byte_range = egui::text::ByteIndex(w[0])..egui::text::ByteIndex(w[1]);
+            if ranges.iter().any(|&(x, y)| w[0] >= x && w[1] <= y) {
+                s.format.background = bg;
+            }
+            out.push(s);
+        }
+    }
+    job.sections = out;
 }
 
 /// El nombre de destino de un título, como GitHub: en minúsculas, sin
@@ -732,6 +794,10 @@ struct Cx<'a> {
     /// Más apretado (el panel de Claude): títulos más pequeños, menos aire
     /// y el código partido en líneas en vez de cortado.
     compact: bool,
+    /// Lo que se busca, y dónde se ha encontrado (altura en el documento).
+    find: Option<(String, bool)>,
+    hits: Vec<f32>,
+    cur: Option<f32>,
 }
 
 impl Cx<'_> {
@@ -769,9 +835,24 @@ impl Cx<'_> {
         (job, links)
     }
 
+    /// Marca lo buscado en un texto que empieza en `y`; dice si había algo.
+    fn mark(&mut self, job: &mut LayoutJob, y: f32) {
+        let Some((q, ic)) = &self.find else { return };
+        let ranges = find_ranges(&job.text, q, *ic);
+        if ranges.is_empty() {
+            return;
+        }
+        let at = y - self.origin;
+        let here = self.cur.is_some_and(|c| (c - at).abs() < 0.5);
+        self.hits.push(at);
+        let t = &self.lk.t;
+        highlight(job, &ranges, alpha(t.warn, if here { 0.75 } else { 0.35 }));
+    }
+
     /// Dibuja un texto con sus enlaces; devuelve su alto.
     fn text(&mut self, runs: &[Run], size: f32, heading: bool, color: egui::Color32, x: f32, y: f32, w: f32) -> f32 {
-        let (job, links) = self.job(runs, size, heading, color, w);
+        let (mut job, links) = self.job(runs, size, heading, color, w);
+        self.mark(&mut job, y);
         let galley = self.p.layout_job(job);
         let h = galley.size().y;
         if y + h >= self.clip.top() && y <= self.clip.bottom() {
@@ -814,11 +895,13 @@ impl Cx<'_> {
                     y += self.text(runs, size, false, color, x, y, w) + size * if self.compact { 0.6 } else { 0.85 };
                 }
                 Block::Code(code) => {
-                    let galley = if self.compact {
-                        self.p.layout(code.clone(), mono(size * 0.9), t.fg, (w - size * 1.8).max(40.0))
+                    let mut job = if self.compact {
+                        LayoutJob::simple(code.clone(), mono(size * 0.9), t.fg, (w - size * 1.8).max(40.0))
                     } else {
-                        self.p.layout_no_wrap(code.clone(), mono(size * 0.94), t.fg)
+                        LayoutJob::simple(code.clone(), mono(size * 0.94), t.fg, f32::INFINITY)
                     };
+                    self.mark(&mut job, y);
+                    let galley = self.p.layout_job(job);
                     let h = galley.size().y + size * 1.4;
                     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
                     if r.intersects(self.clip) {
@@ -928,7 +1011,21 @@ impl Cx<'_> {
 
 impl PreviewState {
     pub fn new(html: bool) -> Self {
-        Self { html, blocks: vec![], version: None, scroll: 0.0, pictures: HashMap::new(), anchors: vec![], jump: None }
+        Self {
+            html,
+            blocks: vec![],
+            version: None,
+            scroll: 0.0,
+            pictures: HashMap::new(),
+            anchors: vec![],
+            jump: None,
+            find: String::new(),
+            find_ignore_case: true,
+            step: None,
+            hits: vec![],
+            cur: None,
+            zoom: 1.0,
+        }
     }
 
     /// Dibuja la vista previa. Devuelve si se ha hecho clic en ella y el
@@ -954,9 +1051,9 @@ impl PreviewState {
         let resp = ui.interact(rect, ui.scope_id().with("preview"), Sense::click());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.surface);
-        let size = lk.size * 1.08;
+        let size = lk.size * 1.08 * self.zoom;
         let sb = 10.0;
-        let w = (rect.width() - sb - 64.0).clamp(120.0, 900.0);
+        let w = (rect.width() - sb - 64.0).clamp(120.0, 900.0 * self.zoom.max(1.0));
         let x = rect.left() + ((rect.width() - sb - w) * 0.5).clamp(16.0, 4000.0).min(60.0).max(16.0);
         if interactive && ui.rect_contains_pointer(rect) {
             self.scroll -= ui.input(|i| i.smooth_scroll_delta().y);
@@ -985,10 +1082,29 @@ impl PreviewState {
         self.scroll = self.scroll.max(0.0);
         let blocks = std::mem::take(&mut self.blocks);
         let top = rect.top() + 22.0 - self.scroll;
-        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false };
+        let find = (!self.find.is_empty()).then(|| (self.find.clone(), self.find_ignore_case));
+        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur };
         let end = cx.blocks(&blocks, x, w, top, false);
         let links = std::mem::take(&mut cx.links);
         self.anchors = std::mem::take(&mut cx.anchors);
+        self.hits = std::mem::take(&mut cx.hits);
+        // F3: a la siguiente coincidencia (o la anterior), dando la vuelta.
+        if let Some(fwd) = self.step.take() {
+            let from = self.cur.unwrap_or(self.scroll + if fwd { -1.0 } else { rect.height() });
+            let next = if fwd {
+                self.hits.iter().copied().find(|&h| h > from + 0.5).or_else(|| self.hits.first().copied())
+            } else {
+                self.hits.iter().rev().copied().find(|&h| h < from - 0.5).or_else(|| self.hits.last().copied())
+            };
+            if let Some(h) = next {
+                self.cur = Some(h);
+                self.scroll = (h - rect.height() * 0.3).max(0.0);
+            }
+            ui.ctx().request_repaint();
+        }
+        if self.find.is_empty() {
+            self.cur = None;
+        }
         // Ir a un destino pedido desde otro fichero, ahora que se sabe dónde está.
         if let Some(target) = self.jump.take() {
             if let Some(ay) = self.anchor_y(&target) {

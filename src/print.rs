@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Export {
     Html,
     Pdf,
@@ -178,7 +178,20 @@ fn html_to_pdf(html: &Path, pdf: &Path) -> Result<(), String> {
 }
 
 impl App {
-    pub fn export_doc(&mut self, what: Export) {
+    /// La ventanita para elegir la carpeta y el nombre del fichero exportado.
+    pub fn export_dialog(&mut self, what: Export) {
+        let Some(d) = self.doc() else { return };
+        if d.is_media() {
+            return;
+        }
+        let stem = d.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.name.clone());
+        let dir = d.path.as_ref().and_then(|p| p.parent()).filter(|_| d.remote.is_none()).map(Path::to_path_buf).unwrap_or_else(|| self.root.clone());
+        let ext = if what == Export::Html { "html" } else { "pdf" };
+        let name = free_name(&dir, &stem, ext).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.dialog = Some(crate::dialogs::Dialog::file(crate::dialogs::FileMode::Export(what), dir, name));
+    }
+
+    pub fn export_doc(&mut self, what: Export, to: Option<PathBuf>) {
         let Some(d) = self.doc() else { return };
         if d.is_media() {
             return;
@@ -192,7 +205,7 @@ impl App {
         let syn = self.syn.set.syntaxes().get(d.syn.syntax).cloned();
         let html = to_html(&title, &text, syn.as_ref(), &self.syn.set, markdown);
         if what == Export::Html {
-            let p = free_name(&dir, &stem, "html");
+            let p = to.clone().unwrap_or_else(|| free_name(&dir, &stem, "html"));
             match std::fs::write(&p, html) {
                 Ok(()) => self.say(format!("{} {}", tr("Exportado a"), crate::chrome::short_path(&p.to_string_lossy())), false),
                 Err(e) => self.say(format!("{}: {e}", p.display()), true),
@@ -206,7 +219,7 @@ impl App {
             let tmp = std::env::temp_dir().join(format!("cid-print-{}-{}.html", std::process::id(), stem));
             let r = (|| {
                 std::fs::write(&tmp, html).map_err(|e| e.to_string())?;
-                let pdf = if what == Export::Pdf { free_name(&dir, &stem, "pdf") } else { tmp.with_extension("pdf") };
+                let pdf = if what == Export::Pdf { to.clone().unwrap_or_else(|| free_name(&dir, &stem, "pdf")) } else { tmp.with_extension("pdf") };
                 html_to_pdf(&tmp, &pdf)?;
                 if what == Export::Pdf {
                     return Ok(format!("{} {}", tr("PDF en"), crate::chrome::short_path(&pdf.to_string_lossy())));

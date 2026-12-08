@@ -55,6 +55,22 @@ pub struct DiffView {
     current: usize,
     patch: String,
     jump: bool,
+    /// Los colores de la sintaxis de cada línea de cada lado (como en el editor).
+    lcol: Vec<Vec<crate::syntax::Span>>,
+    rcol: Vec<Vec<crate::syntax::Span>>,
+}
+
+/// Los colores de cada línea de un texto (ya con los tabuladores como espacios).
+fn colors(syn: &crate::syntax::Syntaxes, syntax: usize, text: &str) -> Vec<Vec<crate::syntax::Span>> {
+    let lines: Vec<String> = text.split_inclusive('\n').map(expand).collect();
+    if lines.len() > 50_000 {
+        return vec![];
+    }
+    let buf = crate::buffer::Buffer::new(&lines.join("\n"));
+    let mut ds = crate::syntax::DocSyntax::new(syntax);
+    let last = buf.len_lines().saturating_sub(1);
+    ds.ensure(syn, &buf, last, Duration::from_millis(400));
+    (0..lines.len()).map(|i| ds.spans(i).map(|s| s.to_vec()).unwrap_or_default()).collect()
 }
 
 fn expand(s: &str) -> String {
@@ -186,9 +202,21 @@ impl DiffView {
             current: 0,
             patch,
             jump: false,
+            lcol: vec![],
+            rcol: vec![],
         };
         v.layout();
         v
+    }
+
+    /// Colorea los dos lados con la sintaxis dada.
+    pub fn colorize(&mut self, syn: &crate::syntax::Syntaxes, syntax: usize, left: &str, right: &str) {
+        let norm = |s: &str| -> String {
+            let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+            if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.to_string() }
+        };
+        self.lcol = colors(syn, syntax, &norm(left));
+        self.rcol = colors(syn, syntax, &norm(right));
     }
 
     pub fn same(&self) -> bool {
@@ -397,9 +425,36 @@ impl DiffView {
         let none_bg = mix(t.surface, t.bg, 0.8);
         let first = (self.scroll / lh) as usize;
         let cur_block = self.blocks.get(self.current).copied();
-        let job = |text: &str, spans: &[(u32, u32)], hi: Color32, fg: Color32| -> LayoutJob {
+        let job = |text: &str, spans: &[(u32, u32)], hi: Color32, fg: Color32, syn: Option<&[crate::syntax::Span]>| -> LayoutJob {
             let mut job = LayoutJob::default();
             let plain = TextFormat::simple(font.clone(), fg);
+            if let Some(syn) = syn.filter(|s| !s.is_empty()) {
+                // Con los colores del editor: cada letra con su color y, si cambia, su fondo.
+                let mut run = String::new();
+                let mut cur: Option<(Color32, bool)> = None;
+                for (ci, (b, ch)) in text.char_indices().enumerate() {
+                    let col = syn.iter().find(|s| (s.start as usize) <= b && b < s.end as usize).map(|s| s.cls.color(&t)).unwrap_or(fg);
+                    let marked = spans.iter().any(|&(a, e)| (a as usize) <= ci && ci < e as usize);
+                    if cur.is_some_and(|c| c != (col, marked)) {
+                        let (c, m) = cur.unwrap();
+                        let mut f = TextFormat::simple(font.clone(), c);
+                        if m {
+                            f.background = hi;
+                        }
+                        job.append(&std::mem::take(&mut run), 0.0, f);
+                    }
+                    cur = Some((col, marked));
+                    run.push(ch);
+                }
+                if let Some((c, m)) = cur {
+                    let mut f = TextFormat::simple(font.clone(), c);
+                    if m {
+                        f.background = hi;
+                    }
+                    job.append(&run, 0.0, f);
+                }
+                return job;
+            }
             if spans.is_empty() {
                 job.append(text, 0.0, plain);
                 return job;
@@ -455,7 +510,8 @@ impl DiffView {
                         }
                         let tx = c.left() + num_w * 2.0;
                         cp.text(pos2(tx + cw * 0.5, y + lh * 0.5), Align2::CENTER_CENTER, sign, font.clone(), t.muted);
-                        let g = cp.layout_job(job(text, spans, hi, t.fg));
+                        let synl = if lno > 0 { self.lcol.get(lno as usize - 1) } else { self.rcol.get(rno as usize - 1) };
+                        let g = cp.layout_job(job(text, spans, hi, t.fg, synl.map(|v| &v[..])));
                         max_w = max_w.max(g.size().x);
                         let tc = Rect::from_min_max(pos2(tx + cw * 1.5, c.top()), c.max).intersect(body);
                         p.with_clip_rect(tc).galley(pos2(tx + cw * 1.5 - self.left, y + (lh - g.size().y) * 0.5), g, t.fg);
@@ -464,7 +520,7 @@ impl DiffView {
                             (cols[0], &row.l, &row.ls, row.lno, matches!(row.kind, Kind::Del | Kind::Mod), del_bg, del_hi, row.kind == Kind::Add),
                             (cols[1], &row.r, &row.rs, row.rno, matches!(row.kind, Kind::Add | Kind::Mod), add_bg, add_hi, row.kind == Kind::Del),
                         ];
-                        for (c, text, spans, no, tinted, bg, hi, absent) in sides {
+                        for (side, (c, text, spans, no, tinted, bg, hi, absent)) in sides.into_iter().enumerate() {
                             let cp = p.with_clip_rect(c.intersect(body));
                             let r = Rect::from_min_size(pos2(c.left(), y), vec2(c.width(), lh));
                             if absent {
@@ -475,7 +531,9 @@ impl DiffView {
                                 cp.rect_filled(r, 0.0, bg);
                             }
                             cp.text(pos2(c.left() + num_w - cw * 0.5, y + lh * 0.5), Align2::RIGHT_CENTER, no, font.clone(), t.muted);
-                            let g = cp.layout_job(job(text, spans, hi, t.fg));
+                            let cols_syn = if side == 0 { &self.lcol } else { &self.rcol };
+                            let synl = (no > 0).then(|| cols_syn.get(no as usize - 1)).flatten();
+                            let g = cp.layout_job(job(text, spans, hi, t.fg, synl.map(|v| &v[..])));
                             max_w = max_w.max(g.size().x);
                             let tx = c.left() + num_w + cw;
                             let tc = Rect::from_min_max(pos2(tx, c.top()), c.max).intersect(body);
@@ -532,7 +590,17 @@ const NEW_SIDE: usize = 1 << (usize::BITS - 1);
 impl App {
     /// Abre una pestaña que compara dos textos.
     pub fn open_diff(&mut self, left_name: &str, left: &str, right_name: &str, right: &str) {
-        let view = DiffView::new(left_name, left, right_name, right);
+        let mut view = DiffView::new(left_name, left, right_name, right);
+        // Los colores del editor: la sintaxis del fichero que se ve, o la del nombre.
+        let file = left_name.split(" (").next().unwrap_or(left_name);
+        let plain = self.syn.detect("", "");
+        let mut syntax = self.syn.detect(file, left.lines().next().unwrap_or(""));
+        if syntax == plain {
+            if let Some(d) = self.doc().filter(|d| !d.is_media() && d.diff.is_none()) {
+                syntax = d.syn.syntax;
+            }
+        }
+        view.colorize(&self.syn, syntax, left, right);
         self.new_doc();
         if let Some(d) = self.docs.last_mut() {
             d.name = format!("{left_name} vs {right_name}");

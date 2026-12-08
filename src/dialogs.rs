@@ -55,6 +55,15 @@ pub enum FileMode {
     SaveAs,
     /// Una imagen para meter en la nota.
     Image,
+    /// Dónde y con qué nombre exportar (PDF o HTML).
+    Export(crate::print::Export),
+}
+
+impl FileMode {
+    /// Se elige un nombre nuevo (guardar o exportar), no un fichero que ya está.
+    pub fn saves(self) -> bool {
+        matches!(self, FileMode::SaveAs | FileMode::Export(_))
+    }
 }
 
 #[derive(Clone)]
@@ -478,40 +487,55 @@ impl App {
                         y += row_h;
                         label(ui, y, "Botones de la ventana");
                         {
-                            // Cada estilo con su muestra: los tres botones en pequeño.
-                            let mut x = x_ctl;
+                            // Un desplegable, como el de los temas: cada estilo con su muestra.
                             let cur = self.settings.win_buttons.clone();
-                            for (code, name) in crate::winbtns::STYLES {
-                                let tw = text_w(ui.painter(), name, ui_bold(s));
-                                let w = tw + 30.0 + 100.0;
-                                let r = Rect::from_min_size(pos2(x, y), vec2(w, bh));
-                                let on = cur == code || (code == "cid" && !crate::winbtns::STYLES.iter().any(|(c, _)| *c == cur));
-                                if button(ui, r, id.with(("winbtn", code)), "", &lk, true, on).clicked() && !on {
-                                    self.settings.win_buttons = code.to_string();
-                                    changed = true;
-                                }
-                                let fg = if on { t.on_accent } else { t.fg };
-                                ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, name, ui_bold(s), fg);
-                                // La muestra, sobre una franja del color de la barra.
+                            let cur_name = crate::winbtns::STYLES.iter().find(|(c, _)| *c == cur).map(|x| x.1).unwrap_or("Cid");
+                            let sample = |p: &egui::Painter, code: &str, r: Rect| {
+                                // Los tres botones en pequeño, sobre una franja del color de la barra.
                                 let strip = Rect::from_min_max(pos2(r.right() - 104.0, r.top() + 4.0), pos2(r.right() - 6.0, r.bottom() - 4.0));
-                                let pp = ui.painter_at(strip);
+                                let pp = p.with_clip_rect(strip);
                                 pp.rect_filled(strip, 3.0, t.bg);
                                 let sh = (strip.height() - 6.0).max(8.0);
                                 let rects = crate::winbtns::layout(code, strip, strip.top() + 3.0, sh);
                                 for (k, b) in [crate::winbtns::Btn::Close, crate::winbtns::Btn::Max, crate::winbtns::Btn::Min].into_iter().enumerate() {
                                     crate::winbtns::draw(&pp, code, b, rects[k], false, false, &t, sh * 0.6, lk.radius);
                                 }
-                                x += w + 8.0;
-                                if x + 150.0 > rect.right() - 20.0 {
-                                    x = x_ctl;
-                                    y += bh + 8.0;
+                            };
+                            let combo = Rect::from_min_size(pos2(x_ctl, y), vec2(300.0, bh));
+                            let resp = ui.interact(combo, id.with("winbtn-combo"), Sense::click());
+                            ui.painter().rect_filled(combo, lk.radius.min(bh * 0.5), if resp.hovered() { mix(t.raised, t.border, 0.6) } else { t.raised });
+                            ui.painter().text(pos2(combo.left() + 14.0, combo.center().y), Align2::LEFT_CENTER, cur_name, ui_bold(s), t.fg);
+                            sample(ui.painter(), &cur, Rect::from_min_max(combo.min, pos2(combo.right() - 26.0, combo.bottom())));
+                            draw_icon(ui.painter(), Rect::from_center_size(pos2(combo.right() - 14.0, combo.center().y + 1.0), vec2(9.0, 9.0)), Icon::ChevronDown, t.muted, t.muted);
+                            if resp.clicked() {
+                                self.winbtn_drop = !self.winbtn_drop;
+                            }
+                            if self.winbtn_drop {
+                                let row = (s * 2.3).round();
+                                let area = egui::Area::new(id.with("winbtn-drop")).order(egui::Order::Tooltip).fixed_pos(combo.left_bottom() + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
+                                    egui::Frame::new().fill(t.surface).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(8.0).inner_margin(6.0).show(ui, |ui| {
+                                        for (code, name) in crate::winbtns::STYLES {
+                                            let (r, rr) = ui.allocate_exact_size(vec2(combo.width() - 12.0, row), Sense::click());
+                                            let on = code == cur;
+                                            if rr.hovered() || on {
+                                                ui.painter().rect_filled(r, 4.0, if rr.hovered() { t.raised } else { alpha(t.accent, 0.12) });
+                                            }
+                                            ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, name, if on { ui_bold(s) } else { ui_font(s) }, t.fg);
+                                            sample(ui.painter(), code, r);
+                                            if rr.clicked() {
+                                                self.settings.win_buttons = code.to_string();
+                                                self.winbtn_drop = false;
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                });
+                                let (pressed, esc, pos) = ui.input(|i| (i.pointer.any_pressed(), i.key_pressed(egui::Key::Escape), i.pointer.interact_pos()));
+                                if esc || (pressed && pos.is_some_and(|p| !area.response.rect.contains(p) && !combo.contains(p))) {
+                                    self.winbtn_drop = false;
                                 }
                             }
-                            if x != x_ctl {
-                                y += row_h;
-                            } else {
-                                y += row_h - bh - 8.0;
-                            }
+                            y += row_h;
                         }
                         label(ui, y, "Botones de arriba");
                         let mut x = x_ctl;
@@ -520,6 +544,18 @@ impl App {
                             let on = self.settings.toolbar_style == code || (code == "icon" && !matches!(self.settings.toolbar_style.as_str(), "text" | "both"));
                             if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("tbstyle", code)), name, &lk, true, on).clicked() && !on {
                                 self.settings.toolbar_style = code.to_string();
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                        y += row_h;
+                        label(ui, y, "Logo de Cid");
+                        let mut x = x_ctl;
+                        for (code, name) in [("both", "Icono y texto"), ("icon", "Solo icono"), ("text", "Solo texto")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = self.settings.logo_style == code || (code == "both" && !matches!(self.settings.logo_style.as_str(), "icon" | "text"));
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("logostyle", code)), name, &lk, true, on).clicked() && !on {
+                                self.settings.logo_style = code.to_string();
                                 changed = true;
                             }
                             x += w + 10.0;
@@ -752,7 +788,7 @@ impl App {
                     }
                     ui.ctx().request_repaint();
                 }
-                if !self.theme_drop && ui.rect_contains_pointer(area) {
+                if !self.theme_drop && !self.winbtn_drop && ui.rect_contains_pointer(area) {
                     let d = ui.input(|i| i.smooth_scroll_delta.y);
                     self.settings_scroll -= d;
                 }
@@ -1017,6 +1053,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Idioma", "Idioma"),
     (0, "Botones de la ventana", "Botones de la ventana"),
     (0, "Botones de arriba", "Botones de arriba"),
+    (0, "Logo de Cid", "Logo de Cid"),
     (0, "Colores de las pestañas", "Colores de las pestañas"),
     (0, "Pantalla completa (F11)", "Pantalla completa (F11)"),
     (0, "Pantalla completa (F11)", "Con la barra del agente de IA"),

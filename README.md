@@ -79,6 +79,11 @@ Python, `debugpy` (`pip install debugpy`).
   cambios sin guardar y su deshacer. La `x` cierra solo esa ventana; `Ctrl+Q`
   sale de todas (lo de las demás pasa a la principal, que es la que guarda
   la sesión).
+- **Historial local** (menú de Cid → «Historial local…»): cada vez que se
+  guarda un fichero queda una copia (hasta 50 por fichero y 30 días, en
+  `~/.local/state/cid/historial`). Se elige una por la hora y se compara con
+  lo de ahora o se vuelve a ella (`Ctrl+Z` lo deshace). Se puede quitar en
+  Ajustes.
 - **Soltar ficheros** arrastrados desde el gestor de archivos: en cualquier
   parte de la ventana se abren en pestañas (una carpeta sola, como
   proyecto); en el panel de Claude se adjuntan a su próximo mensaje.

@@ -30,6 +30,8 @@ pub struct Settings {
     pub ui_font: String,
     /// Volver a abrir lo de la última vez, con lo que estaba sin guardar.
     pub restore_session: bool,
+    /// Guardar una copia de cada fichero al guardarlo (el historial local).
+    pub local_history: bool,
     /// Preguntar si se confía en una carpeta antes de arrancar lo que puede
     /// ejecutar código suyo (servidores de lenguaje, formato al guardar).
     pub ask_trust: bool,
@@ -109,6 +111,7 @@ impl Default for Settings {
             font: String::new(),
             ui_font: String::new(),
             restore_session: true,
+            local_history: true,
             ask_trust: true,
             trusted_folders: Vec::new(),
             auto_pairs: true,

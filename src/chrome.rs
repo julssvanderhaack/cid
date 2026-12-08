@@ -336,6 +336,7 @@ impl App {
                 MenuItem::new("Guardar como…", "Ctrl+Shift+S", Action::SaveAs).enabled(has),
                 MenuItem::new("Guardar todo", "", Action::SaveAll).enabled(has),
                 MenuItem::new("Recargar del disco", "", Action::Reload).enabled(self.doc().is_some_and(|d| d.path.is_some())),
+                MenuItem::new("Historial local…", "", Action::LocalHistory).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),
                 MenuItem::sub(
                     "Imprimir y exportar",
                     if self.doc().is_some_and(|d| !d.is_media()) {

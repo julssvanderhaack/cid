@@ -379,7 +379,7 @@ impl App {
 
 /// Pone el texto sin guardar encima del que hay en el disco, tocando solo
 /// lo que cambia (así las marcas de línea dicen qué estaba sin guardar).
-fn restore_text(d: &mut Doc, text: &str) {
+pub(crate) fn restore_text(d: &mut Doc, text: &str) {
     let old = d.buf.text();
     let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), text.chars().collect());
     let mut pre = 0;

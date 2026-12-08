@@ -598,6 +598,7 @@ impl App {
                         y += 6.0;
                         label(ui, y, "Al salir");
                         changed |= check(ui, &mut y, "session", "Recordar la sesión, también lo que no se ha guardado", &mut st.restore_session);
+                        changed |= check(ui, &mut y, "history", "Guardar una copia de cada fichero al guardarlo (historial local)", &mut st.local_history);
                         changed |= check(ui, &mut y, "trust", "Preguntar si se confía en una carpeta antes de arrancar sus herramientas", &mut st.ask_trust);
                         y += 6.0;
                         label(ui, y, "La terminal se abre");

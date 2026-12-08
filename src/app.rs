@@ -55,6 +55,10 @@ pub enum Action {
     SaveAsPath(PathBuf),
     SaveAll,
     Reload,
+    LocalHistory,
+    HistoryPick(PathBuf),
+    HistoryCompare(PathBuf),
+    HistoryRestore(PathBuf),
     CloseTab(usize),
     ForceClose(usize),
     SaveAndClose(usize),
@@ -641,6 +645,9 @@ impl App {
         match doc.save() {
             Ok(()) => {
                 let p = doc.path.clone().unwrap();
+                if self.settings.local_history && !doc.is_media() {
+                    crate::history::record(&p, doc.buf.text());
+                }
                 let remote = doc.remote.is_some();
                 self.say(format!("Guardado en {}", crate::chrome::short_path(&p.to_string_lossy())), false);
                 if remote {
@@ -919,6 +926,10 @@ impl App {
                     }
                 }
             }
+            Action::LocalHistory => self.local_history(),
+            Action::HistoryPick(p) => self.history_pick(p),
+            Action::HistoryCompare(p) => self.history_compare(&p),
+            Action::HistoryRestore(p) => self.history_restore(&p),
             Action::Reload => {
                 let syn = &self.syn;
                 let ctx2 = self.ctx.clone();

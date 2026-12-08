@@ -1104,11 +1104,10 @@ impl App {
                         first.sep = true;
                     }
                     items.extend(cmp);
+                } else {
+                    items.extend(self.compare_items(crate::diff::Side::File(path.clone())));
                 }
-                let mut first_new = MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(dir.clone()));
-                if !row.entry.dir {
-                    first_new = first_new.sep();
-                }
+                let first_new = MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(dir.clone())).sep();
                 items.push(first_new);
                 items.push(MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(dir)));
                 items.push(MenuItem::new("Renombrar…", "", Action::ExRename(path.clone())).sep());

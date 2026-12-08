@@ -144,7 +144,10 @@ ruta en `CID_JS_DEBUG`).
   guardar como `.patch`. Desde «Comparar…»: con lo guardado en el disco, con
   otra pestaña, con un fichero o con el portapapeles. También entre dos
   pestañas o dos ficheros cualesquiera: clic derecho en uno → «Elegir para
-  comparar», y en el otro → «Comparar con «…»».
+  comparar», y en el otro → «Comparar con «…»». Lo mismo con **dos
+  carpetas** desde el explorador: sale la lista de lo que cambia y lo que
+  está solo en una (sin `.git`, `target`, `node_modules`…); elegir uno que
+  cambia lo abre en el comparador.
 - **Git**, en su panel: cambios preparados y sin preparar (clic: ver los
   cambios; `+` preparar; deshacer: descartar), commit y enmendar, traer /
   bajar / subir, ramas (cambiar, crear, fusionar, rebase, borrar), etiquetas,

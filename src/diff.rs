@@ -4,6 +4,7 @@
 //! «solo cambios» esconde lo igual, las flechas saltan de cambio en cambio y
 //! se puede guardar como parche (.patch). El cálculo lo hace `similar`.
 
+use std::path::{Path, PathBuf};
 use crate::i18n::tr;
 use crate::app::{Action, App, Focus};
 use crate::dialogs::Dialog;
@@ -699,6 +700,34 @@ impl App {
         }
     }
 
+    /// Dos carpetas: qué ficheros cambian y cuáles están solo en una. Elegir
+    /// uno que cambia lo abre en el comparador; uno que está solo a un lado, lo abre.
+    pub fn compare_dirs(&mut self, a: &Path, b: &Path) {
+        use crate::i18n::tr;
+        let (la, lb) = (dir_files(a), dir_files(b));
+        let (an, bn) = (a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let r = dir_diff(a, &la, b, &lb);
+        if r.changed.is_empty() && r.left.is_empty() && r.right.is_empty() {
+            self.say(format!("{} ({} {})", tr("Las carpetas son iguales"), r.same, tr("ficheros")), false);
+            return;
+        }
+        let mut items = Vec::new();
+        for rel in &r.changed {
+            items.push((format!("{}\t{}", rel.display(), tr("cambia")), Action::CompareSides(Side::File(a.join(rel)), Side::File(b.join(rel)))));
+        }
+        for rel in &r.left {
+            items.push((format!("{}\t{} {an}", rel.display(), tr("solo en")), Action::OpenPath(a.join(rel))));
+        }
+        for rel in &r.right {
+            items.push((format!("{}\t{} {bn}", rel.display(), tr("solo en")), Action::OpenPath(b.join(rel))));
+        }
+        self.say(
+            format!("{} {} · {} {} {an} · {} {} {bn} · {} {}", r.changed.len(), tr("cambian"), r.left.len(), tr("solo en"), r.right.len(), tr("solo en"), r.same, tr("iguales")),
+            false,
+        );
+        self.dialog = Some(crate::dialogs::Dialog::picker_raw(&format!("{an} · {bn}"), items));
+    }
+
     pub fn side_name(&self, s: &Side) -> String {
         match s {
             Side::Tab(id) => self.docs.iter().find(|d| d.id == *id).map(|d| d.name.clone()).unwrap_or_default(),
@@ -710,7 +739,8 @@ impl App {
     pub fn compare_items(&self, me: Side) -> Vec<crate::dialogs::MenuItem> {
         use crate::dialogs::MenuItem;
         let mut v = vec![];
-        if let Some(first) = self.compare_pick.as_ref().filter(|f| **f != me) {
+        let is_dir = |s: &Side| matches!(s, Side::File(p) if p.is_dir());
+        if let Some(first) = self.compare_pick.as_ref().filter(|f| **f != me && is_dir(f) == is_dir(&me)) {
             let label = crate::i18n::tr("Comparar con «{}»").replace("{}", &self.side_name(first));
             v.push(MenuItem::new(&label, "", Action::CompareSides(first.clone(), me.clone())));
         }
@@ -719,6 +749,17 @@ impl App {
     }
 
     pub fn compare_sides(&mut self, a: Side, b: Side) {
+        let dir = |s: &Side| matches!(s, Side::File(p) if p.is_dir());
+        if dir(&a) || dir(&b) {
+            match (a, b) {
+                (Side::File(x), Side::File(y)) if x.is_dir() && y.is_dir() => {
+                    self.compare_pick = None;
+                    self.compare_dirs(&x, &y);
+                }
+                _ => self.say(crate::i18n::tr("Una carpeta solo se compara con otra carpeta").into_owned(), true),
+            }
+            return;
+        }
         match (self.side_text(&a), self.side_text(&b)) {
             (Some((an, at)), Some((bn, bt))) => {
                 self.compare_pick = None;
@@ -729,9 +770,101 @@ impl App {
     }
 }
 
+/// Las carpetas que no se miran al comparar.
+const SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn", "target", "node_modules", "__pycache__", ".venv", ".cache"];
+
+/// Los ficheros de una carpeta (rutas relativas, ordenadas), sin las de arriba.
+fn dir_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            let p = e.path();
+            if ft.is_dir() {
+                if !SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()) {
+                    stack.push(p);
+                }
+            } else if ft.is_file() {
+                if let Ok(rel) = p.strip_prefix(root) {
+                    out.push(rel.to_path_buf());
+                }
+            }
+            if out.len() > 50_000 {
+                break;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct DirDiff {
+    changed: Vec<PathBuf>,
+    left: Vec<PathBuf>,
+    right: Vec<PathBuf>,
+    same: usize,
+}
+
+fn same_file(x: &Path, y: &Path) -> bool {
+    let (Ok(mx), Ok(my)) = (std::fs::metadata(x), std::fs::metadata(y)) else { return false };
+    mx.len() == my.len() && std::fs::read(x).ok() == std::fs::read(y).ok()
+}
+
+fn dir_diff(a: &Path, la: &[PathBuf], b: &Path, lb: &[PathBuf]) -> DirDiff {
+    let mut r = DirDiff::default();
+    let (mut i, mut j) = (0, 0);
+    while i < la.len() || j < lb.len() {
+        match (la.get(i), lb.get(j)) {
+            (Some(x), Some(y)) if x == y => {
+                if same_file(&a.join(x), &b.join(y)) {
+                    r.same += 1;
+                } else {
+                    r.changed.push(x.clone());
+                }
+                i += 1;
+                j += 1;
+            }
+            (Some(x), Some(y)) if x < y => {
+                r.left.push(x.clone());
+                i += 1;
+            }
+            (Some(x), None) => {
+                r.left.push(x.clone());
+                i += 1;
+            }
+            (_, Some(y)) => {
+                r.right.push(y.clone());
+                j += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_folders() {
+        let base = std::env::temp_dir().join(format!("cid-dirdiff-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        for (d, files) in [(&a, [("x.txt", "1"), ("sub/y.txt", "2"), ("solo-a.txt", "a")]), (&b, [("x.txt", "1"), ("sub/y.txt", "3"), ("solo-b.txt", "b")])] {
+            for (f, t) in files {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), t).unwrap();
+            }
+        }
+        std::fs::create_dir_all(a.join(".git")).unwrap();
+        std::fs::write(a.join(".git/HEAD"), "x").unwrap();
+        let r = dir_diff(&a, &dir_files(&a), &b, &dir_files(&b));
+        assert_eq!(r, DirDiff { changed: vec![PathBuf::from("sub/y.txt")], left: vec![PathBuf::from("solo-a.txt")], right: vec![PathBuf::from("solo-b.txt")], same: 1 });
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn carriage_returns_and_bom() {

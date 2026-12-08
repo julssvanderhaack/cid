@@ -59,7 +59,11 @@ fn have(tool: &str) -> bool {
 
 /// El intérprete de la primera línea (`#!/usr/bin/env python3` → «/usr/bin/env python3»).
 fn shebang(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+    // Solo el principio: esto se mira en cada fotograma, y el fichero puede ser enorme.
+    use std::io::Read;
+    let mut head = [0u8; 256];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let text = String::from_utf8_lossy(&head[..n]);
     let first = text.lines().next()?;
     first.strip_prefix("#!").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }

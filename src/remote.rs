@@ -136,10 +136,11 @@ impl RemoteConn {
     fn list(&self, dir: &str) -> Result<(String, Vec<(String, bool, u64)>), String> {
         // `cd` primero para resolver «~» y las rutas relativas; luego cada entrada
         // con su tipo y tamaño (sin depender de GNU find).
-        let d = if dir.is_empty() { "~".to_string() } else { quote(dir) };
+        // «~» sin comillas: entre comillas no es la carpeta personal.
+        let d = if dir.is_empty() || dir == "~" { "~".to_string() } else { quote(dir) };
         let d = if dir.starts_with("~/") { format!("~/{}", quote(&dir[2..])) } else { d };
         let script = format!(
-            "cd {d} && pwd && for f in .[!.]* *; do [ -e \"$f\" ] || continue; if [ -d \"$f\" ]; then printf 'd\\t0\\t%s\\n' \"$f\"; else printf 'f\\t%s\\t%s\\n' \"$(wc -c < \"$f\" 2>/dev/null || echo 0)\" \"$f\"; fi; done"
+            "cd {d} && pwd && for f in .[!.]* *; do [ -e \"$f\" ] || continue; if [ -d \"$f\" ]; then printf 'd\\t0\\t%s\\n' \"$f\"; else printf 'f\\t%s\\t%s\\n' \"$([ -f \"$f\" ] && wc -c < \"$f\" 2>/dev/null || echo 0)\" \"$f\"; fi; done"
         );
         let out = self.run(&script, None)?;
         let text = String::from_utf8_lossy(&out);
@@ -183,7 +184,15 @@ fn cache_path(conn: &RemoteConn, path: &str) -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     let host: String = conn.host.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-    base.join("cid/remote").join(host).join(path.trim_start_matches('/'))
+    // Solo los componentes normales: un nombre con «..» que mande el servidor
+    // no puede sacar la copia de su carpeta.
+    let mut local = base.join("cid/remote").join(host);
+    for part in std::path::Path::new(path).components() {
+        if let std::path::Component::Normal(p) = part {
+            local.push(p);
+        }
+    }
+    local
 }
 
 fn join(dir: &str, name: &str) -> String {

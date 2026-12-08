@@ -227,6 +227,9 @@ impl TermPane {
                         if bracketed {
                             out.extend_from_slice(b"\x1b[200~");
                         }
+                        // Sin ESC ni Ctrl+C dentro (como Alacritty): un texto con
+                        // «ESC[201~» cerraría el pegado y lo demás se ejecutaría.
+                        let s = if bracketed { s.replace(['\x1b', '\x03'], "") } else { s.clone() };
                         out.extend_from_slice(s.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
                         if bracketed {
                             out.extend_from_slice(b"\x1b[201~");

@@ -150,9 +150,14 @@ impl Default for GitState {
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
+        // Los nombres con tildes, tal cual (no «a\303\261o.txt»); y sin el
+        // programa que el repositorio diga en `core.fsmonitor`: git se llama
+        // solo, cada pocos segundos, en cualquier carpeta que se abra.
+        .args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .stdin(std::process::Stdio::null())
@@ -690,12 +695,16 @@ impl App {
             GitOp::Ignore(p) => {
                 let Some(repo) = self.git.repo.clone() else { return };
                 let file = repo.join(".gitignore");
-                let mut text = std::fs::read_to_string(&file).unwrap_or_default();
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
+                // Se añade al final, sin reescribir lo que hay: si no se
+                // pudiera leer (otra codificación), no se pierde.
+                let old = std::fs::read(&file).unwrap_or_default();
+                let mut line = String::new();
+                if !old.is_empty() && !old.ends_with(b"\n") {
+                    line.push('\n');
                 }
-                text.push_str(&format!("/{p}\n"));
-                match std::fs::write(&file, text) {
+                line.push_str(&format!("/{p}\n"));
+                let res = std::fs::OpenOptions::new().append(true).create(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                match res {
                     Ok(()) => self.git_op(GitOp::Refresh),
                     Err(e) => self.say(e.to_string(), true),
                 }

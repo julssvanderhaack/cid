@@ -4,7 +4,7 @@
 
 use crate::app::{Action, App};
 use crate::i18n::tr;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
@@ -189,25 +189,39 @@ pub fn format_text(path: &Path, text: &str) -> Option<Result<String, String>> {
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });
+    // La salida se lee mientras se espera: si nadie la lee, con más de 64 KiB
+    // la herramienta se queda parada escribiendo y nunca termina.
+    let read_all = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = read_all(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stderr = read_all(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     // Que no se quede colgado.
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break st,
             Ok(None) if start.elapsed() > Duration::from_secs(8) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Some(Err(format!("{tool}: {}", tr("tardaba demasiado"))));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => return Some(Err(e.to_string())),
         }
-    }
+    };
     let _ = writer.join();
-    let out = child.wait_with_output().ok()?;
-    if out.status.success() && !out.stdout.is_empty() {
-        Some(Ok(String::from_utf8_lossy(&out.stdout).into_owned()))
+    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    if status.success() && !stdout.is_empty() {
+        Some(Ok(String::from_utf8_lossy(&stdout).into_owned()))
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = String::from_utf8_lossy(&stderr);
         Some(Err(format!("{tool}: {}", err.lines().next().unwrap_or("error"))))
     }
 }
@@ -264,10 +278,17 @@ impl App {
             let tx = tx.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    if tx.send(OutMsg::Line(strip_ansi(&line))).is_err() {
+                // Por bytes: una línea que no es UTF-8 (un compilador que
+                // repite una línea en Latin-1) no corta la lectura.
+                let mut r = BufReader::new(pipe);
+                let mut raw = Vec::new();
+                while r.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
+                    let line = String::from_utf8_lossy(&raw);
+                    let line = line.trim_end_matches(['\n', '\r']);
+                    if tx.send(OutMsg::Line(strip_ansi(line))).is_err() {
                         break;
                     }
+                    raw.clear();
                     ctx.request_repaint();
                 }
             });

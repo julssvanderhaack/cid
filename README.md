@@ -265,6 +265,12 @@ ruta en `CID_JS_DEBUG`).
   orden = "python3 -m http.server"
   carpeta = "docs"   # opcional
   ```
+- **Pruebas**: cada prueba del fichero lleva un ▶ al final de su línea
+  (Rust `#[test]`, pytest `def test_…`, Go `func TestX`, y `test(…)` /
+  `it(…)` de JavaScript y TypeScript con vitest, jest o `node --test`). Al
+  pulsarlo se ejecuta esa sola en «Salida» y se queda con ✓ o ✗. En el menú
+  del botón derecho, «Ejecutar esta prueba» y «Ejecutar las pruebas del
+  fichero» (también en Ajustes → Atajos, sin atajo de fábrica).
 - **Lanzadores** de `.vscode/launch.json` (tipos `cppdbg`, `lldb`,
   `debugpy`/`python` y `node`/`pwa-node`, con `program`, `args`, `cwd`,
   `env`, `stopOnEntry` y `preLaunchTask`), en «Tareas…» y en el menú del
@@ -489,6 +495,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/spell.rs` | El corrector ortográfico |
 | `src/print.rs` | Imprimir y exportar a HTML y PDF |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
+| `src/testrun.rs` | Las pruebas del fichero: encontrarlas, ejecutarlas y leer qué salió |
 | `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |

@@ -1505,6 +1505,7 @@ impl App {
             { let _t = crate::prof::t("refresh_search"); self.refresh_search(); }
             let show_matches = self.search_active();
             let hints = self.eol_hints();
+            let test_marks = self.test_marks();
             let cx = EdCx {
                 theme: &t,
                 syn: &self.syn,
@@ -1533,6 +1534,7 @@ impl App {
                 bulb: self.code.bulb.as_ref().filter(|b| b.0 == self.docs[self.active].id).map(|b| b.2),
                 hints: &hints,
                 rainbow: self.settings.rainbow,
+                tests: &test_marks,
             };
             let doc = &mut self.docs[self.active];
             let out = { let _t = crate::prof::t("editor_ui"); editor_ui(ui, ed, doc, &cx) };
@@ -1549,6 +1551,9 @@ impl App {
             }
             if let Some(p) = out.bulb {
                 self.bulb_clicked(p);
+            }
+            if let Some(l) = out.test {
+                self.actions.push(Action::RunTest(Some(l)));
             }
             if let Some((i, at)) = out.hunk {
                 self.gitline.view = Some((self.docs[self.active].id, i, at));
@@ -1592,6 +1597,10 @@ impl App {
                         MenuItem::new("Comparar…", "", Action::Compare),
                         MenuItem::new("Punto de parada", "F9", Action::ToggleBreakpoint(None)).enabled(d.path.is_some()),
                     ];
+                if !test_marks.is_empty() {
+                    rest.push(MenuItem::new("Ejecutar esta prueba", "", Action::RunTest(None)).sep());
+                    rest.push(MenuItem::new("Ejecutar las pruebas del fichero", "", Action::RunFileTests));
+                }
                 if !items.is_empty() {
                     rest[0].sep = true;
                 }
@@ -1795,8 +1804,11 @@ impl App {
             }
         };
         let color = if self.output.running { t.warn } else if self.output.code == Some(Some(0)) { t.green } else { t.red };
-        p.text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{}  ·  {}", self.output.cmd, state), ui_font(s * 0.92), color);
         let br = Rect::from_min_size(pos2(bar.right() - 110.0, bar.top() + 3.0), vec2(100.0, bar.height() - 6.0));
+        // El estado primero; la orden, cortada antes del botón.
+        let tp = ui.painter_at(Rect::from_min_max(bar.min, pos2(br.left() - 10.0, bar.bottom())));
+        let r = tp.text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &state, ui_font(s * 0.92), color);
+        tp.text(pos2(r.right() + 14.0, bar.center().y), Align2::LEFT_CENTER, self.output.cmd.replace('\n', " "), ui_font(s * 0.92), t.muted);
         if self.output.running {
             if outline_button(ui, br, Id::unique("task-stop"), "Detener", lk, true).clicked() {
                 self.stop_task();

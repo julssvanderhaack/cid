@@ -65,6 +65,8 @@ pub static COMMANDS: &[Cmd] = cmds![
     ("Renombrar…", "F2", Action::RenameSymbol),
     ("Arreglos y refactorizaciones", "Ctrl+.", Action::CodeActions),
     ("Punto de parada", "F9", Action::ToggleBreakpoint(None)),
+    ("Ejecutar esta prueba", "", Action::RunTest(None)),
+    ("Ejecutar las pruebas del fichero", "", Action::RunFileTests),
     ("Ajustar las líneas largas", "Alt+Z", Action::ToggleWrap),
     ("Vista previa", "Ctrl+Shift+V", Action::TogglePreview),
     ("Vista partida", "Ctrl+\\", Action::ToggleSplit),

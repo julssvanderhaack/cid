@@ -49,6 +49,8 @@ pub struct EdCx<'a> {
     pub exec: Option<usize>,
     /// Los paréntesis de un color por pareja.
     pub rainbow: bool,
+    /// Las pruebas: (línea, sin probar / corriendo / bien o mal).
+    pub tests: &'a [(usize, Option<Option<bool>>)],
     /// La línea con bombilla (hay arreglos del servidor).
     pub bulb: Option<usize>,
     /// Las pistas de tipos al final de cada línea: (línea, texto), en orden.
@@ -75,6 +77,8 @@ pub struct EdOut {
     pub conflict: Option<(usize, u8)>,
     /// Se ha pulsado la bombilla: dónde.
     pub bulb: Option<Pos2>,
+    /// Se ha pulsado el ▶ de la prueba de esa línea.
+    pub test: Option<usize>,
 }
 
 const MINI_W: f32 = 96.0;
@@ -491,6 +495,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
                 crate::decor::Hot::Color(a, b, c) => out.color = Some((a, b, c, p)),
                 crate::decor::Hot::Conflict(i, c) => out.conflict = Some((i, c)),
                 crate::decor::Hot::Bulb => out.bulb = Some(p),
+                crate::decor::Hot::Test(line) => out.test = Some(line),
                 crate::decor::Hot::Sticky(line) => {
                     doc.set_caret(doc.buf.line_start(line), false);
                     doc.center = true;
@@ -875,6 +880,36 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             }
         }
 
+        if let Ok(k) = cx.tests.binary_search_by_key(&line, |(l, _)| *l) {
+            // El ▶ de la prueba; luego, ✓ o ✗ (y ⋯ mientras corre).
+            let r = Rect::from_min_size(pos2(ex + cw, ey + 1.0), vec2(lh - 2.0, lh - 2.0));
+            let hov = cx.interactive && ui.rect_contains_pointer(r);
+            if hov {
+                painter.rect_filled(r, 4.0, alpha(t.accent, 0.2));
+            }
+            let c = r.center();
+            let d = lh * 0.22;
+            match cx.tests[k].1 {
+                None => {
+                    painter.add(egui::Shape::convex_polygon(vec![pos2(c.x - d * 0.8, c.y - d), pos2(c.x + d, c.y), pos2(c.x - d * 0.8, c.y + d)], t.accent, egui::Stroke::NONE));
+                }
+                Some(None) => {
+                    for i in 0..3 {
+                        painter.circle_filled(pos2(c.x + (i as f32 - 1.0) * d, c.y), 1.6, t.muted);
+                    }
+                }
+                Some(Some(true)) => {
+                    painter.line(vec![pos2(c.x - d, c.y), pos2(c.x - d * 0.2, c.y + d * 0.8), pos2(c.x + d, c.y - d * 0.8)], egui::Stroke::new(2.0, t.green));
+                }
+                Some(Some(false)) => {
+                    let s = egui::Stroke::new(2.0, t.red);
+                    painter.line_segment([pos2(c.x - d * 0.8, c.y - d * 0.8), pos2(c.x + d * 0.8, c.y + d * 0.8)], s);
+                    painter.line_segment([pos2(c.x - d * 0.8, c.y + d * 0.8), pos2(c.x + d * 0.8, c.y - d * 0.8)], s);
+                }
+            }
+            hot.push((r, crate::decor::Hot::Test(line)));
+            ex += cw + lh + 2.0;
+        }
         if cx.bulb == Some(line) {
             // Una bombilla: un círculo con su casquillo.
             let r = Rect::from_min_size(pos2(ex, ey + 1.0), vec2(lh - 2.0, lh - 2.0));

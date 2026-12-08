@@ -191,6 +191,7 @@ impl App {
                         bulb: None,
                         hints: &[],
                         rainbow: self.settings.rainbow,
+                        tests: &[],
                         theme: &lk.t,
                         syn: &self.syn,
                         font_size: fs,

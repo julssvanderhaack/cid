@@ -17,6 +17,8 @@ pub enum Hot {
     Conflict(usize, u8),
     /// La bombilla de los arreglos.
     Bulb,
+    /// El ▶ de una prueba (su línea).
+    Test(usize),
 }
 
 pub fn indent_cols(text: &str) -> Option<usize> {

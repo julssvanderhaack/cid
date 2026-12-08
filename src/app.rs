@@ -167,6 +167,9 @@ pub enum Action {
     RunFile(crate::run::RunKind),
     RunInTerminal(String, std::path::PathBuf),
     DebugStart(String),
+    /// Ejecutar la prueba de esa línea (o la del cursor) / las del fichero.
+    RunTest(Option<usize>),
+    RunFileTests,
     /// Depurar con esta configuración (de launch.json), quizá tras una tarea.
     DebugWith(Box<crate::debug::DebugCfg>, Option<String>),
     DebugStop,
@@ -290,6 +293,8 @@ pub struct App {
     pub compare_pick: Option<crate::diff::Side>,
     /// Lo que se hace cuando la tarea de «Salida» termina bien (p. ej. ejecutar lo compilado).
     pub after_task: Option<Action>,
+    /// Las pruebas del fichero y lo que han dado.
+    pub tests: crate::testrun::Tests,
     /// Lo copiado de una nota (texto, con su formato, y de qué carpeta).
     pub note_clip: Option<(String, Vec<crate::rich::model::Block>, PathBuf)>,
     /// Las tipografías del sistema cargadas para las notas, y si tienen cursiva propia.
@@ -427,6 +432,7 @@ impl App {
             zen: false,
             compare_pick: None,
             after_task: None,
+            tests: Default::default(),
             note_clip: None,
             note_fonts: vec![],
             note_font_italic: Default::default(),
@@ -1545,6 +1551,8 @@ impl App {
             Action::OpenNote(p) => self.open_note(p),
             Action::DeleteNote(p) => self.delete_note(p),
             Action::DebugStart(line) => self.start_debug(line, ctx),
+            Action::RunTest(line) => self.run_test_at(line, ctx),
+            Action::RunFileTests => self.run_file_tests(ctx),
             Action::DebugWith(cfg, before) => self.debug_with(*cfg, before, ctx),
             Action::DebugStop => self.stop_debug(),
             Action::DebugCmd(c) => self.debug_cmd(c),

@@ -553,6 +553,7 @@ const EN: &[(&str, &str)] = &[
     ("No se pudo mover la página", "Could not move the page"),
     ("Página movida a", "Page moved to"),
     ("No se pudo guardar la nota:", "Could not save the note:"),
+    ("No se pudo leer la sesión; lo que estaba sin guardar queda en {}", "Could not read the session; the unsaved text is kept in {}"),
     ("Nota · guardando…", "Note · saving…"),
     ("Nota · guardada", "Note · saved"),
     ("elegidas", "selected"),

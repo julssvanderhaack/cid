@@ -43,26 +43,70 @@ fn dir_for(root: &Path) -> Option<PathBuf> {
     Some(base.join("cid").join("sessions").join(format!("{name}-{h:016x}")))
 }
 
+/// Si el proceso que dejó el cerrojo sigue vivo (y es otro Cid).
+fn lock_alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.contains("cid"))
+}
+
 impl App {
+    /// Solo una ventana lleva la sesión de una carpeta: dos a la vez se
+    /// pisarían las copias de lo que está sin guardar (los `backup-N.txt` se
+    /// numeran igual en cada proceso). La segunda funciona sin sesión, y por
+    /// eso pregunta al salir como cuando la sesión está desactivada.
+    pub fn session_owned(&mut self) -> bool {
+        if !self.settings.restore_session {
+            return false;
+        }
+        if let Some(own) = self.session_owner {
+            return own;
+        }
+        let own = (|| {
+            let dir = dir_for(&self.root)?;
+            std::fs::create_dir_all(&dir).ok()?;
+            let lock = dir.join("lock");
+            let me = std::process::id();
+            let other = std::fs::read_to_string(&lock).ok().and_then(|t| t.trim().parse::<u32>().ok());
+            if other.is_some_and(|pid| pid != me && lock_alive(pid)) {
+                return Some(false);
+            }
+            std::fs::write(&lock, me.to_string()).ok()?;
+            Some(true)
+        })()
+        .unwrap_or(false);
+        self.session_owner = Some(own);
+        own
+    }
+
+    /// Suelta el cerrojo de la sesión (al salir o al cambiar de carpeta).
+    pub fn session_release(&mut self) {
+        if self.session_owner.take() == Some(true) {
+            if let Some(dir) = dir_for(&self.root) {
+                let _ = std::fs::remove_file(dir.join("lock"));
+            }
+        }
+    }
+
     fn session_key(&self) -> Vec<(u64, u64, usize)> {
         let mut k: Vec<(u64, u64, usize)> = self.docs.iter().map(|d| (d.id, d.buf.state(), d.caret)).collect();
         k.push((u64::MAX, self.active as u64, 0));
         k
     }
 
-    /// Guarda la sesión si ha cambiado algo desde la última vez.
-    pub fn save_session(&mut self, force: bool) {
-        if !self.settings.restore_session {
-            return;
+    /// Guarda la sesión si ha cambiado algo desde la última vez. Devuelve si
+    /// ha quedado todo guardado: quien sale sin preguntar depende de ello.
+    pub fn save_session(&mut self, force: bool) -> bool {
+        if !self.session_owned() {
+            return false;
         }
         let key = self.session_key();
         if !force && key == self.session_saved {
-            return;
+            return true;
         }
-        let Some(dir) = dir_for(&self.root) else { return };
+        let Some(dir) = dir_for(&self.root) else { return false };
         if std::fs::create_dir_all(&dir).is_err() {
-            return;
+            return false;
         }
+        let mut ok = true;
         let mut keep: Vec<String> = Vec::new();
         let mut s = Session { active: self.active, untitled: self.untitled, ..Default::default() };
         for d in &self.docs {
@@ -75,7 +119,8 @@ impl App {
                 // Solo se reescribe si el texto ha cambiado.
                 let state = (d.id, d.buf.state());
                 if !self.backups_written.contains(&state) || !dir.join(&name).exists() {
-                    if std::fs::write(dir.join(&name), d.buf.text()).is_err() {
+                    if crate::fsutil::write_atomic(&dir.join(&name), d.buf.text().as_bytes()).is_err() {
+                        ok = false;
                         continue;
                     }
                     self.backups_written.retain(|(id, _)| *id != d.id);
@@ -99,8 +144,13 @@ impl App {
                 preview: d.preview.is_some(),
             });
         }
-        if let Ok(json) = serde_json::to_string_pretty(&s) {
-            let _ = std::fs::write(dir.join("session.json"), json);
+        match serde_json::to_string_pretty(&s) {
+            Ok(json) => ok &= crate::fsutil::write_atomic(&dir.join("session.json"), json.as_bytes()).is_ok(),
+            Err(_) => ok = false,
+        }
+        if !ok {
+            // Sin la lista nueva escrita no se borra ninguna copia.
+            return false;
         }
         // Las copias de lo que ya está guardado o cerrado sobran.
         if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -112,11 +162,12 @@ impl App {
             }
         }
         self.session_saved = key;
+        true
     }
 
     /// Cada pocos segundos, por si el programa se cierra de golpe.
     pub fn session_tick(&mut self) {
-        if !self.settings.restore_session {
+        if !self.session_owned() {
             return;
         }
         if self.session_at.elapsed().as_secs_f32() > 4.0 {
@@ -128,12 +179,27 @@ impl App {
 
     /// Abre lo que había la última vez en esta carpeta.
     pub fn restore_session(&mut self) {
-        if !self.settings.restore_session {
+        if !self.session_owned() {
             return;
         }
         let Some(dir) = dir_for(&self.root) else { return };
         let Ok(json) = std::fs::read_to_string(dir.join("session.json")) else { return };
-        let Ok(s) = serde_json::from_str::<Session>(&json) else { return };
+        let Ok(s) = serde_json::from_str::<Session>(&json) else {
+            // La lista no se entiende (se quedó a medias): las copias de lo
+            // que estaba sin guardar se apartan, que el próximo guardado
+            // borraría las que no reconoce.
+            let _ = crate::fsutil::keep_bad(&dir.join("session.json"));
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.starts_with("backup-") {
+                        let _ = std::fs::rename(e.path(), dir.join(format!("recuperado-{n}")));
+                    }
+                }
+            }
+            self.say(format!("No se pudo leer la sesión; lo que estaba sin guardar queda en {}", dir.display()), true);
+            return;
+        };
         self.untitled = self.untitled.max(s.untitled);
         for sd in s.docs {
             let backup = sd.backup.as_ref().and_then(|b| std::fs::read_to_string(dir.join(b)).ok());
@@ -161,8 +227,21 @@ impl App {
                 }
                 None => continue,
             }
-            let i = if self.docs.len() > before { self.docs.len() - 1 } else { self.active };
+            let opened = self.docs.len() > before;
+            let i = if opened { self.docs.len() - 1 } else { self.active };
             let Some(d) = self.docs.get_mut(i) else { continue };
+            // Si no se abrió (sin permiso, demasiado grande), el activo es
+            // otro fichero: su texto guardado no es para él.
+            if !opened {
+                let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|ca| b.canonicalize().ok() == Some(ca));
+                let hit = match (&sd.path, &d.path) {
+                    (Some(p), Some(dp)) => same(Path::new(p), dp),
+                    _ => false,
+                };
+                if !hit {
+                    continue;
+                }
+            }
             if d.is_media() {
                 continue;
             }

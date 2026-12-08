@@ -277,6 +277,8 @@ pub struct App {
     pub session_saved: Vec<(u64, u64, usize)>,
     pub session_at: std::time::Instant,
     pub backups_written: Vec<(u64, u64)>,
+    /// Si esta ventana lleva la sesión de la carpeta (`None`: aún no se ha mirado).
+    pub session_owner: Option<bool>,
     /// El texto que espera a que se elija el fichero con el que compararlo.
     pub compare_pending: Option<(String, String)>,
     pub psearch: crate::psearch::ProjectSearch,
@@ -367,6 +369,7 @@ impl App {
             session_saved: vec![],
             session_at: std::time::Instant::now(),
             backups_written: vec![],
+            session_owner: None,
             compare_pending: None,
             psearch: Default::default(),
             split: Default::default(),
@@ -518,6 +521,9 @@ impl App {
             self.say(format!("No es una carpeta: {}", dir.display()), true);
             return;
         }
+        // La sesión de la carpeta que se deja, antes de cambiar de raíz.
+        self.save_session(true);
+        self.session_release();
         self.explorer.set_root(dir.clone());
         self.root = dir.clone();
         self.terms.clear(); // la próxima terminal se abre en la carpeta nueva
@@ -918,8 +924,10 @@ impl App {
                     self.save_note_doc(i);
                 }
                 let dirty: Vec<&str> = self.docs.iter().filter(|d| d.buf.dirty()).map(|d| d.name.as_str()).collect();
-                // Con la sesión, lo que está sin guardar se queda guardado aparte: no se pregunta.
-                if dirty.is_empty() || self.settings.restore_session {
+                let dirty: Vec<String> = dirty.into_iter().map(str::to_string).collect();
+                // Con la sesión, lo que está sin guardar se queda guardado aparte: no se pregunta
+                // (si de verdad se ha podido guardar).
+                if dirty.is_empty() || self.save_session(true) {
                     self.run(Action::ForceQuit, ctx);
                 } else {
                     let text = if dirty.len() == 1 {
@@ -946,6 +954,7 @@ impl App {
             }
             Action::ForceQuit => {
                 self.save_session(true);
+                self.session_release();
                 self.quitting = true;
                 self.settings.save();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1711,9 +1720,15 @@ impl App {
 
     /// Cerrar la ventana con cambios sin guardar pregunta antes; y el título.
     pub fn window_state(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.settings.restore_session {
-            self.save_session(true);
-            self.quitting = true;
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            // Las notas se guardan solas, también al cerrar desde el gestor de ventanas.
+            for i in 0..self.docs.len() {
+                self.save_note_doc(i);
+            }
+            if self.save_session(true) {
+                self.session_release();
+                self.quitting = true;
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.docs.iter().any(|d| d.buf.dirty()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

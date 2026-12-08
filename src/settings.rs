@@ -144,8 +144,19 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut s: Settings =
-            path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+        let mut s: Settings = match path().and_then(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))) {
+            Some((p, t)) => toml::from_str(&t).unwrap_or_else(|e| {
+                // Un fichero que no se entiende no se pierde: el próximo
+                // guardado lo sustituiría por los valores de fábrica.
+                let bad = crate::fsutil::keep_bad(&p);
+                eprintln!("cid: {}: {e}", p.display());
+                if let Some(bad) = bad {
+                    eprintln!("cid: se ha guardado una copia en {}", bad.display());
+                }
+                Settings::default()
+            }),
+            None => Settings::default(),
+        };
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.ui_font_size = s.ui_font_size.clamp(10.0, 24.0);
         s.corner_radius = s.corner_radius.clamp(0.0, 16.0);
@@ -160,7 +171,7 @@ impl Settings {
                 let _ = std::fs::create_dir_all(dir);
             }
             if let Ok(t) = toml::to_string_pretty(self) {
-                let _ = std::fs::write(p, t);
+                let _ = crate::fsutil::write_atomic(&p, t.as_bytes());
             }
         }
     }

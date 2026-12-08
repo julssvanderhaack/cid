@@ -645,6 +645,8 @@ const EN: &[(&str, &str)] = &[
     ("clic: ir allí · Esc: cerrar", "click: go there · Esc: close"),
     ("Usos de", "Uses of"),
     ("Ver la definición aquí", "Peek definition"),
+    ("Cada pareja de paréntesis de un color", "Colour each bracket pair"),
+    ("Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)", "Rename the opening and closing tag together (HTML, XML)"),
     ("Margen derecho", "Right margin"), ("Abrir rápido", "Quick open"), ("Órdenes", "Commands"), ("Panel", "Panel"),
     ("Nombre del fichero · :línea · #función", "File name · :line · #function"), ("Aún se está leyendo el proyecto", "The project is still being read"),
     ("Cambiar el lenguaje del fichero", "Change the file's language"), ("Pantalla completa", "Full screen"), ("La terminal se abre", "Terminal opens"),

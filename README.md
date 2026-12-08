@@ -162,7 +162,9 @@ Python, `debugpy` (`pip install debugpy`).
   (`Ctrl+/`), subir y bajar líneas (`Alt+↑/↓`), borrar línea
   (`Ctrl+Shift+K`), unir, ordenar, quitar repetidas, mayúsculas / minúsculas
   / Título, quitar espacios finales, tabuladores ↔ espacios, fecha y hora,
-  estadísticas. Además: el paréntesis pareja iluminado, paréntesis y comillas
+  estadísticas. Además: **cada pareja de paréntesis de un color** según lo
+  honda que esté, en HTML / XML **la etiqueta de cierre cambia a la vez** que
+  la de apertura (y al revés), las dos se quitan en Ajustes; el paréntesis pareja iluminado, paréntesis y comillas
   que se cierran solos, margen derecho y quitar espacios al guardar.
 - **Esqueletos propios** en `~/.config/cid/snippets.toml` (el `+` del panel lo
   crea con ejemplos); se recargan al guardarlo.

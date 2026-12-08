@@ -210,11 +210,33 @@ pub struct DocSyntax {
     pub syntax: usize,
     states: Vec<(ParseState, HighlightState)>, // states[i]: cómo empieza la línea i
     spans: Vec<Vec<Span>>,
+    depths: Vec<u32>, // depths[i]: cuántos paréntesis abiertos hay al empezar la línea i
+}
+
+/// Los paréntesis de una línea que cuentan (fuera de cadenas y comentarios):
+/// (byte, profundidad), y la profundidad al acabar.
+pub fn brackets(text: &str, spans: &[Span], mut depth: u32) -> (Vec<(usize, u32)>, u32) {
+    let mut out = Vec::new();
+    let quiet = |b: usize| spans.iter().any(|s| (s.start as usize) <= b && b < s.end as usize && matches!(s.cls, Class::String | Class::Comment));
+    for (b, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' if !quiet(b) => {
+                out.push((b, depth));
+                depth += 1;
+            }
+            ')' | ']' | '}' if !quiet(b) => {
+                depth = depth.saturating_sub(1);
+                out.push((b, depth));
+            }
+            _ => {}
+        }
+    }
+    (out, depth)
 }
 
 impl DocSyntax {
     pub fn new(syntax: usize) -> Self {
-        Self { syntax, states: vec![], spans: vec![] }
+        Self { syntax, states: vec![], spans: vec![], depths: vec![] }
     }
 
     pub fn set_syntax(&mut self, syntax: usize) {
@@ -222,12 +244,23 @@ impl DocSyntax {
         // Todo de nuevo: el estado de la primera línea era de la gramática anterior.
         self.states.clear();
         self.spans.clear();
+        self.depths.clear();
     }
 
     pub fn invalidate(&mut self, line: usize) {
         if line < self.spans.len() {
             self.spans.truncate(line);
             self.states.truncate(line + 1);
+            self.depths.truncate(line + 1);
+        }
+    }
+
+    /// Los paréntesis abiertos al empezar la línea (si ya se ha coloreado hasta ahí).
+    pub fn depth(&self, line: usize) -> Option<u32> {
+        if line < self.spans.len() {
+            self.depths.get(line).copied()
+        } else {
+            None
         }
     }
 
@@ -287,6 +320,7 @@ impl DocSyntax {
         if self.states.is_empty() {
             let syntax = &syn.set.syntaxes()[self.syntax];
             self.states.push((ParseState::new(syntax), HighlightState::new(&hl, ScopeStack::new())));
+            self.depths = vec![0];
         }
         let start = Instant::now();
         let mut n = 0;
@@ -315,6 +349,10 @@ impl DocSyntax {
                     }
                 }
             }
+            let d0 = self.depths.get(i).copied().unwrap_or(0);
+            let d1 = if line.len() <= LINE_MAX { brackets(line.trim_end_matches('\n'), &out, d0).1 } else { d0 };
+            self.depths.truncate(i + 1);
+            self.depths.push(d1);
             self.spans.push(out);
             self.states.push((ps, hs));
             n += 1;
@@ -349,6 +387,19 @@ mod tests {
             ds.ensure(&syn, &buf, last, Duration::from_secs(60));
             eprintln!("línea {last} ({k}): {:?}", t.elapsed());
         }
+    }
+
+    #[test]
+    fn bracket_depths() {
+        let syn = Syntaxes::new();
+        let buf = Buffer::new("int f(int a) {\n    g(\"(\", [1]);\n}\n");
+        let mut ds = DocSyntax::new(syn.detect("a.c", ""));
+        assert!(ds.ensure(&syn, &buf, buf.len_lines() - 1, Duration::from_secs(5)));
+        assert_eq!((ds.depth(0), ds.depth(1), ds.depth(2)), (Some(0), Some(1), Some(1)));
+        let (marks, end) = brackets(&buf.line_text(1), ds.spans(1).unwrap(), 1);
+        // g( [ ] ): el «(» de la cadena no cuenta.
+        assert_eq!(marks.iter().map(|m| m.1).collect::<Vec<_>>(), vec![1, 2, 2, 1]);
+        assert_eq!(end, 1);
     }
 
     #[test]

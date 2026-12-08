@@ -47,6 +47,8 @@ pub struct EdCx<'a> {
     /// Los puntos de parada (si el fichero puede tenerlos) y dónde está parado el depurador.
     pub breakpoints: Option<Option<&'a std::collections::BTreeSet<usize>>>,
     pub exec: Option<usize>,
+    /// Los paréntesis de un color por pareja.
+    pub rainbow: bool,
     /// La línea con bombilla (hay arreglos del servidor).
     pub bulb: Option<usize>,
     /// Las pistas de tipos al final de cada línea: (línea, texto), en orden.
@@ -165,7 +167,7 @@ fn section(a: usize, b: usize, format: TextFormat) -> LayoutSection {
     LayoutSection { leading_space: 0.0, byte_range: ByteIndex(a)..ByteIndex(b), format, wrap_indent: 0.0 }
 }
 
-fn line_job(text: &str, spans: Option<&[Span]>, t: &Theme, f: &Fonts) -> LayoutJob {
+fn line_job(text: &str, spans: Option<&[Span]>, t: &Theme, f: &Fonts, depth: Option<u32>) -> LayoutJob {
     let mut job = LayoutJob::default();
     // Los tabuladores, como espacios hasta la siguiente columna de 4.
     let map: Option<Vec<u32>> = if text.contains('\t') {
@@ -233,6 +235,36 @@ fn line_job(text: &str, spans: Option<&[Span]>, t: &Theme, f: &Fonts) -> LayoutJ
     }
     if pos < len {
         job.sections.push(section(pos, len, fmt(Class::Text)));
+    }
+    // Los paréntesis, de un color por pareja (según lo hondo que estén).
+    if let (Some(d), Some(spans)) = (depth, spans) {
+        let colors = [t.warn, t.accent, t.blue];
+        let marks = crate::syntax::brackets(text, spans, d).0;
+        if !marks.is_empty() {
+            let mut out: Vec<LayoutSection> = Vec::with_capacity(job.sections.len() + marks.len() * 2);
+            let mut mi = 0;
+            for sec in job.sections.drain(..) {
+                let mut a = sec.byte_range.start.0;
+                let end = sec.byte_range.end.0;
+                while mi < marks.len() && at(marks[mi].0 as u32) < end {
+                    let b = at(marks[mi].0 as u32);
+                    if b >= a {
+                        if b > a {
+                            out.push(section(a, b, sec.format.clone()));
+                        }
+                        let mut f2 = sec.format.clone();
+                        f2.color = colors[(marks[mi].1 as usize) % colors.len()];
+                        out.push(section(b, b + 1, f2));
+                        a = b + 1;
+                    }
+                    mi += 1;
+                }
+                if a < end {
+                    out.push(section(a, end, sec.format));
+                }
+            }
+            job.sections = out;
+        }
     }
     job
 }
@@ -413,7 +445,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
 
     let galley_of = |ui: &Ui, doc: &Doc, line: usize| -> (String, Arc<Galley>) {
         let text = doc.buf.line_text(line);
-        let job = line_job(&text, doc.syn.spans(line), t, &fonts);
+        let job = line_job(&text, doc.syn.spans(line), t, &fonts, if cx.rainbow { doc.syn.depth(line) } else { None });
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         (text, galley)
     };

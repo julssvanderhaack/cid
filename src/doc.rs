@@ -31,6 +31,8 @@ pub struct Doc {
     /// Con el ajuste de línea, las columnas de cada fila de pantalla (lo pone
     /// el editor al dibujar): ↑ ↓ van por filas, no por líneas enteras.
     pub wrap_cols: Option<usize>,
+    /// La etiqueta HTML que se está renombrando junto con su pareja.
+    pub tag_link: Option<crate::tags::Link>,
     pub top: f32,                // desplazamiento, en píxeles
     pub left: f32,
     pub max_w: f32,
@@ -145,7 +147,7 @@ impl Doc {
         d
     }
 
-    fn from_text(id: u64, text: &str, path: Option<PathBuf>, name: String, syn: &Syntaxes) -> Self {
+    pub(crate) fn from_text(id: u64, text: &str, path: Option<PathBuf>, name: String, syn: &Syntaxes) -> Self {
         let first = text.lines().next().unwrap_or("");
         let syntax = syn.detect(&name, first);
         Self {
@@ -161,6 +163,7 @@ impl Doc {
             anchor: 0,
             want_col: None,
             wrap_cols: None,
+            tag_link: None,
             top: 0.0,
             left: 0.0,
             max_w: 0.0,

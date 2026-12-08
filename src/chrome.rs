@@ -1385,6 +1385,15 @@ impl App {
             self.docs[self.active].auto_pairs = self.settings.auto_pairs;
             if editor_keys {
                 let events = ctx.input(|i| i.events.clone());
+                // Las etiquetas HTML enlazadas: lo de antes de escribir.
+                // (Deshacer y los atajos no: ya traen la pareja como estaba.)
+                let keyed = !events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, key, modifiers, .. } if modifiers.command && !matches!(key, Key::Backspace | Key::Delete)))
+                    && events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Key { pressed: true, .. }));
+                let tag_pre = if keyed && self.settings.linked_tags && crate::tags::applies(self.syn.name(self.docs[self.active].syn.syntax)) {
+                    crate::tags::before(&self.docs[self.active])
+                } else {
+                    None
+                };
                 let page = self.page;
                 let mut typed = false;
                 let mut other = false;
@@ -1458,6 +1467,9 @@ impl App {
                         other = true;
                     }
                 }
+                if keyed && (tag_pre.is_some() || self.docs[self.active].tag_link.is_some()) {
+                    crate::tags::after(&mut self.docs[self.active], tag_pre);
+                }
                 if typed {
                     { let _t = crate::prof::t("signature_tick"); self.signature_tick(); }
                     { let _t = crate::prof::t("update_completion"); self.update_completion(&ctx, false); }
@@ -1497,6 +1509,7 @@ impl App {
                 diags: self.docs[self.active].path.as_ref().and_then(|p| self.code.diags.get(p)).map(|v| v.as_slice()).unwrap_or(&[]),
                 bulb: self.code.bulb.as_ref().filter(|b| b.0 == self.docs[self.active].id).map(|b| b.2),
                 hints: &hints,
+                rainbow: self.settings.rainbow,
             };
             let doc = &mut self.docs[self.active];
             let out = { let _t = crate::prof::t("editor_ui"); editor_ui(ui, ed, doc, &cx) };

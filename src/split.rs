@@ -190,6 +190,7 @@ impl App {
                         exec: None,
                         bulb: None,
                         hints: &[],
+                        rainbow: self.settings.rainbow,
                         theme: &lk.t,
                         syn: &self.syn,
                         font_size: fs,

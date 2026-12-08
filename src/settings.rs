@@ -57,6 +57,10 @@ pub struct Settings {
     pub inline_blame: bool,
     /// Las pistas de tipos del servidor de lenguaje, al final de la línea.
     pub inlay_hints: bool,
+    /// Cada pareja de paréntesis de un color.
+    pub rainbow: bool,
+    /// Cambiar a la vez la etiqueta de apertura y la de cierre.
+    pub linked_tags: bool,
     pub emmet: bool,
     pub autosave: bool,
     pub format_on_save: bool,
@@ -129,6 +133,8 @@ impl Default for Settings {
             git_gutter: true,
             inline_blame: false,
             inlay_hints: true,
+            rainbow: true,
+            linked_tags: true,
             emmet: true,
             autosave: false,
             format_on_save: false,

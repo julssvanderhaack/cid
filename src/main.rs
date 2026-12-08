@@ -28,6 +28,7 @@ mod fsutil;
 mod gestures;
 mod procs;
 mod prof;
+mod tags;
 mod actions;
 mod history;
 mod winbtns;

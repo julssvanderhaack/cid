@@ -591,6 +591,8 @@ impl App {
                         label(ui, y, "Git");
                         changed |= check(ui, &mut y, "gutter", "Marcas de cambios en el margen", &mut st.git_gutter);
                         changed |= check(ui, &mut y, "blame", "Autor del último cambio de la línea", &mut st.inline_blame);
+                        changed |= check(ui, &mut y, "linked", "Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)", &mut st.linked_tags);
+                        changed |= check(ui, &mut y, "rainbow", "Cada pareja de paréntesis de un color", &mut st.rainbow);
                         changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
                         y += 6.0;
                         label(ui, y, "Notas");

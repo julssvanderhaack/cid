@@ -331,6 +331,27 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore]
+    fn bench_last_line() {
+        let syn = Syntaxes::new();
+        let text = std::fs::read_to_string(std::env::var("CID_BENCH").unwrap()).unwrap();
+        let mut buf = Buffer::new(&text);
+        let mut ds = DocSyntax::new(syn.detect("a.c", ""));
+        let t = Instant::now();
+        assert!(ds.ensure(&syn, &buf, buf.len_lines() - 1, Duration::from_secs(60)));
+        eprintln!("todo: {:?}", t.elapsed());
+        for k in 0..5 {
+            let end = buf.len_chars();
+            buf.insert(end, "int v = a + b;");
+            let last = buf.len_lines() - 1;
+            ds.invalidate(last);
+            let t = Instant::now();
+            ds.ensure(&syn, &buf, last, Duration::from_secs(60));
+            eprintln!("línea {last} ({k}): {:?}", t.elapsed());
+        }
+    }
+
+    #[test]
     fn symbols_of_c() {
         let syn = Syntaxes::new();
         let buf = Buffer::new("struct espada { int filo; };\n\nint main(void) {\n    return 0;\n}\n");

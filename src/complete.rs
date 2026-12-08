@@ -59,7 +59,7 @@ pub fn word_items(doc: &Doc, prefix: &str, syntax: &str) -> Vec<Item> {
     }
     if doc.buf.len_chars() < 4_000_000 {
         let mut word = String::new();
-        let mut pos = 0usize;
+        let mut pos: usize;
         let mut wstart = 0usize;
         let own = doc_start(doc); // la palabra del cursor no se ofrece a sí misma
         let mut push = |word: &mut String, wstart: usize| {
@@ -73,7 +73,15 @@ pub fn word_items(doc: &Doc, prefix: &str, syntax: &str) -> Vec<Item> {
             }
             word.clear();
         };
-        for chunk in doc.buf.rope().chunks() {
+        // Solo alrededor del cursor: en un fichero grande, recorrerlo entero en
+        // cada letra frena la escritura (las de todo el proyecto ya vienen del índice).
+        const AROUND: usize = 3000;
+        let line = doc.buf.line_col(doc.caret.min(doc.buf.len_chars())).0;
+        let first = line.saturating_sub(AROUND);
+        let last = (line + AROUND).min(doc.buf.len_lines());
+        let (a, b) = (doc.buf.line_start(first), if last >= doc.buf.len_lines() { doc.buf.len_chars() } else { doc.buf.line_start(last) });
+        pos = a;
+        for chunk in doc.buf.rope().slice(a..b).chunks() {
             for c in chunk.chars() {
                 if is_word(c) {
                     if word.is_empty() {

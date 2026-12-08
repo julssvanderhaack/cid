@@ -26,6 +26,7 @@ mod fold;
 mod fonts;
 mod fsutil;
 mod gestures;
+mod prof;
 mod git;
 mod gitline;
 mod i18n;
@@ -78,6 +79,7 @@ struct Host {
 
 /// Lo que cada ventana hace después de dibujarse.
 fn after_frame(app: &mut app::App, ctx: &egui::Context) {
+    let _t = prof::t("after_frame");
     app.color_picker_ui(ctx);
     app.hunk_view_ui(ctx);
     app.gitline_tick(ctx);
@@ -267,6 +269,7 @@ impl Host {
 impl eframe::App for Host {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let _t = prof::t("FOTOGRAMA");
         self.before(&ctx);
         self.wins[0].frame(ui);
         after_frame(&mut self.wins[0], &ctx);

@@ -392,8 +392,8 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
 
     // ---- el ajuste de línea: cada fila de pantalla lleva `wc` columnas ----
     let wrap_cols = cx.wrap.then(|| (((view_w - cw * 0.5) / cw).floor() as usize).max(8));
-    doc.fold_refresh();
-    doc.wrap.update(&doc.buf, wrap_cols, &doc.folds.hidden);
+    { let _t = crate::prof::t("ed:fold_refresh"); doc.fold_refresh(); }
+    { let _t = crate::prof::t("ed:wrap"); doc.wrap.update(&doc.buf, wrap_cols, &doc.folds.hidden); }
     let wrapping = cx.wrap && doc.wrap.wrapped && !doc.wrap.starts.is_empty();
     let wc = if wrapping { wrap_cols.unwrap_or(usize::MAX) } else { usize::MAX };
     let wrap_w = if wrapping { wc as f32 * cw } else { 0.0 };
@@ -590,14 +590,17 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     let max_left = if wrapping { 0.0 } else { (doc.max_w + cw * 4.0 - view_w).max(0.0) };
     doc.left = doc.left.clamp(0.0, max_left).round();
 
+    let _t_hl = crate::prof::t("ed:coloreado+dibujo");
     // ---- el coloreado, hasta lo que se ve ----
     let first_row = (doc.top / lh).floor() as usize;
     let last_row = (first_row + page + 1).min(total_rows - 1);
     let first = doc.wrap.line_at(first_row).min(n_lines - 1);
     let last = doc.wrap.line_at(last_row).min(n_lines - 1);
+    let _t_c = crate::prof::t("ed:coloreado");
     if !doc.syn.ensure(cx.syn, &doc.buf, last, Duration::from_millis(7)) {
         ui.ctx().request_repaint();
     }
+    drop(_t_c);
 
     // ---- el dibujo ----
     let painter = ui.painter_at(text_rect);
@@ -923,6 +926,8 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         }
     }
 
+    drop(_t_hl);
+    let _t_st = crate::prof::t("ed:cabecera");
     // ---- la cabecera fija: las líneas que abren los bloques de arriba ----
     if cx.sticky && doc.top > 0.0 {
         let f = doc.wrap.line_at(first_row + 1).min(n_lines - 1);
@@ -955,11 +960,14 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     }
     doc.hot = hot;
 
+    drop(_t_st);
+    let _t_mm = crate::prof::t("ed:minimapa");
     // ---- el minimapa ----
     if mini_w > 0.0 {
         minimap(ui, mini, doc, cx, lh, view_h, total_rows, id);
     }
 
+    drop(_t_mm);
     // ---- las barras de desplazamiento ----
     let track = Rect::from_min_max(pos2(rect.right() - SB_W, rect.top()), rect.max);
     let sp = ui.painter_at(track);

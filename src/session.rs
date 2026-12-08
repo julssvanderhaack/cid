@@ -162,7 +162,15 @@ impl App {
                 // Solo se reescribe si el texto ha cambiado.
                 let state = (d.id, d.buf.state());
                 if !self.backups_written.contains(&state) || !dir.join(&name).exists() {
-                    if crate::fsutil::write_atomic(&dir.join(&name), d.buf.text().as_bytes()).is_err() {
+                    let text = d.buf.text();
+                    if !force && text.len() > 256 * 1024 {
+                        // Las copias periódicas de un fichero grande, aparte: escribirlo
+                        // entero cada pocos segundos daba tirones al escribir.
+                        let file = dir.join(&name);
+                        std::thread::spawn(move || {
+                            let _ = crate::fsutil::write_atomic(&file, text.as_bytes());
+                        });
+                    } else if crate::fsutil::write_atomic(&dir.join(&name), text.as_bytes()).is_err() {
                         ok = false;
                         continue;
                     }

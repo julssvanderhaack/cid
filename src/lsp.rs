@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
 /// El servidor de cada lenguaje (por el nombre de su gramática): sus órdenes
@@ -103,7 +103,9 @@ enum Req {
 pub struct Lsp {
     pub name: String,
     child: Child,
-    stdin: ChildStdin,
+    /// Lo que se manda va a un hilo que lo escribe: un fichero grande entero
+    /// en cada cambio no debe frenar la interfaz.
+    out: std::sync::mpsc::Sender<Value>,
     rx: Receiver<Value>,
     next_id: i64,
     ready: bool,
@@ -181,7 +183,19 @@ impl Lsp {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let stdin = child.stdin.take()?;
+        let mut stdin = child.stdin.take()?;
+        let (out, out_rx) = channel::<Value>();
+        std::thread::Builder::new()
+            .name("cid-lsp-out".into())
+            .spawn(move || {
+                for v in out_rx {
+                    let body = v.to_string();
+                    if write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).and_then(|_| stdin.flush()).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
         let stdout = child.stdout.take()?;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -218,7 +232,7 @@ impl Lsp {
         let mut lsp = Self {
             name: cmd[0].to_string(),
             child,
-            stdin,
+            out,
             rx,
             next_id: 1,
             ready: false,
@@ -227,7 +241,7 @@ impl Lsp {
             pending: HashMap::new(),
         };
         let root_uri = uri(root);
-        lsp.write(&json!({
+        lsp.write(json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
             "params": {
                 "processId": std::process::id(),
@@ -253,15 +267,13 @@ impl Lsp {
         Some(lsp)
     }
 
-    fn write(&mut self, v: &Value) {
-        let body = v.to_string();
-        let _ = write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body);
-        let _ = self.stdin.flush();
+    fn write(&mut self, v: Value) {
+        let _ = self.out.send(v);
     }
 
     fn send(&mut self, v: Value) {
         if self.ready {
-            self.write(&v);
+            self.write(v);
         } else {
             self.queue.push(v);
         }
@@ -369,16 +381,16 @@ impl Lsp {
                     } else {
                         Value::Null
                     };
-                    self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                    self.write(json!({"jsonrpc": "2.0", "id": id, "result": result}));
                 }
                 continue;
             }
             let Some(id) = id.and_then(|i| i.as_i64()) else { continue };
             if id == 0 {
                 self.ready = true;
-                self.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+                self.write(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
                 for v in std::mem::take(&mut self.queue) {
-                    self.write(&v);
+                    self.write(v);
                 }
                 continue;
             }
@@ -464,8 +476,8 @@ impl Lsp {
 
 impl Drop for Lsp {
     fn drop(&mut self) {
-        self.write(&json!({"jsonrpc": "2.0", "id": 999_999, "method": "shutdown"}));
-        self.write(&json!({"jsonrpc": "2.0", "method": "exit"}));
+        self.write(json!({"jsonrpc": "2.0", "id": 999_999, "method": "shutdown"}));
+        self.write(json!({"jsonrpc": "2.0", "method": "exit"}));
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

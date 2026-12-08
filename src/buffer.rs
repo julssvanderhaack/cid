@@ -41,6 +41,8 @@ pub struct Buffer {
     /// Mientras está puesto, break_group no hace nada: todo va al mismo paso
     /// de deshacer (lo que hacen varios cursores a la vez).
     pub hold: bool,
+    /// Cuándo fue el último cambio.
+    edited: std::time::Instant,
 }
 
 impl Buffer {
@@ -59,6 +61,7 @@ impl Buffer {
             saved_state: 0,
             touched: usize::MAX,
             hold: false,
+            edited: std::time::Instant::now(),
         }
     }
 
@@ -120,6 +123,10 @@ impl Buffer {
     /// Un número que cambia con cada cambio (también deshacer y rehacer).
     pub fn version(&self) -> u64 {
         self.changes
+    }
+    /// Cuánto hace del último cambio.
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.edited.elapsed()
     }
 
     fn touch(&mut self, line: usize) {
@@ -197,6 +204,7 @@ impl Buffer {
         let end = self.raw_insert(at, text, self.changes + 1);
         self.record(true, at, end - at, text.to_string(), vec![prev]);
         self.changes += 1;
+        self.edited = std::time::Instant::now();
         end
     }
 
@@ -213,6 +221,7 @@ impl Buffer {
         self.record(false, start, end - start, text, prev);
         self.raw_delete(start, end, self.changes + 1);
         self.changes += 1;
+        self.edited = std::time::Instant::now();
     }
 
     /// El próximo cambio empieza un paso propio para deshacer.
@@ -282,6 +291,7 @@ impl Buffer {
         }
         self.open = 0;
         self.changes += 1;
+        self.edited = std::time::Instant::now();
         Some(caret)
     }
 
@@ -310,6 +320,7 @@ impl Buffer {
         }
         self.open = 0;
         self.changes += 1;
+        self.edited = std::time::Instant::now();
         Some(caret)
     }
 

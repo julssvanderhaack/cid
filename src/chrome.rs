@@ -27,13 +27,13 @@ const DEBUG_TAB: usize = usize::MAX;
 impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.begin_frame(&ctx);
-        self.apply_visuals(&ctx);
-        self.window_state(&ctx);
-        self.poll_lsp();
-        self.session_tick();
-        self.git_tick();
-        self.handle_keys(&ctx);
+        { let _t = crate::prof::t("begin_frame"); self.begin_frame(&ctx); }
+        { let _t = crate::prof::t("apply_visuals"); self.apply_visuals(&ctx); }
+        { let _t = crate::prof::t("window_state"); self.window_state(&ctx); }
+        { let _t = crate::prof::t("poll_lsp"); self.poll_lsp(); }
+        { let _t = crate::prof::t("session_tick"); self.session_tick(); }
+        { let _t = crate::prof::t("git_tick"); self.git_tick(); }
+        { let _t = crate::prof::t("handle_keys"); self.handle_keys(&ctx); }
 
         let lk = self.look();
         let t = lk.t.clone();
@@ -52,13 +52,13 @@ impl App {
             let mut main = Rect::from_min_max(full.min, pos2(full.right(), status.top()));
             main.max.x -= agent_w;
             self.agent_rect = (agent_w > 0.0).then(|| Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())));
-            self.main_area(ui, main, &lk);
+            { let _t = crate::prof::t("main_area"); self.main_area(ui, main, &lk); }
             if agent_w > 0.0 {
                 self.agent_panel(ui, Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())), &lk);
             }
-            self.status_bar(ui, status, &lk);
-            self.completion_popup(ui, full, &lk);
-            self.draw_code_tips(ui, full, &lk);
+            { let _t = crate::prof::t("status_bar"); self.status_bar(ui, status, &lk); }
+            { let _t = crate::prof::t("completion_popup"); self.completion_popup(ui, full, &lk); }
+            { let _t = crate::prof::t("draw_code_tips"); self.draw_code_tips(ui, full, &lk); }
             self.draw_menu(ui, full);
             self.draw_dialog(ui, full);
             for a in std::mem::take(&mut self.actions) {
@@ -89,14 +89,14 @@ impl App {
         main.max.x -= agent_w;
         self.agent_rect = (agent_w > 0.0).then_some(agent_rect);
 
-        self.top_bar(ui, top, &lk);
+        { let _t = crate::prof::t("top_bar"); self.top_bar(ui, top, &lk); }
         if tabs_h > 0.0 {
-            self.tab_bar(ui, tabs, &lk);
+            { let _t = crate::prof::t("tab_bar"); self.tab_bar(ui, tabs, &lk); }
         }
-        self.rail(ui, rail, &lk);
+        { let _t = crate::prof::t("rail"); self.rail(ui, rail, &lk); }
         if self.settings.sidebar {
             match side_tab {
-                SideTab::Explorer => self.explorer_panel(ui, side, &lk),
+                SideTab::Explorer => { let _t = crate::prof::t("explorer"); self.explorer_panel(ui, side, &lk) }
                 SideTab::Tabs => self.tabs_panel(ui, side, &lk),
                 SideTab::Outline => self.outline_panel(ui, side, &lk),
                 SideTab::Snippets => self.snippets_panel(ui, side, &lk),
@@ -124,7 +124,7 @@ impl App {
         }
         ui.painter().vline(rail.right(), rail.y_range(), Stroke::new(1.0, t.border));
 
-        self.main_area(ui, main, &lk);
+        { let _t = crate::prof::t("main_area"); self.main_area(ui, main, &lk); }
         if agent_w > 0.0 {
             self.agent_panel(ui, agent_rect, &lk);
             let grip = Rect::from_min_max(pos2(agent_rect.left() - 3.0, agent_rect.top()), pos2(agent_rect.left() + 3.0, agent_rect.bottom()));
@@ -139,9 +139,9 @@ impl App {
                 self.settings.save();
             }
         }
-        self.status_bar(ui, status, &lk);
-        self.completion_popup(ui, full, &lk);
-        self.draw_code_tips(ui, full, &lk);
+        { let _t = crate::prof::t("status_bar"); self.status_bar(ui, status, &lk); }
+        { let _t = crate::prof::t("completion_popup"); self.completion_popup(ui, full, &lk); }
+        { let _t = crate::prof::t("code_tips"); self.draw_code_tips(ui, full, &lk); }
         self.draw_menu(ui, full);
         self.draw_dialog(ui, full);
 
@@ -1307,12 +1307,12 @@ impl App {
         let term_rect = Rect::from_min_max(pos2(main.left(), main.bottom() - term_h), main.max);
         let ed_full = Rect::from_min_max(main.min, pos2(main.right(), term_rect.top()));
         let modal = self.menu.is_some() || self.dialog.is_some();
-        let (mut ed, other) = self.split_rects(ui, ed_full, lk);
+        let (mut ed, other) = { let _t = crate::prof::t("split_rects"); self.split_rects(ui, ed_full, lk) };
         // La ruta sobre el editor.
         if self.settings.breadcrumbs && self.docs.get(self.active).is_some_and(|d| !d.is_media() && d.preview.is_none() && d.diff.is_none()) {
             let h = (s * 1.9).round();
             let bar = Rect::from_min_size(ed.min, vec2(ed.width(), h));
-            self.breadcrumbs(ui, bar, lk);
+            { let _t = crate::prof::t("breadcrumbs"); self.breadcrumbs(ui, bar, lk); }
             ed.min.y += h;
         }
 
@@ -1436,6 +1436,7 @@ impl App {
                         }
                     }
                     let doc = &mut self.docs[self.active];
+                    let _te = crate::prof::t("handle_event");
                     if handle_event(doc, ev, &ctx, page) {
                         typed = true;
                     } else if is_key {
@@ -1461,15 +1462,15 @@ impl App {
                     }
                 }
                 if typed {
-                    self.signature_tick();
-                    self.update_completion(&ctx, false);
+                    { let _t = crate::prof::t("signature_tick"); self.signature_tick(); }
+                    { let _t = crate::prof::t("update_completion"); self.update_completion(&ctx, false); }
                 } else if other {
                     self.popup = None;
                 }
             } else {
                 self.popup = None;
             }
-            self.refresh_search();
+            { let _t = crate::prof::t("refresh_search"); self.refresh_search(); }
             let show_matches = self.search_active();
             let cx = EdCx {
                 theme: &t,
@@ -1488,7 +1489,7 @@ impl App {
                 colors: self.settings.css_colors,
                 git: self.settings.git_gutter,
                 breakpoints: self.docs[self.active].path.as_ref().filter(|_| self.docs[self.active].remote.is_none()).map(|p| self.debug.breakpoints.get(p)),
-                exec: self.exec_line(self.docs[self.active].path.as_ref()),
+                exec: { let _t = crate::prof::t("exec_line"); self.exec_line(self.docs[self.active].path.as_ref()) },
                 spell: match self.spell_scope() {
                     crate::spell::Scope::Nothing => None,
                     _ if self.spell.bad.is_empty() => None,
@@ -1498,7 +1499,7 @@ impl App {
                 diags: self.docs[self.active].path.as_ref().and_then(|p| self.code.diags.get(p)).map(|v| v.as_slice()).unwrap_or(&[]),
             };
             let doc = &mut self.docs[self.active];
-            let out = editor_ui(ui, ed, doc, &cx);
+            let out = { let _t = crate::prof::t("editor_ui"); editor_ui(ui, ed, doc, &cx) };
             self.caret_screen = out.caret.filter(|p| ed.contains(pos2(p.x, p.y - 2.0)));
             let lh = ui.fonts_mut(|f| f.row_height(&mono(self.settings.font_size))) * 1.18;
             self.page = ((ed.height() / lh) as usize).saturating_sub(1).max(1);
@@ -1525,7 +1526,7 @@ impl App {
                 self.color_edit = Some((d.id, a, b, c, orig, at));
             }
             let hover = out.hover.filter(|_| !modal && self.popup.is_none());
-            self.hover_tick(hover);
+            { let _t = crate::prof::t("hover_tick"); self.hover_tick(hover); }
             if let Some(at) = out.context {
                 let sel = self.docs[self.active].selection().is_some();
                 let d = &self.docs[self.active];

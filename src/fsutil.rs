@@ -35,7 +35,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return std::fs::write(&target, bytes);
     }
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let tmp = dir.join(format!(".{}.cid-{}.tmp", name.to_string_lossy(), std::process::id()));
+    // Uno distinto por escritura: también se escribe desde otros hilos.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.cid-{}-{n}.tmp", name.to_string_lossy(), std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else {
         return std::fs::write(&target, bytes);

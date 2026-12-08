@@ -9,6 +9,17 @@ impl App {
     /// Las definiciones del fichero activo, al día (las comparte con Navegar).
     pub fn ensure_symbols(&mut self) -> bool {
         let Some(doc) = self.docs.get_mut(self.active) else { return false };
+        // En un fichero grande, mientras se escribe se queda la lista de antes:
+        // rehacerla (colorear hasta el final y recorrerlo entero) en cada letra
+        // frenaba la escritura. Se rehace al parar un momento.
+        let big = doc.buf.len_lines() > 3000;
+        let same_doc = self.symbols_key.0 == doc.id;
+        if big && same_doc && self.symbols_key.1 != doc.buf.version() {
+            let idle = doc.buf.idle_for();
+            if idle < std::time::Duration::from_millis(500) {
+                return true; // que vuelva a mirar
+            }
+        }
         let last = doc.buf.len_lines().saturating_sub(1);
         let pending = !doc.syn.ensure(&self.syn, &doc.buf, last, std::time::Duration::from_millis(4));
         let key = (doc.id, doc.buf.version(), doc.syn.parsed());

@@ -1546,6 +1546,7 @@ impl App {
                         MenuItem::new("Seleccionar todo", "Ctrl+A", Action::SelectAll).sep(),
                         MenuItem::new("Ir a la línea…", "Ctrl+G", Action::GotoLine),
                         MenuItem::new("Ir a la definición", "F12", Action::Goto(crate::code::Goto::Definition)).sep().enabled(on_word),
+                        MenuItem::new("Ver la definición aquí", "Alt+F12", Action::Goto(crate::code::Goto::Peek)).enabled(on_word),
                         MenuItem::new("Ir a la declaración", "Ctrl+F12", Action::Goto(crate::code::Goto::Declaration)).enabled(on_word),
                         MenuItem::new("Ir a la implementación", "", Action::Goto(crate::code::Goto::Implementation)).enabled(on_word),
                         MenuItem::new("Buscar sus usos", "Shift+F12", Action::Goto(crate::code::Goto::References)).enabled(on_word),

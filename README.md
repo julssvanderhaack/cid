@@ -149,8 +149,9 @@ Python, `debugpy` (`pip install debugpy`).
   `~/.local/state/cid/sessions/`. Se puede quitar en Ajustes.
 - **Código** (con el servidor LSP del lenguaje): errores y avisos subrayados y
   contados en la línea de estado; `F12` / `Ctrl+clic` ir a la definición,
-  `Ctrl+F12` a la declaración, también a la implementación, `Shift+F12` sus
-  usos, `F2` renombrar en todo el proyecto, la ayuda al pasar el ratón y la
+  `Ctrl+F12` a la declaración, también a la implementación, `Alt+F12` **ver la
+  definición** en una ventanita sin salir de donde estás, `Shift+F12` sus
+  usos (en el panel de Buscar, por ficheros), `F2` renombrar en todo el proyecto, la ayuda al pasar el ratón y la
   de los parámetros al escribir. **Arreglos rápidos**: una bombilla al final
   de la línea con un error cuando el servidor sabe arreglarlo (importar,
   corregir…), y `Ctrl+.` para los arreglos y refactorizaciones de lo
@@ -369,6 +370,7 @@ que quepa) y sus enlaces se abren con un clic.
 | Vista previa (Markdown, HTML) | `Ctrl+Shift+V` |
 | Buscar en el proyecto | `Ctrl+Shift+F` |
 | Ir a la definición / declaración / usos; renombrar | `F12` / `Ctrl+F12` / `Shift+F12`; `F2` |
+| Ver la definición aquí | `Alt+F12` |
 | Arreglos y refactorizaciones | `Ctrl+.` |
 | Comentar; subir / bajar línea; borrar línea | `Ctrl+/`; `Alt+↑/↓`; `Ctrl+Shift+K` |
 | Mayúsculas / minúsculas | `Ctrl+Shift+U` / `Ctrl+Shift+L` |

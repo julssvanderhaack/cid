@@ -127,6 +127,50 @@ fn search(root: &Path, query: &str, regex: bool, word: bool, ignore_case: bool) 
 }
 
 impl App {
+    /// Los usos de un nombre que ha dado el servidor de lenguaje, en el panel
+    /// de Buscar (agrupados por fichero, como una búsqueda).
+    pub fn show_usages(&mut self, word: &str, mut list: Vec<(std::path::PathBuf, usize, usize)>) {
+        list.sort();
+        let mut cache = std::collections::HashMap::new();
+        let mut found = Found { files: vec![], rows: vec![], hits: 0, truncated: false, error: None };
+        let n = word.chars().count();
+        let mut file_row = 0;
+        for (p, line, col) in &list {
+            let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
+            if found.files.last() != Some(&rel) {
+                found.files.push(rel);
+                found.rows.push(Row::File { file: found.files.len() - 1, count: 0 });
+                file_row = found.rows.len() - 1;
+            }
+            if let Row::File { count, .. } = &mut found.rows[file_row] {
+                *count += 1;
+            }
+            let body = self.line_of_file(p, *line, &mut cache);
+            let lead = body.chars().take_while(|c| c.is_whitespace()).count().min(*col);
+            let shown: String = body.chars().skip(lead).take(240).map(|c| if c == '\t' { ' ' } else { c }).collect();
+            found.rows.push(Row::Hit { file: found.files.len() - 1, line: *line, col: *col, text: shown, hl: (col - lead, col - lead + n) });
+            found.hits += 1;
+        }
+        let ps = &mut self.psearch;
+        ps.query = word.to_string();
+        ps.regex = false;
+        ps.word = true;
+        ps.ran = Some((ps.query.clone(), false, true, self.settings.ignore_case));
+        ps.typed = None;
+        ps.rx = None;
+        ps.files = found.files;
+        ps.rows = found.rows;
+        ps.hits = found.hits;
+        ps.truncated = false;
+        ps.error = None;
+        ps.scroll = 0.0;
+        ps.closed.clear();
+        ps.on = true;
+        self.settings.sidebar = true;
+        self.side = crate::app::SideTab::Search;
+        self.say(format!("{} «{word}»: {}", crate::i18n::tr("Usos de"), list.len()), false);
+    }
+
     pub fn find_in_project(&mut self) {
         let sel = self.doc().and_then(|d| d.selected_text()).filter(|s| !s.contains('\n') && !s.is_empty());
         if let Some(s) = sel {

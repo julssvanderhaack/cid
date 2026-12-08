@@ -1984,7 +1984,7 @@ impl App {
         }
         if key == Key::F12 && !term {
             use crate::code::Goto;
-            return Some(Action::Goto(if m.shift { Goto::References } else if ctrl { Goto::Declaration } else { Goto::Definition }));
+            return Some(Action::Goto(if m.alt { Goto::Peek } else if m.shift { Goto::References } else if ctrl { Goto::Declaration } else { Goto::Definition }));
         }
         if key == Key::F2 && !term && ctrl && !m.shift {
             return Some(Action::ToggleBookmark);

@@ -24,6 +24,18 @@ pub enum Goto {
     Declaration,
     Implementation,
     References,
+    /// La definición en una ventanita, sin ir a ella.
+    Peek,
+}
+
+/// La ventanita con la definición: el fichero, la línea buscada, las líneas que se ven (desde `first`) y el título.
+pub struct Peek {
+    pub path: PathBuf,
+    pub line: usize,
+    pub col: usize,
+    pub first: usize,
+    pub lines: Vec<String>,
+    pub title: String,
 }
 
 pub(crate) enum Wait {
@@ -52,6 +64,7 @@ pub struct CodeState {
     pub(crate) menu_actions: Vec<crate::lsp::CodeAction>,
     /// Las pistas en línea: (documento, versión, las pistas).
     pub hints: Option<(u64, u64, Vec<crate::lsp::Hint>)>,
+    pub peek: Option<Peek>,
     pub(crate) hints_asked: Option<(u64, u64)>,
     /// Sobre qué está parado el ratón: fichero, posición, desde cuándo y si ya se ha preguntado.
     rest: Option<(u64, usize, Instant, bool)>,
@@ -281,7 +294,7 @@ impl App {
     }
 
     /// La línea `line` de un fichero: del que está abierto o del disco.
-    fn line_of_file(&self, path: &Path, line: usize, cache: &mut HashMap<PathBuf, Vec<String>>) -> String {
+    pub(crate) fn line_of_file(&self, path: &Path, line: usize, cache: &mut HashMap<PathBuf, Vec<String>>) -> String {
         if let Some(d) = self.docs.iter().find(|d| d.path.as_deref() == Some(path)) {
             return if line < d.buf.len_lines() { d.buf.line_text(line) } else { String::new() };
         }
@@ -307,6 +320,7 @@ impl App {
                     Goto::Declaration => "declaration",
                     Goto::Implementation => "implementation",
                     Goto::References => "references",
+                    Goto::Peek => "definition",
                 };
                 let id = l.locations(method, &path, line, c16);
                 self.code.wait.insert(id, Wait::Goto { what, word });
@@ -350,6 +364,7 @@ impl App {
                 Goto::Declaration => "la declaración",
                 Goto::Implementation => "la implementación",
                 Goto::References => "usos",
+                Goto::Peek => "la definición",
             };
             self.say(format!("No se ha encontrado {what} de «{word}»"), true);
         } else {
@@ -360,6 +375,21 @@ impl App {
     /// Uno: se va; varios: se eligen de una lista.
     fn show_locations(&mut self, what: Goto, word: &str, mut list: Vec<(PathBuf, usize, usize)>) {
         list.dedup();
+        if what == Goto::Peek {
+            let (p, l, c) = list.remove(0);
+            let mut cache = HashMap::new();
+            let first = l.saturating_sub(3);
+            let lines: Vec<String> = (first..first + 16).map(|i| self.line_of_file(&p, i, &mut cache)).collect();
+            // Sin las líneas vacías del final.
+            let keep = lines.iter().rposition(|x| !x.trim().is_empty()).map(|i| i + 1).unwrap_or(0).max(l - first + 1);
+            let rel = p.strip_prefix(&self.root).unwrap_or(&p).to_string_lossy().into_owned();
+            self.code.peek = Some(Peek { title: format!("{rel}:{}", l + 1), path: p, line: l, col: c, first, lines: lines[..keep.min(lines.len())].to_vec() });
+            return;
+        }
+        if what == Goto::References && list.len() > 1 {
+            self.show_usages(word, list);
+            return;
+        }
         if list.len() == 1 && what != Goto::References {
             let (p, l, c) = list.remove(0);
             self.actions.push(Action::OpenAt(p, l, c));
@@ -381,6 +411,7 @@ impl App {
             Goto::Declaration => format!("Declaraciones de «{word}»"),
             Goto::Implementation => format!("Implementaciones de «{word}»"),
             Goto::References => format!("Usos de «{word}»"),
+            Goto::Peek => String::new(),
         };
         self.dialog = Some(Dialog::picker(&title, items));
     }
@@ -587,6 +618,7 @@ impl App {
         if self.menu.is_some() || self.dialog.is_some() {
             return;
         }
+        self.draw_peek(ui, full, lk);
         if let Some((at, text, sev)) = &self.code.tip {
             let edge = match sev {
                 1 => t.red,
@@ -603,6 +635,73 @@ impl App {
             } else if !here {
                 self.code.sig = None;
             }
+        }
+    }
+}
+
+impl App {
+    /// La ventanita con la definición, bajo el cursor. Esc, escribir o pulsar
+    /// fuera la cierran; pulsar dentro lleva allí.
+    fn draw_peek(&mut self, ui: &mut Ui, full: Rect, lk: &Look) {
+        let Some(pk) = &self.code.peek else { return };
+        let Some(caret) = self.caret_screen else {
+            self.code.peek = None;
+            return;
+        };
+        let t = &lk.t;
+        let font = mono(self.settings.font_size * 0.92);
+        let (cw, lh) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font) * 1.15));
+        let head = (lk.size * 2.2).round();
+        let digits = (pk.first + pk.lines.len()).to_string().len() as f32;
+        let w = (full.width() * 0.62).clamp(360.0, 860.0);
+        let h = head + lh * pk.lines.len() as f32 + 10.0;
+        let mut min = pos2(caret.x - 40.0, caret.y + 4.0);
+        if min.y + h > full.bottom() - 6.0 {
+            min.y = (caret.y - lh * 1.3 - h).max(full.top() + 6.0);
+        }
+        min.x = min.x.min(full.right() - w - 6.0).max(full.left() + 6.0);
+        let r = Rect::from_min_size(min, vec2(w, h));
+        let p = ui.painter();
+        p.rect_filled(r.translate(vec2(0.0, 4.0)).expand(2.0), lk.radius + 2.0, alpha(egui::Color32::BLACK, if t.light { 0.12 } else { 0.3 }));
+        p.rect_filled(r, lk.radius, t.surface);
+        p.rect_stroke(r, lk.radius, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+        let hr = Rect::from_min_max(r.min, pos2(r.right(), r.top() + head));
+        p.rect_filled(hr.shrink(1.5), lk.radius, t.raised);
+        p.text(pos2(r.left() + 12.0, hr.center().y), egui::Align2::LEFT_CENTER, &pk.title, crate::widgets::ui_bold(lk.size * 0.95), t.fg);
+        p.text(
+            pos2(r.right() - 12.0, hr.center().y),
+            egui::Align2::RIGHT_CENTER,
+            crate::i18n::tr("clic: ir allí · Esc: cerrar"),
+            crate::widgets::ui_font(lk.size * 0.85),
+            t.muted,
+        );
+        let body = Rect::from_min_max(pos2(r.left(), hr.bottom() + 4.0), r.max);
+        let bp = ui.painter_at(body.shrink2(vec2(2.0, 0.0)));
+        for (i, text) in pk.lines.iter().enumerate() {
+            let n = pk.first + i;
+            let y = body.top() + i as f32 * lh;
+            if n == pk.line {
+                bp.rect_filled(Rect::from_min_size(pos2(body.left() + 2.0, y), vec2(body.width() - 4.0, lh)), 0.0, alpha(t.accent, 0.14));
+            }
+            bp.text(pos2(body.left() + 10.0 + digits * cw, y + lh * 0.5), egui::Align2::RIGHT_CENTER, (n + 1).to_string(), font.clone(), t.muted);
+            let shown: String = text.replace('\t', "    ");
+            bp.text(pos2(body.left() + 22.0 + digits * cw, y + lh * 0.5), egui::Align2::LEFT_CENTER, shown, font.clone(), if n == pk.line { t.fg } else { alpha(t.fg, 0.85) });
+        }
+        let resp = ui.interact(r, egui::Id::unique("peek-def"), egui::Sense::click());
+        let (esc, typed, pressed, pos) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, key: egui::Key::Enter | egui::Key::Backspace, .. })),
+                i.pointer.any_pressed(),
+                i.pointer.interact_pos(),
+            )
+        });
+        if resp.clicked() {
+            let (path, line, col) = (pk.path.clone(), pk.line, pk.col);
+            self.code.peek = None;
+            self.actions.push(Action::OpenAt(path, line, col));
+        } else if esc || typed || (pressed && pos.is_some_and(|p| !r.contains(p))) {
+            self.code.peek = None;
         }
     }
 }

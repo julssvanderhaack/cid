@@ -127,6 +127,7 @@ impl App {
         if self.doc().is_some_and(|d| !d.is_media()) {
             let code = [
                 ("Ir a la definición", "F12", Action::Goto(crate::code::Goto::Definition)),
+                ("Ver la definición aquí", "Alt+F12", Action::Goto(crate::code::Goto::Peek)),
                 ("Ir a la declaración", "Ctrl+F12", Action::Goto(crate::code::Goto::Declaration)),
                 ("Ir a la implementación", "", Action::Goto(crate::code::Goto::Implementation)),
                 ("Buscar sus usos", "Shift+F12", Action::Goto(crate::code::Goto::References)),

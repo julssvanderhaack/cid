@@ -82,11 +82,13 @@ pub struct Debug {
     pub hist_pos: usize,
 }
 
-/// El Python con debugpy (se mira una vez).
+/// El Python con debugpy (se mira una vez). Se pregunta desde «/»: `python -c`
+/// pone la carpeta actual la primera al importar, y un `debugpy.py` dentro
+/// del proyecto abierto se ejecutaría solo con mirar.
 pub fn debugpy() -> Option<&'static str> {
     static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        ["python3", "python"].into_iter().find(|py| Command::new(py).args(["-c", "import debugpy"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+        ["python3", "python"].into_iter().find(|py| Command::new(py).args(["-c", "import debugpy"]).current_dir("/").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
     })
 }
 

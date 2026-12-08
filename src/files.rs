@@ -75,7 +75,11 @@ impl App {
                     *e = (v, Instant::now());
                 }
                 if e.1.elapsed() > Duration::from_millis(1500) {
-                    save.push(i);
+                    // Si ha cambiado en el disco no se pisa: lo decide el aviso de abajo.
+                    let disk = d.path.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+                    if self.dialog.is_none() && (d.mtime.is_none() || disk == d.mtime) {
+                        save.push(i);
+                    }
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(400));
                 }

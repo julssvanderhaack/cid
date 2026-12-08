@@ -282,7 +282,7 @@ impl Doc {
             self.latin1 = false;
             bytes.extend_from_slice(text.as_bytes());
         }
-        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        crate::fsutil::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
         self.buf.mark_saved();
         self.buf.break_group();
         self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();

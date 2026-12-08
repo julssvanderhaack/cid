@@ -90,8 +90,11 @@ pub fn date_human(d: &str) -> String {
 /// «8/12/2026», «8/12», «8-12-2026» o «2026-12-08» → «2026-12-08» (el año, si falta, el de `year`).
 pub fn parse_date(s: &str, year: i64) -> Option<String> {
     let s = s.trim();
-    if ymd(s).is_some() && s.len() == 10 && s.as_bytes()[4] == b'-' {
-        return Some(s.to_string());
+    if s.len() == 10 && s.as_bytes()[4] == b'-' {
+        if let Some((y, m, d)) = ymd(s) {
+            // También aquí se comprueba: «2026-13-01» no es una fecha.
+            return ((1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)).then(|| date_str(y, m, d));
+        }
     }
     let parts: Vec<&str> = s.split(['/', '-', '.']).map(str::trim).collect();
     let (d, m, y) = match parts.as_slice() {
@@ -266,7 +269,15 @@ impl Agenda {
             return;
         }
         self.mtime = m;
-        self.events = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        self.events = match std::fs::read_to_string(&f) {
+            Ok(t) => serde_json::from_str(&t).unwrap_or_else(|_| {
+                // No se entiende (una errata, marcas de conflicto de la
+                // sincronización): se aparta antes de que un cambio lo pise.
+                let _ = crate::fsutil::keep_bad(&f);
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        };
         self.sort();
     }
 
@@ -486,7 +497,7 @@ impl App {
                 let _ = std::fs::create_dir_all(parent);
             }
             let (y, m, d) = ymd(&date).unwrap_or((1970, 1, 1));
-            let title = format!("{} {} {} {}", tr(WEEKDAYS[weekday(y, m, d) as usize]), d, tr("de"), tr(MONTHS[(m - 1) as usize]).to_lowercase());
+            let title = format!("{} {} {} {}", tr(WEEKDAYS[weekday(y, m, d) as usize]), d, tr("de"), tr(MONTHS[(m - 1).clamp(0, 11) as usize]).to_lowercase());
             let mut page = Page::new(&title, &crate::rich::view::stamp_human());
             page.blocks.truncate(1);
             for e in self.agenda.events.iter().filter(|e| e.covers(&date)) {
@@ -547,7 +558,7 @@ impl App {
             let pts = if left { vec![c + vec2(h * 0.5, -h), c + vec2(-h * 0.5, 0.0), c + vec2(h * 0.5, h)] } else { vec![c + vec2(-h * 0.5, -h), c + vec2(h * 0.5, 0.0), c + vec2(-h * 0.5, h)] };
             p.add(egui::Shape::line(pts, egui::Stroke::new(1.6, t.muted)));
         }
-        let title = format!("{} {y}", tr(MONTHS[(m - 1) as usize]));
+        let title = format!("{} {y}", tr(MONTHS[(m - 1).clamp(0, 11) as usize]));
         let tr_ = Rect::from_center_size(head.center(), vec2(head.width() - b * 2.0 - 8.0, b));
         let tresp = ui.interact(tr_, Id::unique("cal-today"), Sense::CLICK);
         p.text(head.center(), Align2::CENTER_CENTER, &title, ui_bold(s), if tresp.hovered() { t.accent } else { t.fg });
@@ -622,7 +633,7 @@ impl App {
         yy += 6.0 * ch + 8.0;
         // El día elegido: sus eventos y botones.
         let (dy, dm, dd) = ymd(&day).unwrap_or((ty, tm, 1));
-        let dtitle = format!("{} {dd} {} {}", tr(WEEKDAYS[weekday(dy, dm, dd) as usize]), tr("de"), tr(MONTHS[(dm - 1) as usize]).to_lowercase());
+        let dtitle = format!("{} {dd} {} {}", tr(WEEKDAYS[weekday(dy, dm, dd) as usize]), tr("de"), tr(MONTHS[(dm - 1).clamp(0, 11) as usize]).to_lowercase());
         p.hline(rect.left() + 8.0..=rect.right() - 8.0, yy, egui::Stroke::new(1.0, t.border));
         yy += 8.0;
         let dh = (s * 2.0).round();
@@ -728,6 +739,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_dates_are_checked() {
+        assert_eq!(parse_date("2026-12-08", 2026), Some("2026-12-08".into()));
+        assert_eq!(parse_date("2026-13-01", 2026), None);
+        assert_eq!(parse_date("2026-00-10", 2026), None);
+        assert_eq!(parse_date("2026-02-30", 2026), None);
+        assert_eq!(parse_date("2028-02-29", 2026), Some("2028-02-29".into()));
+    }
 
     #[test]
     fn dates_and_events() {

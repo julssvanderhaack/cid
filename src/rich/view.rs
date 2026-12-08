@@ -239,9 +239,22 @@ pub fn stamp_human() -> String {
         .unwrap_or_default()
 }
 
+/// El texto de una nota. Si no es UTF-8 (una exportada de otro programa) se
+/// lee como se pueda y se aparta una copia del original: el primer guardado
+/// automático la sustituiría.
+fn read_note_text(path: &Path) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).unwrap_or_else(|e| {
+            let _ = crate::fsutil::keep_bad(path);
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        }),
+        Err(_) => String::new(),
+    }
+}
+
 impl NoteView {
     pub fn open(path: &Path) -> Self {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let text = read_note_text(path);
         let page = html::page_from_html(&text);
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         let mut v = NoteView {
@@ -294,7 +307,7 @@ impl NoteView {
         if self.dirty || m.is_none() || m == self.mtime {
             return false;
         }
-        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let text = read_note_text(&self.path);
         self.page = html::page_from_html(&text);
         self.mtime = m;
         self.cur = self.page.clamp(self.cur);
@@ -2422,8 +2435,23 @@ impl App {
         let dir = nv.path.parent()?.join("imagenes");
         let _ = std::fs::create_dir_all(&dir);
         let ext = src.rsplit('.').next().map(|e| e.split(['?', '#']).next().unwrap_or("").to_lowercase()).filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")).unwrap_or_else(|| "png".into());
-        let file = dir.join(format!("img-{}.{ext}", crate::notes::stamp()));
-        let ok = std::process::Command::new("curl").args(["-fsSL", "--max-time", "8", "-o"]).arg(&file).arg(src).status().is_ok_and(|s| s.success());
+        // Dos imágenes bajadas en el mismo segundo no comparten fichero.
+        let stamp = crate::notes::stamp();
+        let mut file = dir.join(format!("img-{stamp}.{ext}"));
+        let mut k = 1;
+        while file.exists() {
+            file = dir.join(format!("img-{stamp}-{k}.{ext}"));
+            k += 1;
+        }
+        // -g: los corchetes y llaves de la dirección no son rangos para curl
+        // (una dirección con «[1-99999999]» pediría millones de ficheros).
+        let ok = std::process::Command::new("curl")
+            .args(["-fsSLg", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-filesize", "33554432", "--max-time", "8", "-o"])
+            .arg(&file)
+            .arg("--")
+            .arg(src)
+            .status()
+            .is_ok_and(|s| s.success());
         if !ok || image::open(&file).is_err() {
             let _ = std::fs::remove_file(&file);
             return None;

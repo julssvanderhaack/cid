@@ -393,7 +393,13 @@ impl App {
         // A la papelera de la carpeta, por si acaso.
         let bin = dir().join(".papelera");
         let _ = std::fs::create_dir_all(&bin);
-        let to = bin.join(p.file_name().unwrap_or_default());
+        let mut to = bin.join(p.file_name().unwrap_or_default());
+        if to.exists() {
+            // Ya hay una con ese nombre en la papelera (las del diario se llaman igual): no se pisa.
+            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            to = bin.join(format!("{stem}-{}{ext}", stamp()));
+        }
         if std::fs::rename(&p, &to).is_ok() {
             if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(p.as_path())) {
                 if let Some(nv) = self.docs[i].note.as_mut() {

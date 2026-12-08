@@ -310,7 +310,8 @@ fn lang_matches(key: &str, lang: &str) -> bool {
         "rs" => l == "rust",
         "sh" | "bash" | "shell" => l.contains("bash") || l.contains("shell"),
         "md" => l.contains("markdown"),
-        _ => k.len() >= 4 && l.contains(&k),
+        // Como palabra entera: «java» no es «javascript».
+        _ => k.len() >= 4 && l.split(|c: char| !c.is_alphanumeric() && c != '+' && c != '#').any(|w| w == k),
     }
 }
 

@@ -23,6 +23,7 @@ mod filedialog;
 mod files;
 mod fold;
 mod fonts;
+mod fsutil;
 mod gestures;
 mod git;
 mod gitline;

@@ -65,7 +65,7 @@ fn runs_html(runs: &[Run]) -> String {
         }
         let mut css = Vec::new();
         if !st.font.is_empty() {
-            css.push(format!("font-family:'{}'", st.font.replace('\'', "")));
+            css.push(format!("font-family:'{}'", st.font.replace(['\'', '"', '<', '>', '&', ';'], "")));
         }
         if st.size > 0.0 {
             css.push(format!("font-size:{}px", st.size.round()));
@@ -198,7 +198,8 @@ fn unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest[..rest.len().min(12)].find(';');
+        // En bytes: cortar la cadena a los 12 podía caer en mitad de una letra con tilde.
+        let end = rest.as_bytes().iter().take(12).position(|b| *b == b';');
         let Some(end) = end else {
             out.push('&');
             rest = &rest[1..];
@@ -290,21 +291,21 @@ fn tokens(s: &str) -> Vec<Tok> {
         let ab = a.as_bytes();
         let mut k = 0;
         while k < ab.len() {
-            while k < ab.len() && (ab[k] as char).is_whitespace() {
+            while k < ab.len() && ab[k].is_ascii_whitespace() {
                 k += 1;
             }
             let ks = k;
-            while k < ab.len() && !(ab[k] as char).is_whitespace() && ab[k] != b'=' {
+            while k < ab.len() && !ab[k].is_ascii_whitespace() && ab[k] != b'=' {
                 k += 1;
             }
             let key = a[ks..k].to_lowercase();
-            while k < ab.len() && (ab[k] as char).is_whitespace() {
+            while k < ab.len() && ab[k].is_ascii_whitespace() {
                 k += 1;
             }
             let mut val = String::new();
             if k < ab.len() && ab[k] == b'=' {
                 k += 1;
-                while k < ab.len() && (ab[k] as char).is_whitespace() {
+                while k < ab.len() && ab[k].is_ascii_whitespace() {
                     k += 1;
                 }
                 if k < ab.len() && (ab[k] == b'"' || ab[k] == b'\'') {
@@ -318,7 +319,7 @@ fn tokens(s: &str) -> Vec<Tok> {
                     k += 1;
                 } else {
                     let vs = k;
-                    while k < ab.len() && !(ab[k] as char).is_whitespace() {
+                    while k < ab.len() && !ab[k].is_ascii_whitespace() {
                         k += 1;
                     }
                     val = unescape(&a[vs..k]);
@@ -875,6 +876,24 @@ pub fn fragment_from_html(s: &str) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entities_next_to_accents() {
+        // «&amp;» seguido de una letra con tilde justo en el byte 12.
+        let pg = page_from_html("<p>Q&amp;A sesión</p>");
+        assert!(page_html(&pg).contains("Q&amp;A sesión"));
+        assert_eq!(unescape("&amp;A sesión"), "&A sesión");
+        assert_eq!(unescape("a & b ñandú"), "a & b ñandú");
+        assert_eq!(unescape("&lt;ñ&gt; &#241; &#xF1;"), "<ñ> ñ ñ");
+    }
+
+    #[test]
+    fn attributes_with_non_ascii() {
+        // 0x85 y 0xA0 son bytes de continuación de «à», el espacio duro, «Р»...
+        for h in ["<font face=voilà>x</font>", "<td a=\"1\"\u{a0}b=\"2\">x</td>", "<a title=Россия href=x>y</a>"] {
+            assert!(!tokens(h).is_empty());
+        }
+    }
 
     #[test]
     fn round_trip() {

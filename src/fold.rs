@@ -153,6 +153,9 @@ impl Doc {
             shift(&mut self.folds.closed);
             shift(&mut self.folds.marks);
         }
+        // Tras recargar el fichero (más corto) puede quedar algo más allá del final.
+        self.folds.closed.retain(|l| *l < n);
+        self.folds.marks.retain(|l| *l < n);
         self.folds.lines = n;
         self.folds.seen = self.folds.closed.iter().chain(self.folds.marks.iter()).map(|l| (*l, self.buf.line_text(*l).to_string())).collect();
         let mut hidden = Vec::new();

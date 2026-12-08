@@ -100,6 +100,8 @@ pub enum Action {
     InsertSnippet(String),
     GotoLineN(usize),
     OpenLink(String),
+    /// Confiar (o no) en la carpeta del proyecto.
+    TrustFolder(bool),
     SetFont(bool, String),
     PickFont(bool),
     Goto(crate::code::Goto),
@@ -301,6 +303,8 @@ pub struct App {
     pub session_owner: Option<bool>,
     /// Los ficheros de las otras ventanas, para la sesión (solo en la principal).
     pub guests: Vec<crate::session::Guest>,
+    /// Si se confía en la carpeta del proyecto (`None`: aún no se ha preguntado).
+    pub trust: Option<bool>,
     /// El texto que espera a que se elija el fichero con el que compararlo.
     pub compare_pending: Option<(String, String)>,
     pub psearch: crate::psearch::ProjectSearch,
@@ -425,6 +429,7 @@ impl App {
             backups_written: vec![],
             session_owner: None,
             guests: Vec::new(),
+            trust: None,
             compare_pending: None,
             psearch: Default::default(),
             split: Default::default(),
@@ -598,6 +603,7 @@ impl App {
         self.term_open = false;
         self.lsps.clear();
         self.lsp_failed.clear();
+        self.trust = None;
         self.code = Default::default();
         Settings::add_recent(&mut self.settings.recent_folders, &dir.to_string_lossy());
         self.settings.sidebar = true;
@@ -1297,6 +1303,21 @@ impl App {
                 self.focus = Focus::Editor;
                 release_focus(ctx);
             }
+            Action::TrustFolder(yes) => {
+                self.dialog = None;
+                self.trust = Some(yes);
+                if yes {
+                    let root = self.root.to_string_lossy().into_owned();
+                    if !self.settings.trusted_folders.contains(&root) {
+                        self.settings.trusted_folders.push(root);
+                        self.settings.save();
+                    }
+                    self.lsp_failed.clear();
+                    self.say("Carpeta de confianza: se arrancan sus herramientas", false);
+                } else {
+                    self.say("Modo restringido: sin servidores de lenguaje ni formato al guardar", false);
+                }
+            }
             Action::OpenLink(url) => {
                 if url.contains("://") || url.starts_with("mailto:") {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -1793,8 +1814,38 @@ impl App {
 
     // ---- autocompletar ----
 
+    /// Si se puede arrancar lo que ejecuta código de la carpeta (un servidor
+    /// de lenguaje lee la configuración del proyecto y puede compilarlo).
+    /// La primera vez se pregunta; mientras tanto, no.
+    pub fn trusted(&mut self) -> bool {
+        if !self.settings.ask_trust {
+            return true;
+        }
+        if let Some(t) = self.trust {
+            return t;
+        }
+        let root = self.root.to_string_lossy().into_owned();
+        let inside = |f: &String| root == *f || root.starts_with(&format!("{}/", f.trim_end_matches('/'))) || root.starts_with(&format!("{}\\", f.trim_end_matches('\\')));
+        if self.settings.trusted_folders.iter().any(inside) {
+            self.trust = Some(true);
+            return true;
+        }
+        if self.dialog.is_none() {
+            self.trust = Some(false); // hasta que se conteste
+            let name = self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(root);
+            self.dialog = Some(Dialog::confirm(
+                format!("¿Confías en la carpeta «{name}»?\n\nSi confías, Cid arranca sus servidores de lenguaje (autocompletado, errores, ir a la definición) y le da formato al guardar. Esas herramientas leen la configuración del proyecto y pueden ejecutar código suyo. Si no, se edita igual, pero sin ellas."),
+                vec![("No, sin ellas".into(), Action::TrustFolder(false), false), ("Confiar".into(), Action::TrustFolder(true), true)],
+            ));
+        }
+        false
+    }
+
     pub fn lsp_key(&mut self, syntax: &str, ctx: &egui::Context) -> Option<(String, &'static str)> {
         let (cmds, lang) = lsp::server_for(syntax)?;
+        if !cmds.iter().any(|c| lsp::in_path(c[0])) || !self.trusted() {
+            return None;
+        }
         for cmd in cmds {
             let key = cmd[0].to_string();
             if self.lsps.contains_key(&key) {

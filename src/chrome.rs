@@ -2035,6 +2035,24 @@ impl App {
             }
             right_edge = r.left() - 12.0;
         }
+        // Modo restringido: sin las herramientas de la carpeta. Se pulsa para confiar.
+        if self.settings.ask_trust && self.trust == Some(false) {
+            let label = tr("Restringido").into_owned();
+            let w = text_w(&p, &label, ui_bold(s)) + 30.0;
+            let r = Rect::from_min_max(pos2(right_edge - w, bar.top() + 3.0), pos2(right_edge, bar.bottom() - 2.0));
+            let resp = ui.interact(r, Id::unique("status-trust"), Sense::click());
+            if resp.hovered() {
+                p.rect_filled(r, lk.radius.min(r.height() * 0.5), t.raised);
+            }
+            draw_icon(&p, Rect::from_center_size(pos2(r.left() + 11.0, r.center().y), vec2(s * 0.8, s * 0.8)), Icon::Lock, t.warn, t.warn);
+            p.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, label, ui_bold(s), t.warn);
+            if resp.clicked() {
+                self.trust = None;
+                self.trusted();
+            }
+            resp.on_hover_text(tr("Sin servidores de lenguaje ni formato al guardar: pulsa para confiar en la carpeta"));
+            right_edge = r.left() - 12.0;
+        }
         // Los errores y avisos del fichero: se pulsan para verlos en lista.
         if problems != (0, 0) {
             let label = match problems {

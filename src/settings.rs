@@ -30,6 +30,11 @@ pub struct Settings {
     pub ui_font: String,
     /// Volver a abrir lo de la última vez, con lo que estaba sin guardar.
     pub restore_session: bool,
+    /// Preguntar si se confía en una carpeta antes de arrancar lo que puede
+    /// ejecutar código suyo (servidores de lenguaje, formato al guardar).
+    pub ask_trust: bool,
+    /// Las carpetas de confianza (y todo lo que hay dentro).
+    pub trusted_folders: Vec<String>,
     /// Cerrar solos los paréntesis, corchetes, llaves y comillas.
     pub auto_pairs: bool,
     /// Quitar los espacios del final de las líneas al guardar.
@@ -102,6 +107,8 @@ impl Default for Settings {
             font: String::new(),
             ui_font: String::new(),
             restore_session: true,
+            ask_trust: true,
+            trusted_folders: Vec::new(),
             auto_pairs: true,
             trim_on_save: false,
             margin: 0,

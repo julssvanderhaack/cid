@@ -46,6 +46,7 @@ pub fn elide(p: &Painter, text: &str, font: FontId, max_w: f32) -> String {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Icon {
+    Lock,
     Sidebar,
     Folder,
     Search,
@@ -184,6 +185,17 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             p.circle_stroke(c, r, s);
             line(at(0.0, -0.4), at(0.0, 0.0));
             line(at(0.0, 0.0), at(0.3, 0.2));
+        }
+        Icon::Lock => {
+            // El cuerpo y el arco del candado.
+            p.add(egui::Shape::closed_line(vec![at(-0.6, -0.05), at(0.6, -0.05), at(0.6, 0.8), at(-0.6, 0.8)], s));
+            let arc: Vec<egui::Pos2> = (0..=10).map(|i| {
+                let a = std::f32::consts::PI * (1.0 + i as f32 / 10.0);
+                at(0.38 * a.cos(), -0.45 + 0.42 * a.sin())
+            }).collect();
+            p.line(arc, s);
+            line(at(-0.38, -0.45), at(-0.38, -0.05));
+            line(at(0.38, -0.45), at(0.38, -0.05));
         }
         Icon::Hammer => {
             // El mango en diagonal y la cabeza arriba.

@@ -390,6 +390,10 @@ impl App {
 
     /// Da formato al documento antes de guardarlo (si se ha pedido en Ajustes).
     pub fn format_doc(&mut self, i: usize, quiet: bool) {
+        // El formateador lee la configuración del proyecto (y algunos cargan sus complementos).
+        if !self.trusted() {
+            return;
+        }
         let Some(doc) = self.docs.get_mut(i) else { return };
         let Some(path) = doc.path.clone() else { return };
         let text = doc.buf.text();

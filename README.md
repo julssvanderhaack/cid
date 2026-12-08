@@ -134,8 +134,9 @@ ruta en `CID_JS_DEBUG`).
 - **Tipografías**: las del editor y de la interfaz se eligen en Ajustes entre
   las instaladas en el sistema (para el editor, las monoespaciadas).
 - **Vista partida** (`Ctrl+\` o su botón): otro fichero al lado, o la vista
-  previa junto al Markdown / HTML. Un clic en un lado le da el teclado; la
-  raya del medio se arrastra.
+  previa junto al Markdown / HTML, que va a la parte donde está el cursor
+  (se quita en Ajustes). Un clic en un lado le da el teclado; la raya del
+  medio se arrastra.
 - **Comparador**, como el DiffCompare de SkyTermX, con los colores de la
   sintaxis como en el editor: lado a lado o unificado,
   las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
@@ -225,7 +226,9 @@ ruta en `CID_JS_DEBUG`).
 
 - **Abrir rápido** (`Ctrl+P`): ficheros del proyecto con búsqueda difusa;
   `:N` va a la línea N y `#nombre` busca símbolos.
-- **Paleta de órdenes** (`Ctrl+Shift+P`): todos los menús, temas y lenguajes.
+- **Paleta de órdenes** (`Ctrl+Shift+P`): todo — los menús, las órdenes con
+  atajo, ejecutar y compilar, las tareas y lanzadores del proyecto, las
+  pruebas, los paneles, los temas y los idiomas.
 - **Marcadores** (`Ctrl+F2`, `Shift+F2` / `Ctrl+Shift+F2` para saltar), con
   marcas en la barra de desplazamiento.
 - **Ruta y símbolos** sobre el editor, y **cabecera fija** con la función o el
@@ -314,6 +317,8 @@ ruta en `CID_JS_DEBUG`).
   ventana) e imprimir con `lp`. El código sale con colores y números de
   línea; el Markdown, ya formateado. Al exportar, una ventanita pregunta la
   carpeta y el nombre del fichero (y si se sustituye uno que ya existe).
+  Las notas también: tal como se ven (PDF, HTML) o en Markdown, con sus
+  casillas, tablas e imágenes.
 
 ### Sesiones remotas (SSH)
 
@@ -493,7 +498,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/tasks.rs` | Tareas, la salida y dar formato |
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
 | `src/spell.rs` | El corrector ortográfico |
-| `src/print.rs` | Imprimir y exportar a HTML y PDF |
+| `src/print.rs` | Imprimir y exportar a HTML y PDF (y las notas, a Markdown) |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
 | `src/testrun.rs` | Las pruebas del fichero: encontrarlas, ejecutarlas y leer qué salió |
 | `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |

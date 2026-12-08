@@ -299,8 +299,19 @@ impl App {
     /// Una nota: tal como se ve (HTML o PDF) o en Markdown.
     fn export_note(&mut self, what: Export, to: Option<PathBuf>) {
         let Some(nv) = self.doc().and_then(|d| d.note.as_ref()) else { return };
-        let page = nv.page.clone();
+        let mut page = nv.page.clone();
         let src = nv.path.clone();
+        // Las imágenes de la nota están junto a ella: con su ruta entera, para que se vean desde otro sitio.
+        if matches!(what, Export::Html | Export::Markdown) {
+            let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+            for b in page.blocks.iter_mut() {
+                if let crate::rich::model::Block::Image(i) = b {
+                    if !i.src.contains("://") && !i.src.starts_with("data:") && Path::new(&i.src).is_relative() {
+                        i.src = dir.join(&i.src).to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
         let stem = src.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "nota".into());
         let say_done = |app: &mut App, r: std::io::Result<()>, p: &Path| match r {
             Ok(()) => app.say(format!("{} {}", tr("Exportado a"), crate::chrome::short_path(&p.to_string_lossy())), false),

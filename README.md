@@ -29,8 +29,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.5-linux-x86_64.tar.gz
-cd cid-0.5-linux-x86_64
+tar xf cid-0.6-linux-x86_64.tar.gz
+cd cid-0.6-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 

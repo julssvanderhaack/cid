@@ -69,7 +69,24 @@ pub struct Diag {
     pub end_col16: usize,
     pub severity: u8, // 1 error, 2 aviso, 3 información, 4 pista
     pub message: String,
+    /// Tal como vino: se devuelve al pedir los arreglos de esa línea.
+    pub raw: Value,
 }
+
+/// Un arreglo o una refactorización que ofrece el servidor.
+#[derive(Clone, Debug)]
+pub struct CodeAction {
+    pub title: String,
+    pub kind: String,
+    pub preferred: bool,
+    /// Los cambios, si ya vienen; si no, se piden (`resolve`) o hay que ejecutar `command`.
+    pub edit: Option<Vec<(PathBuf, Vec<TextEdit>)>>,
+    pub command: Option<Value>,
+    pub raw: Value,
+}
+
+/// Una pista en línea: (línea, columna UTF-16, texto, 1 tipo · 2 parámetro).
+pub type Hint = (usize, usize, String, u8);
 
 /// Un cambio de texto que pide el servidor (al renombrar).
 #[derive(Clone, Debug)]
@@ -87,6 +104,11 @@ pub enum Event {
     Hover(i64, String),
     Signature(i64, String),
     Rename(i64, Vec<(PathBuf, Vec<TextEdit>)>),
+    Actions(i64, Vec<CodeAction>),
+    Resolved(i64, CodeAction),
+    /// El servidor pide que se apliquen unos cambios (tras ejecutar una orden).
+    ApplyEdit(Vec<(PathBuf, Vec<TextEdit>)>),
+    Hints(i64, Vec<Hint>),
     Diagnostics(PathBuf, Vec<Diag>),
     Failed(i64),
 }
@@ -98,6 +120,10 @@ enum Req {
     Hover,
     Signature,
     Rename,
+    Actions,
+    Resolve,
+    Exec,
+    Hints,
 }
 
 pub struct Lsp {
@@ -258,8 +284,16 @@ impl Lsp {
                         "implementation": {"linkSupport": false},
                         "references": {},
                         "rename": {"prepareSupport": false},
+                        "codeAction": {
+                            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]}},
+                            "isPreferredSupport": true,
+                            "dataSupport": true,
+                            "resolveSupport": {"properties": ["edit"]}
+                        },
+                        "inlayHint": {},
                         "publishDiagnostics": {"relatedInformation": false}
-                    }
+                    },
+                    "workspace": {"applyEdit": true, "workspaceEdit": {"documentChanges": true}, "configuration": true}
                 },
                 "clientInfo": {"name": "Cid Text Editor"}
             }
@@ -336,6 +370,44 @@ impl Lsp {
         self.ask(Req::Signature, "textDocument/signatureHelp", path, line, col16, None)
     }
 
+    fn request(&mut self, req: Req, method: &str, params: Value) -> i64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.pending.insert(id, req);
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// Los arreglos y refactorizaciones para un trozo, con los errores que lo tocan.
+    pub fn code_actions(&mut self, path: &Path, from: (usize, usize), to: (usize, usize), diags: Vec<Value>) -> i64 {
+        self.request(
+            Req::Actions,
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": uri(path)},
+                   "range": {"start": {"line": from.0, "character": from.1}, "end": {"line": to.0, "character": to.1}},
+                   "context": {"diagnostics": diags, "triggerKind": 1}}),
+        )
+    }
+
+    /// Pide los cambios de un arreglo que vino sin ellos.
+    pub fn resolve(&mut self, action: &CodeAction) -> i64 {
+        self.request(Req::Resolve, "codeAction/resolve", action.raw.clone())
+    }
+
+    /// Ejecuta una orden del servidor (que luego pedirá aplicar cambios).
+    pub fn execute(&mut self, command: &Value) -> i64 {
+        self.request(Req::Exec, "workspace/executeCommand", json!({"command": command["command"], "arguments": command.get("arguments").cloned().unwrap_or(json!([]))}))
+    }
+
+    /// Las pistas en línea (tipos, nombres de parámetros) de unas líneas.
+    pub fn inlay_hints(&mut self, path: &Path, first: usize, last: usize) -> i64 {
+        self.request(
+            Req::Hints,
+            "textDocument/inlayHint",
+            json!({"textDocument": {"uri": uri(path)}, "range": {"start": {"line": first, "character": 0}, "end": {"line": last + 1, "character": 0}}}),
+        )
+    }
+
     pub fn rename(&mut self, path: &Path, line: usize, col16: usize, new_name: &str) -> i64 {
         self.ask(Req::Rename, "textDocument/rename", path, line, col16, Some(("newName", json!(new_name))))
     }
@@ -364,6 +436,7 @@ impl Lsp {
                                             end_col16,
                                             severity: d["severity"].as_u64().unwrap_or(1) as u8,
                                             message: d["message"].as_str().unwrap_or("").to_string(),
+                                            raw: d.clone(),
                                         }
                                     })
                                     .collect()
@@ -373,9 +446,14 @@ impl Lsp {
                     }
                     continue;
                 }
-                // Una petición del servidor: se le contesta que nada.
+                // Una petición del servidor: aplicar cambios se hace; lo demás, nada.
+                if method == "workspace/applyEdit" {
+                    out.push(Event::ApplyEdit(workspace_edit(&msg["params"]["edit"])));
+                }
                 if let Some(id) = id {
-                    let result = if method == "workspace/configuration" {
+                    let result = if method == "workspace/applyEdit" {
+                        json!({"applied": true})
+                    } else if method == "workspace/configuration" {
                         let n = msg["params"]["items"].as_array().map(|a| a.len()).unwrap_or(0);
                         Value::Array(vec![Value::Null; n])
                     } else {
@@ -450,28 +528,83 @@ impl Lsp {
                     let label = result["signatures"][active]["label"].as_str().or_else(|| result["signatures"][0]["label"].as_str());
                     out.push(Event::Signature(id, label.unwrap_or("").to_string()));
                 }
-                Req::Rename => {
-                    let mut files: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
-                    if let Some(changes) = result["changes"].as_object() {
-                        for (u, e) in changes {
-                            if let Some(p) = path_of(u) {
-                                files.push((p, edits_of(e)));
-                            }
-                        }
+                Req::Rename => out.push(Event::Rename(id, workspace_edit(result))),
+                Req::Actions => {
+                    let list = result.as_array().map(|a| a.iter().filter_map(code_action).collect()).unwrap_or_default();
+                    out.push(Event::Actions(id, list));
+                }
+                Req::Resolve => {
+                    if let Some(a) = code_action(result) {
+                        out.push(Event::Resolved(id, a));
                     }
-                    if let Some(docs) = result["documentChanges"].as_array() {
-                        for d in docs {
-                            if let Some(p) = d["textDocument"]["uri"].as_str().and_then(path_of) {
-                                files.push((p, edits_of(&d["edits"])));
-                            }
-                        }
-                    }
-                    out.push(Event::Rename(id, files));
+                }
+                Req::Exec => {}
+                Req::Hints => {
+                    let list = result
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .take(5000)
+                                .map(|h| {
+                                    let (line, col16) = pos(&h["position"]);
+                                    let label = match &h["label"] {
+                                        Value::String(s) => s.clone(),
+                                        Value::Array(parts) => parts.iter().filter_map(|p| p["value"].as_str()).collect(),
+                                        _ => String::new(),
+                                    };
+                                    (line, col16, label.trim().to_string(), h["kind"].as_u64().unwrap_or(0) as u8)
+                                })
+                                .filter(|h| !h.2.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.push(Event::Hints(id, list));
                 }
             }
         }
         out
     }
+}
+
+/// Los cambios de un WorkspaceEdit, por fichero.
+fn workspace_edit(v: &Value) -> Vec<(PathBuf, Vec<TextEdit>)> {
+    let mut files: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
+    if let Some(changes) = v["changes"].as_object() {
+        for (u, e) in changes {
+            if let Some(p) = path_of(u) {
+                files.push((p, edits_of(e)));
+            }
+        }
+    }
+    if let Some(docs) = v["documentChanges"].as_array() {
+        for d in docs {
+            // Crear o renombrar ficheros no se hace; solo los cambios de texto.
+            if let Some(p) = d["textDocument"]["uri"].as_str().and_then(path_of) {
+                files.push((p, edits_of(&d["edits"])));
+            }
+        }
+    }
+    files
+}
+
+/// Un CodeAction o un Command suelto.
+fn code_action(v: &Value) -> Option<CodeAction> {
+    let title = v["title"].as_str()?.to_string();
+    if v["command"].is_string() {
+        // Un Command: el título y la orden con sus argumentos.
+        return Some(CodeAction { title, kind: String::new(), preferred: false, edit: None, command: Some(v.clone()), raw: v.clone() });
+    }
+    if v.get("disabled").is_some() {
+        return None;
+    }
+    Some(CodeAction {
+        title,
+        kind: v["kind"].as_str().unwrap_or("").to_string(),
+        preferred: v["isPreferred"].as_bool().unwrap_or(false),
+        edit: v.get("edit").filter(|e| e.is_object()).map(workspace_edit),
+        command: v.get("command").filter(|c| c.is_object()).cloned(),
+        raw: v.clone(),
+    })
 }
 
 impl Drop for Lsp {

@@ -151,8 +151,12 @@ Python, `debugpy` (`pip install debugpy`).
   contados en la línea de estado; `F12` / `Ctrl+clic` ir a la definición,
   `Ctrl+F12` a la declaración, también a la implementación, `Shift+F12` sus
   usos, `F2` renombrar en todo el proyecto, la ayuda al pasar el ratón y la
-  de los parámetros al escribir. Sin LSP, la definición se busca en un índice
-  del proyecto, y el autocompletado sugiere sus funciones.
+  de los parámetros al escribir. **Arreglos rápidos**: una bombilla al final
+  de la línea con un error cuando el servidor sabe arreglarlo (importar,
+  corregir…), y `Ctrl+.` para los arreglos y refactorizaciones de lo
+  seleccionado (extraer, reescribir…). Los **tipos deducidos** salen al final
+  de la línea (se puede quitar en Ajustes). Sin LSP, la definición se busca en
+  un índice del proyecto, y el autocompletado sugiere sus funciones.
 - **Herramientas de edición**, como las de gedit (menú Edición): comentar
   (`Ctrl+/`), subir y bajar líneas (`Alt+↑/↓`), borrar línea
   (`Ctrl+Shift+K`), unir, ordenar, quitar repetidas, mayúsculas / minúsculas
@@ -365,6 +369,7 @@ que quepa) y sus enlaces se abren con un clic.
 | Vista previa (Markdown, HTML) | `Ctrl+Shift+V` |
 | Buscar en el proyecto | `Ctrl+Shift+F` |
 | Ir a la definición / declaración / usos; renombrar | `F12` / `Ctrl+F12` / `Shift+F12`; `F2` |
+| Arreglos y refactorizaciones | `Ctrl+.` |
 | Comentar; subir / bajar línea; borrar línea | `Ctrl+/`; `Alt+↑/↓`; `Ctrl+Shift+K` |
 | Mayúsculas / minúsculas | `Ctrl+Shift+U` / `Ctrl+Shift+L` |
 | Vista partida | `Ctrl+\` |

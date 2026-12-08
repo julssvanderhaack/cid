@@ -47,6 +47,10 @@ pub struct EdCx<'a> {
     /// Los puntos de parada (si el fichero puede tenerlos) y dónde está parado el depurador.
     pub breakpoints: Option<Option<&'a std::collections::BTreeSet<usize>>>,
     pub exec: Option<usize>,
+    /// La línea con bombilla (hay arreglos del servidor).
+    pub bulb: Option<usize>,
+    /// Las pistas de tipos al final de cada línea: (línea, texto), en orden.
+    pub hints: &'a [(usize, String)],
 }
 
 #[derive(Default)]
@@ -67,6 +71,8 @@ pub struct EdOut {
     pub breakpoint: Option<usize>,
     /// Un botón de un conflicto.
     pub conflict: Option<(usize, u8)>,
+    /// Se ha pulsado la bombilla: dónde.
+    pub bulb: Option<Pos2>,
 }
 
 const MINI_W: f32 = 96.0;
@@ -452,6 +458,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
                 crate::decor::Hot::Fold(line) => doc.toggle_fold(line),
                 crate::decor::Hot::Color(a, b, c) => out.color = Some((a, b, c, p)),
                 crate::decor::Hot::Conflict(i, c) => out.conflict = Some((i, c)),
+                crate::decor::Hot::Bulb => out.bulb = Some(p),
                 crate::decor::Hot::Sticky(line) => {
                     doc.set_caret(doc.buf.line_start(line), false);
                     doc.center = true;
@@ -836,6 +843,27 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             }
         }
 
+        if cx.bulb == Some(line) {
+            // Una bombilla: un círculo con su casquillo.
+            let r = Rect::from_min_size(pos2(ex, ey + 1.0), vec2(lh - 2.0, lh - 2.0));
+            let hov = cx.interactive && ui.rect_contains_pointer(r);
+            if hov {
+                painter.rect_filled(r, 4.0, alpha(t.warn, 0.2));
+            }
+            let c = pos2(r.center().x, r.center().y - lh * 0.08);
+            let rad = (lh * 0.2).max(3.0);
+            painter.circle_filled(c, rad, t.warn);
+            let base = Rect::from_center_size(pos2(c.x, c.y + rad + lh * 0.07), vec2(rad * 1.1, lh * 0.12));
+            painter.rect_filled(base, 1.0, alpha(t.fg, 0.7));
+            hot.push((r, crate::decor::Hot::Bulb));
+            ex += lh + 2.0;
+        }
+        if let Ok(k) = cx.hints.binary_search_by_key(&line, |(l, _)| *l) {
+            let text = &cx.hints[k].1;
+            let galley = painter.layout_no_wrap(text.clone(), fonts.italic.clone(), alpha(t.muted, 0.85));
+            painter.galley(pos2(ex + cw, ey + (lh - galley.size().y) * 0.5), galley.clone(), t.muted);
+            ex += cw + galley.size().x;
+        }
         if let Some((bl, btext)) = cx.blame.filter(|(l, _)| *l == line) {
             let _ = bl;
             painter.text(pos2(ex + cw * 2.0, ey + lh * 0.5), Align2::LEFT_CENTER, btext, fonts.italic.clone(), alpha(t.muted, 0.75));

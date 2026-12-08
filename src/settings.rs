@@ -55,6 +55,8 @@ pub struct Settings {
     pub css_colors: bool,
     pub git_gutter: bool,
     pub inline_blame: bool,
+    /// Las pistas de tipos del servidor de lenguaje, al final de la línea.
+    pub inlay_hints: bool,
     pub emmet: bool,
     pub autosave: bool,
     pub format_on_save: bool,
@@ -126,6 +128,7 @@ impl Default for Settings {
             css_colors: true,
             git_gutter: true,
             inline_blame: false,
+            inlay_hints: true,
             emmet: true,
             autosave: false,
             format_on_save: false,

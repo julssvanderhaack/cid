@@ -26,11 +26,15 @@ pub enum Goto {
     References,
 }
 
-enum Wait {
+pub(crate) enum Wait {
     Goto { what: Goto, word: String },
     Hover { doc: u64, pos: usize, at: Pos2 },
     Signature { doc: u64, line: usize },
     Rename,
+    /// Arreglos de una línea: para la bombilla, o para enseñarlos ya (Ctrl+.).
+    Actions { doc: u64, version: u64, line: usize, menu: bool },
+    Resolve,
+    Hints { doc: u64, version: u64 },
 }
 
 #[derive(Default)]
@@ -39,7 +43,16 @@ pub struct CodeState {
     index_rx: Option<Receiver<Index>>,
     index_again: bool,
     pub diags: HashMap<PathBuf, Vec<Diag>>,
-    wait: HashMap<i64, Wait>,
+    pub(crate) wait: HashMap<i64, Wait>,
+    /// La bombilla: (documento, versión, línea, sus arreglos).
+    pub bulb: Option<(u64, u64, usize, Vec<crate::lsp::CodeAction>)>,
+    pub(crate) bulb_asked: Option<(u64, u64, usize)>,
+    pub(crate) caret_since: Option<((u64, usize), Instant)>,
+    /// Los arreglos del menú que se ve.
+    pub(crate) menu_actions: Vec<crate::lsp::CodeAction>,
+    /// Las pistas en línea: (documento, versión, las pistas).
+    pub hints: Option<(u64, u64, Vec<crate::lsp::Hint>)>,
+    pub(crate) hints_asked: Option<(u64, u64)>,
     /// Sobre qué está parado el ratón: fichero, posición, desde cuándo y si ya se ha preguntado.
     rest: Option<(u64, usize, Instant, bool)>,
     /// La nota que se ve junto al ratón.
@@ -141,7 +154,7 @@ impl App {
     // ---- hablar con el servidor ----
 
     /// El servidor del fichero que se ve, con su texto al día, y dónde está `pos`.
-    fn lsp_at(&mut self, pos: usize) -> Option<(String, PathBuf, usize, usize)> {
+    pub(crate) fn lsp_at(&mut self, pos: usize) -> Option<(String, PathBuf, usize, usize)> {
         let ctx = self.ctx.clone();
         let doc = self.docs.get(self.active)?;
         if doc.is_media() || doc.buf.len_chars() > 2_000_000 {
@@ -187,6 +200,7 @@ impl App {
     pub fn poll_lsp(&mut self) {
         self.poll_index();
         self.sync_lsp();
+        self.actions_tick();
         let mut events = Vec::new();
         for l in self.lsps.values_mut() {
             events.extend(l.poll());
@@ -232,6 +246,23 @@ impl App {
                         self.code.sig = (!label.is_empty()).then_some((label, doc, line));
                     }
                 }
+                Event::Actions(id, list) => self.actions_arrived(id, list),
+                Event::Resolved(id, action) => {
+                    if let Some(Wait::Resolve) = self.code.wait.remove(&id) {
+                        self.run_resolved(action);
+                    }
+                }
+                Event::ApplyEdit(files) => {
+                    let (f, e) = self.apply_edits(files);
+                    if e > 0 {
+                        self.say(format!("{e} {} {f} {}", crate::i18n::tr("cambios en"), crate::i18n::tr("ficheros (sin guardar)")), false);
+                    }
+                }
+                Event::Hints(id, list) => {
+                    if let Some(Wait::Hints { doc, version }) = self.code.wait.remove(&id) {
+                        self.code.hints = Some((doc, version, list));
+                    }
+                }
                 Event::Rename(id, files) => {
                     if let Some(Wait::Rename) = self.code.wait.remove(&id) {
                         self.apply_rename(files);
@@ -241,6 +272,7 @@ impl App {
                     match self.code.wait.remove(&id) {
                         Some(Wait::Goto { what, word }) => self.goto_fallback(what, &word),
                         Some(Wait::Rename) => self.say("El servidor no ha podido renombrarlo", true),
+                        Some(Wait::Actions { menu: true, .. }) => self.say(crate::i18n::tr("No hay arreglos ni refactorizaciones aquí"), false),
                         _ => {}
                     }
                 }
@@ -390,6 +422,13 @@ impl App {
     }
 
     fn apply_rename(&mut self, files: Vec<(PathBuf, Vec<TextEdit>)>) {
+        let (n_files, n_edits) = self.apply_edits(files);
+        self.say(format!("Renombrado: {n_edits} cambios en {n_files} ficheros (sin guardar)"), false);
+    }
+
+    /// Aplica los cambios que manda el servidor, fichero a fichero (abriéndolos
+    /// si hace falta). Devuelve cuántos ficheros y cuántos cambios.
+    pub(crate) fn apply_edits(&mut self, files: Vec<(PathBuf, Vec<TextEdit>)>) -> (usize, usize) {
         let back = self.doc().map(|d| d.id);
         let (mut n_files, mut n_edits) = (0, 0);
         for (path, edits) in files {
@@ -420,7 +459,7 @@ impl App {
         if let Some(i) = back.and_then(|id| self.docs.iter().position(|d| d.id == id)) {
             self.active = i;
         }
-        self.say(format!("Renombrado: {n_edits} cambios en {n_files} ficheros (sin guardar)"), false);
+        (n_files, n_edits)
     }
 
     // ---- errores y avisos ----

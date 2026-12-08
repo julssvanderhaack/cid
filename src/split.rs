@@ -188,6 +188,8 @@ impl App {
                         spell: None,
                         breakpoints: None,
                         exec: None,
+                        bulb: None,
+                        hints: &[],
                         theme: &lk.t,
                         syn: &self.syn,
                         font_size: fs,

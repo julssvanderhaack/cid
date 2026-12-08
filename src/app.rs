@@ -111,6 +111,8 @@ pub enum Action {
     Goto(crate::code::Goto),
     OpenAt(PathBuf, usize, usize),
     RenameSymbol,
+    CodeActions,
+    RunCodeAction(usize),
     ShowProblems,
     Tool(crate::tools::Tool),
     Stats,
@@ -1371,6 +1373,8 @@ impl App {
             Action::Goto(what) => self.goto(what),
             Action::OpenAt(p, line, col) => self.open_at(&p, line, col),
             Action::RenameSymbol => self.rename_prompt(),
+            Action::CodeActions => self.code_actions(),
+            Action::RunCodeAction(i) => self.run_code_action(i),
             Action::ShowProblems => self.show_problems(),
             Action::Tool(tool) => {
                 let syntax = self.doc().map(|d| self.syntax_name(d)).unwrap_or_default();
@@ -1990,6 +1994,9 @@ impl App {
         }
         if key == Key::F2 && !term && !m.shift && !ctrl {
             return Some(Action::RenameSymbol);
+        }
+        if key == Key::Period && !term && ctrl && !m.shift && !m.alt {
+            return Some(Action::CodeActions);
         }
         if ctrl && m.shift {
             return match key {

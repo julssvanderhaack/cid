@@ -15,6 +15,8 @@ pub enum Hot {
     Sticky(usize),
     /// Un botón de un conflicto: (conflicto, 0 la mía · 1 la suya · 2 ambas · 3 comparar).
     Conflict(usize, u8),
+    /// La bombilla de los arreglos.
+    Bulb,
 }
 
 pub fn indent_cols(text: &str) -> Option<usize> {

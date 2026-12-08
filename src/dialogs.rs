@@ -591,6 +591,7 @@ impl App {
                         label(ui, y, "Git");
                         changed |= check(ui, &mut y, "gutter", "Marcas de cambios en el margen", &mut st.git_gutter);
                         changed |= check(ui, &mut y, "blame", "Autor del último cambio de la línea", &mut st.inline_blame);
+                        changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
                         y += 6.0;
                         label(ui, y, "Notas");
                         changed |= check(ui, &mut y, "notes", "Botón de las notas en la barra lateral", &mut st.notes);

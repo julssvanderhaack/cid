@@ -1469,6 +1469,7 @@ impl App {
             }
             { let _t = crate::prof::t("refresh_search"); self.refresh_search(); }
             let show_matches = self.search_active();
+            let hints = self.eol_hints();
             let cx = EdCx {
                 theme: &t,
                 syn: &self.syn,
@@ -1494,6 +1495,8 @@ impl App {
                 },
                 blame: if self.settings.inline_blame { self.gitline.blame.as_ref().map(|(l, s)| (*l, s.as_str())) } else { None },
                 diags: self.docs[self.active].path.as_ref().and_then(|p| self.code.diags.get(p)).map(|v| v.as_slice()).unwrap_or(&[]),
+                bulb: self.code.bulb.as_ref().filter(|b| b.0 == self.docs[self.active].id).map(|b| b.2),
+                hints: &hints,
             };
             let doc = &mut self.docs[self.active];
             let out = { let _t = crate::prof::t("editor_ui"); editor_ui(ui, ed, doc, &cx) };
@@ -1507,6 +1510,9 @@ impl App {
             }
             if out.ctrl_click {
                 self.actions.push(Action::Goto(crate::code::Goto::Definition));
+            }
+            if let Some(p) = out.bulb {
+                self.bulb_clicked(p);
             }
             if let Some((i, at)) = out.hunk {
                 self.gitline.view = Some((self.docs[self.active].id, i, at));

@@ -29,10 +29,15 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.6-linux-x86_64.tar.gz
-cd cid-0.6-linux-x86_64
+tar xf cid-0.6.1-linux-x86_64.tar.gz
+cd cid-0.6.1-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
+
+En la release también están las de **Windows** (x86_64, `.zip`) y **macOS**
+(Apple Silicon, `.tar.gz`), compiladas y probadas en GitHub Actions; en esos
+sistemas Cid se usa igual, aunque está menos probado que en Linux. La de macOS
+no está firmada: la primera vez, clic derecho → Abrir.
 
 O desde el código (hace falta [Rust](https://rustup.rs)):
 

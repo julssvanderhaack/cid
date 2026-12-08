@@ -620,6 +620,7 @@ const EN: &[(&str, &str)] = &[
     ("Carpeta de confianza: se arrancan sus herramientas", "Trusted folder: its tools are started"),
     ("Modo restringido: sin servidores de lenguaje ni formato al guardar", "Restricted mode: no language servers or format on save"),
     ("Preguntar si se confía en una carpeta antes de arrancar sus herramientas", "Ask whether to trust a folder before starting its tools"),
+    ("ha cambiado en el servidor", "changed on the server"),
     ("Margen derecho", "Right margin"), ("Abrir rápido", "Quick open"), ("Órdenes", "Commands"), ("Panel", "Panel"),
     ("Nombre del fichero · :línea · #función", "File name · :line · #function"), ("Aún se está leyendo el proyecto", "The project is still being read"),
     ("Cambiar el lenguaje del fichero", "Change the file's language"), ("Pantalla completa", "Full screen"), ("La terminal se abre", "Terminal opens"),

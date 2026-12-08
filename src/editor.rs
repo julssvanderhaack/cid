@@ -397,6 +397,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     let wrapping = cx.wrap && doc.wrap.wrapped && !doc.wrap.starts.is_empty();
     let wc = if wrapping { wrap_cols.unwrap_or(usize::MAX) } else { usize::MAX };
     let wrap_w = if wrapping { wc as f32 * cw } else { 0.0 };
+    doc.wrap_cols = wrapping.then_some(wc);
     if wrapping {
         doc.left = 0.0;
     }

@@ -28,6 +28,9 @@ pub struct Doc {
     pub caret: usize,
     pub anchor: usize,
     pub want_col: Option<usize>, // la columna (de pantalla) que ↑ ↓ mantienen
+    /// Con el ajuste de línea, las columnas de cada fila de pantalla (lo pone
+    /// el editor al dibujar): ↑ ↓ van por filas, no por líneas enteras.
+    pub wrap_cols: Option<usize>,
     pub top: f32,                // desplazamiento, en píxeles
     pub left: f32,
     pub max_w: f32,
@@ -157,6 +160,7 @@ impl Doc {
             caret: 0,
             anchor: 0,
             want_col: None,
+            wrap_cols: None,
             top: 0.0,
             left: 0.0,
             max_w: 0.0,
@@ -442,6 +446,9 @@ impl Doc {
     }
 
     pub fn move_v(&mut self, delta: isize, extend: bool) {
+        if let Some(wc) = self.wrap_cols.filter(|w| *w > 0) {
+            return self.move_row(delta, extend, wc);
+        }
         let (line, col) = self.buf.line_col(self.caret);
         let want = self.want_col.unwrap_or_else(|| disp_col(&self.buf.line_text(line), col));
         let last = self.buf.len_lines() as isize - 1;
@@ -459,6 +466,59 @@ impl Doc {
             self.buf.line_end(line)
         } else {
             self.buf.line_start(target) + src_col(&self.buf.line_text(target), want)
+        };
+        self.set_caret(pos, extend);
+        self.want_col = Some(want);
+    }
+
+    /// ↑ ↓ con el ajuste de línea: una fila de pantalla, que puede ser otro
+    /// trozo de la misma línea. `want_col` es entonces la columna dentro de la fila.
+    fn move_row(&mut self, delta: isize, extend: bool, wc: usize) {
+        let (line, col) = self.buf.line_col(self.caret);
+        let text = self.buf.line_text(line);
+        let rows_of = |t: &str| disp_col(t, t.chars().count()).div_ceil(wc).max(1);
+        let dcol = disp_col(&text, col);
+        let k = (dcol / wc).min(rows_of(&text) - 1);
+        let want = self.want_col.unwrap_or(dcol - k * wc).min(wc - 1);
+        let last = self.buf.len_lines() - 1;
+        let (target, row) = if delta > 0 {
+            if k + 1 < rows_of(&text) {
+                (line, k + 1)
+            } else {
+                let mut t = (line + 1).min(last);
+                if !self.folds.hidden.is_empty() {
+                    t = self.skip_hidden(t, true);
+                    if self.is_hidden(t) {
+                        t = line;
+                    }
+                }
+                (t, 0)
+            }
+        } else if k > 0 {
+            (line, k - 1)
+        } else {
+            let mut t = line.saturating_sub(1);
+            if !self.folds.hidden.is_empty() {
+                t = self.skip_hidden(t, false);
+                if self.is_hidden(t) {
+                    t = line;
+                }
+            }
+            (t, if t == line { 0 } else { rows_of(&self.buf.line_text(t)) - 1 })
+        };
+        let pos = if target == line && row == k {
+            // Arriba del todo o abajo del todo.
+            if delta < 0 { self.buf.line_start(line) } else { self.buf.line_end(line) }
+        } else {
+            let t = self.buf.line_text(target);
+            // Que no se pase al trozo siguiente: el final de una fila es el
+            // principio de la de abajo.
+            let rows = rows_of(&t);
+            let mut c = src_col(&t, row * wc + want);
+            if row + 1 < rows && disp_col(&t, c) >= (row + 1) * wc {
+                c = src_col(&t, (row + 1) * wc - 1);
+            }
+            self.buf.line_start(target) + c
         };
         self.set_caret(pos, extend);
         self.want_col = Some(want);
@@ -840,6 +900,33 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn up_down_by_rows_when_wrapped() {
+        let syn = Syntaxes::new();
+        // La primera línea, de 25 letras, ocupa tres filas de 10.
+        let mut d = Doc::from_text(1, "abcdefghijklmnopqrstuvwxy\ncorta\n", None, "t.txt".into(), &syn);
+        d.wrap_cols = Some(10);
+        d.set_caret(3, false);
+        d.move_v(1, false);
+        assert_eq!(d.caret, 13); // la fila de abajo, misma columna
+        d.move_v(1, false);
+        assert_eq!(d.caret, 23);
+        d.move_v(1, false);
+        assert_eq!(d.caret, 26 + 3); // «corta», columna 3
+        d.move_v(-1, false);
+        assert_eq!(d.caret, 23); // vuelve a la última fila de la larga
+        d.move_v(-1, false);
+        d.move_v(-1, false);
+        assert_eq!(d.caret, 3);
+        d.move_v(-1, false);
+        assert_eq!(d.caret, 0);
+        // Desde el final de una fila corta, sin pasarse a la siguiente.
+        d.want_col = None;
+        d.set_caret(9, false);
+        d.move_v(1, false);
+        assert_eq!(d.caret, 19);
+    }
 
     #[test]
     fn several_cursors() {

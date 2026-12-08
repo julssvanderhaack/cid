@@ -19,6 +19,9 @@ struct SDoc {
     top: f32,
     syntax: Option<String>,
     preview: bool,
+    /// La copia de aquí de un fichero de otra máquina: cuál.
+    #[serde(default)]
+    remote: Option<crate::remote::RemoteFile>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -26,6 +29,9 @@ struct Session {
     docs: Vec<SDoc>,
     active: usize,
     untitled: usize,
+    /// Los puntos de parada: fichero → líneas.
+    #[serde(default)]
+    breakpoints: std::collections::BTreeMap<String, Vec<usize>>,
 }
 
 fn dir_for(root: &Path) -> Option<PathBuf> {
@@ -62,6 +68,7 @@ pub struct Guest {
     pub syntax: Option<String>,
     pub preview: bool,
     pub text: Option<String>,
+    pub remote: Option<crate::remote::RemoteFile>,
 }
 
 impl Guest {
@@ -84,6 +91,7 @@ impl Guest {
             syntax: d.path.is_none().then(|| syn.name(d.syn.syntax).to_string()),
             preview: d.preview.is_some(),
             text: dirty.then(|| d.buf.text()),
+            remote: d.remote.clone(),
         })
     }
 }
@@ -130,6 +138,14 @@ impl App {
         let mut k: Vec<(u64, u64, usize)> = self.docs.iter().map(|d| (d.id, d.buf.state(), d.caret)).collect();
         k.push((u64::MAX, self.active as u64, 0));
         k.extend(self.guests.iter().map(|g| ((g.win << 40) | g.id, g.state, g.caret)));
+        // Los puntos de parada, resumidos en un número.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for (p, lines) in &self.debug.breakpoints {
+            for b in p.to_string_lossy().bytes().chain(lines.iter().flat_map(|l| l.to_le_bytes())) {
+                h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+        k.push((u64::MAX - 1, h, 0));
         k
     }
 
@@ -152,6 +168,7 @@ impl App {
         let mut ok = true;
         let mut keep: Vec<String> = Vec::new();
         let mut s = Session { active: self.active, untitled: self.untitled, ..Default::default() };
+        s.breakpoints = self.debug.breakpoints.iter().map(|(p, l)| (p.to_string_lossy().into_owned(), l.iter().copied().collect())).collect();
         for d in &self.docs {
             if d.diff.is_some() || d.temp {
                 continue; // una comparación o una vista de git no se guardan
@@ -193,6 +210,7 @@ impl App {
                 top: d.top,
                 syntax: d.path.is_none().then(|| self.syn.name(d.syn.syntax).to_string()),
                 preview: d.preview.is_some(),
+                remote: d.remote.clone(),
             });
         }
         // Los de las otras ventanas, detrás.
@@ -222,6 +240,7 @@ impl App {
                 top: g.top,
                 syntax: g.syntax.clone(),
                 preview: g.preview,
+                remote: g.remote.clone(),
             });
         }
         match serde_json::to_string_pretty(&s) {
@@ -322,6 +341,10 @@ impl App {
                     continue;
                 }
             }
+            if let Some(r) = sd.remote.clone() {
+                d.remote = Some(r);
+                d.name = sd.name.clone();
+            }
             if d.is_media() {
                 continue;
             }
@@ -343,6 +366,11 @@ impl App {
         }
         if !self.docs.is_empty() {
             self.active = s.active.min(self.docs.len() - 1);
+        }
+        for (p, lines) in s.breakpoints {
+            if !lines.is_empty() {
+                self.debug.breakpoints.insert(PathBuf::from(p), lines.into_iter().collect());
+            }
         }
         self.say("", false);
         self.session_saved = self.session_key();

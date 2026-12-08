@@ -120,6 +120,7 @@ impl App {
                     fresh.caret = pos;
                     fresh.anchor = pos;
                     fresh.folds.marks = std::mem::take(&mut d.folds.marks);
+                    keep_origin(d, &mut fresh);
                     *d = fresh;
                     reloaded.push(d.name.clone());
                 }
@@ -161,6 +162,7 @@ impl App {
                 let pos = d.caret.min(fresh.buf.len_chars());
                 fresh.caret = pos;
                 fresh.anchor = pos;
+                keep_origin(d, &mut fresh);
                 *d = fresh;
             }
             Err(e) => self.say(format!("{}: {e}", tr("No se pudo abrir")), true),
@@ -230,5 +232,14 @@ mod tests {
         assert!(first.starts_with("00000000  45 4c 46 00 01 68 6f 6c  61 20 6d 75"));
         assert!(first.ends_with("|ELF..hola mundo,|"));
         assert_eq!(h.lines().count(), 2);
+    }
+}
+
+/// Al volver a leer un fichero, que siga siendo el de otra máquina si lo era
+/// (la copia de aquí de un fichero remoto), con su nombre.
+fn keep_origin(old: &mut crate::doc::Doc, fresh: &mut crate::doc::Doc) {
+    if let Some(r) = old.remote.take() {
+        fresh.remote = Some(r);
+        fresh.name = old.name.clone();
     }
 }

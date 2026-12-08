@@ -105,7 +105,8 @@ Python, `debugpy` (`pip install debugpy`).
   en columna. Escribir, borrar, moverse, copiar y pegar actúan en todos, y es
   un solo paso de deshacer. `Esc` vuelve a uno.
 - **Ajuste de línea** (`Alt+Z` o su botón): las líneas largas se parten al
-  ancho de la vista en lugar de desplazarse con la barra horizontal.
+  ancho de la vista en lugar de desplazarse con la barra horizontal; ↑ y ↓
+  van por las filas de la pantalla.
 - **Vista previa** de Markdown y de HTML (`Ctrl+Shift+V` o el botón del ojo):
   títulos, listas, citas, código, tablas, enlaces e imágenes. Del HTML se ve
   la estructura y el texto, sin CSS ni JavaScript. Los enlaces a otra parte
@@ -244,7 +245,8 @@ Python, `debugpy` (`pip install debugpy`).
   `lldb-dap` con `debug_adapter` en los ajustes) y debugpy para Python
   (`pip install debugpy`; sin él, pdb en la terminal); bash con bashdb o
   `bash -x`, Perl con `perl -d`, Node con `node inspect`, en la terminal.
-  `F9` o clic a la izquierda del número para los puntos de parada, `F5`
+  `F9` o clic a la izquierda del número para los puntos de parada (se
+  guardan con la sesión de la carpeta), `F5`
   seguir, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` parar.
   Abajo, la pila, las variables (desplegables) y la **consola de
   depuración**: lo que escribe el programa y una línea para evaluar
@@ -274,7 +276,10 @@ con ssh **ya en la carpeta remota** (ahí se escribe la contraseña o el 2FA) y
 un explorador de la carpeta; los ficheros se abren en el editor y al guardar
 se suben. Las terminales que se abran con un fichero remoto activo también
 entran por ssh en su carpeta. Una conexión maestra (`ControlMaster`) evita
-volver a autenticarse.
+volver a autenticarse. Cada 15 segundos mira (con `cksum`) si alguno de los
+ficheros abiertos ha cambiado allí: si no tienes cambios sin guardar se
+vuelve a leer, y si los tienes pregunta (mantener lo tuyo, comparar o
+recargar). La sesión recuerda qué pestañas eran remotas.
 
 ### Notas y agenda
 
@@ -445,12 +450,6 @@ edición, el comparador, git, las traducciones, la lectura de Markdown y HTML,
 el plegado, Emmet, los colores, las marcas de git, las tareas, el visor hex,
 el corrector, la exportación, el protocolo DAP, las opciones de ssh y los
 mensajes de la CLI de Claude.
-
-## Pendiente
-
-- Con el ajuste de línea, ↑ y ↓ se mueven por líneas enteras, no por filas.
-- Los puntos de parada no se guardan con la sesión.
-- Los ficheros remotos no avisan si cambian allí mientras se editan.
 
 Las letras (Ubuntu y JetBrains Mono, en `assets/fonts`) tienen sus propias
 licencias: Ubuntu Font Licence y SIL Open Font License.

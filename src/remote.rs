@@ -36,7 +36,7 @@ pub struct RemoteConn {
 }
 
 /// Un fichero remoto abierto: la conexión y su ruta allí.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteFile {
     pub conn: RemoteConn,
     pub path: String,
@@ -44,8 +44,27 @@ pub struct RemoteFile {
 
 enum RMsg {
     List(RemoteConn, String, Result<Vec<(String, bool, u64)>, String>),
-    Opened(RemoteConn, String, Result<Vec<u8>, String>),
-    Saved(String, Result<(), String>),
+    /// La suma (`cksum`) y el contenido.
+    Opened(RemoteConn, String, Result<(String, Vec<u8>), String>),
+    /// Subido; con la suma de lo que ha quedado allí.
+    Saved(RemoteConn, String, Result<String, String>),
+    /// Ha cambiado allí: la suma nueva y el contenido.
+    Changed(RemoteConn, String, String, Vec<u8>),
+    /// La suma de uno que no se conocía (traído de la sesión) y no ha cambiado.
+    Known(RemoteConn, String, String),
+    PollDone,
+}
+
+/// `cksum fichero && cat fichero` → (la suma, el contenido).
+fn split_sum(out: Vec<u8>) -> (String, Vec<u8>) {
+    match out.iter().position(|b| *b == b'\n') {
+        Some(i) => (String::from_utf8_lossy(&out[..i]).split_whitespace().next().unwrap_or("").to_string(), out[i + 1..].to_vec()),
+        None => (String::new(), out),
+    }
+}
+
+fn sum_key(conn: &RemoteConn, path: &str) -> String {
+    format!("{}:{path}", conn.label())
 }
 
 #[derive(Default)]
@@ -54,6 +73,10 @@ pub struct RemoteState {
     /// La conexión que se está editando en Ajustes.
     pub sel: usize,
     pub busy: bool,
+    /// La suma de cada fichero remoto abierto, tal como se conoce aquí.
+    sums: std::collections::HashMap<String, String>,
+    last_poll: Option<std::time::Instant>,
+    polling: bool,
 }
 
 fn quote(s: &str) -> String {
@@ -288,7 +311,8 @@ impl App {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let r = conn.run(&format!("cat {}", quote(&path)), None);
+            let q = quote(&path);
+            let r = conn.run(&format!("cksum {q} && cat {q}"), None).map(split_sum);
             let _ = tx.send(RMsg::Opened(conn, path, r));
             ctx.request_repaint();
         });
@@ -304,22 +328,72 @@ impl App {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let r = rf.conn.run(&format!("cat > {}", quote(&rf.path)), Some(&bytes)).map(|_| ());
-            let _ = tx.send(RMsg::Saved(format!("{}:{}", rf.conn.label(), rf.path), r));
+            let q = quote(&rf.path);
+            let r = rf.conn.run(&format!("cat > {q} && cksum {q}"), Some(&bytes)).map(|o| String::from_utf8_lossy(&o).split_whitespace().next().unwrap_or("").to_string());
+            let _ = tx.send(RMsg::Saved(rf.conn, rf.path, r));
+            ctx.request_repaint();
+        });
+        self.remote.rx.push(rx);
+    }
+
+    /// Cada poco, si algún fichero remoto abierto ha cambiado allí.
+    fn remote_poll(&mut self) {
+        if self.remote.polling || !self.remote.rx.is_empty() || self.remote.last_poll.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(15)) {
+            return;
+        }
+        let files: Vec<(RemoteConn, String, Option<String>)> = self
+            .docs
+            .iter()
+            .filter_map(|d| d.remote.as_ref())
+            .map(|rf| (rf.conn.clone(), rf.path.clone(), self.remote.sums.get(&sum_key(&rf.conn, &rf.path)).cloned()))
+            .collect();
+        self.remote.last_poll = Some(std::time::Instant::now());
+        if files.is_empty() {
+            return;
+        }
+        self.remote.polling = true;
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            for (conn, path, known) in files {
+                let q = quote(&path);
+                if let Some(known) = known {
+                    let Ok(out) = conn.run(&format!("cksum {q}"), None) else { continue };
+                    let now = String::from_utf8_lossy(&out).split_whitespace().next().unwrap_or("").to_string();
+                    if now.is_empty() || now == known {
+                        continue;
+                    }
+                }
+                if let Ok(out) = conn.run(&format!("cksum {q} && cat {q}"), None) {
+                    let (sum, bytes) = split_sum(out);
+                    // Uno de la sesión: si lo de allí es lo mismo que la copia de aquí, nada.
+                    let same = std::fs::read(cache_path(&conn, &path)).is_ok_and(|b| b == bytes);
+                    let _ = tx.send(if same { RMsg::Known(conn, path, sum) } else { RMsg::Changed(conn, path, sum, bytes) });
+                }
+            }
+            let _ = tx.send(RMsg::PollDone);
             ctx.request_repaint();
         });
         self.remote.rx.push(rx);
     }
 
     pub fn remote_tick(&mut self) {
+        self.remote_poll();
         let mut msgs = Vec::new();
-        self.remote.rx.retain(|rx| match rx.try_recv() {
-            Ok(m) => {
-                msgs.push(m);
-                false
+        self.remote.rx.retain(|rx| loop {
+            match rx.try_recv() {
+                Ok(RMsg::PollDone) => {
+                    msgs.push(RMsg::PollDone);
+                    break false;
+                }
+                Ok(m @ RMsg::Changed(..)) => msgs.push(m),
+                Ok(m) => {
+                    msgs.push(m);
+                    break false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                Err(_) => break false,
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
         });
         for m in msgs {
             self.remote.busy = !self.remote.rx.is_empty();
@@ -344,7 +418,8 @@ impl App {
                     self.dialog = Some(crate::dialogs::Dialog::picker_raw(&title, items));
                 }
                 RMsg::List(conn, _, Err(e)) => self.say(format!("{}: {e}", conn.label()), true),
-                RMsg::Opened(conn, path, Ok(bytes)) => {
+                RMsg::Opened(conn, path, Ok((sum, bytes))) => {
+                    self.remote.sums.insert(sum_key(&conn, &path), sum);
                     let local = cache_path(&conn, &path);
                     if let Some(p) = local.parent() {
                         let _ = std::fs::create_dir_all(p);
@@ -361,8 +436,25 @@ impl App {
                     self.say(format!("{} {}:{path}", tr("Abierto"), conn.label()), false);
                 }
                 RMsg::Opened(conn, path, Err(e)) => self.say(format!("{}:{path}: {e}", conn.label()), true),
-                RMsg::Saved(what, Ok(())) => self.say(format!("{} {what}", tr("Subido a")), false),
-                RMsg::Saved(what, Err(e)) => self.say(format!("{} {what}: {e}", tr("No se pudo subir")), true),
+                RMsg::Saved(conn, path, Ok(sum)) => {
+                    self.remote.sums.insert(sum_key(&conn, &path), sum);
+                    self.say(format!("{} {}", tr("Subido a"), sum_key(&conn, &path)), false);
+                }
+                RMsg::Saved(conn, path, Err(e)) => self.say(format!("{} {}: {e}", tr("No se pudo subir"), sum_key(&conn, &path)), true),
+                RMsg::Changed(conn, path, sum, bytes) => {
+                    // Se escribe en la copia de aquí; el vigilante de los
+                    // ficheros la vuelve a leer o, si hay cambios sin guardar,
+                    // pregunta qué hacer.
+                    self.remote.sums.insert(sum_key(&conn, &path), sum);
+                    let local = cache_path(&conn, &path);
+                    if std::fs::write(&local, &bytes).is_ok() {
+                        self.say(format!("{}: {}", sum_key(&conn, &path), tr("ha cambiado en el servidor")), false);
+                    }
+                }
+                RMsg::Known(conn, path, sum) => {
+                    self.remote.sums.insert(sum_key(&conn, &path), sum);
+                }
+                RMsg::PollDone => self.remote.polling = false,
             }
         }
     }

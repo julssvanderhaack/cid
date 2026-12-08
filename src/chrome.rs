@@ -27,6 +27,7 @@ const DEBUG_TAB: usize = usize::MAX;
 impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.begin_frame(&ctx);
         self.apply_visuals(&ctx);
         self.window_state(&ctx);
         self.poll_lsp();
@@ -50,6 +51,7 @@ impl App {
             let status = Rect::from_min_max(pos2(full.left(), full.bottom() - status_h), full.max);
             let mut main = Rect::from_min_max(full.min, pos2(full.right(), status.top()));
             main.max.x -= agent_w;
+            self.agent_rect = (agent_w > 0.0).then(|| Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())));
             self.main_area(ui, main, &lk);
             if agent_w > 0.0 {
                 self.agent_panel(ui, Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())), &lk);
@@ -85,6 +87,7 @@ impl App {
         let agent_w = if self.settings.agent_panel && self.agent.open { self.settings.agent_width.min(main.width() - 300.0).max(260.0) } else { 0.0 };
         let agent_rect = Rect::from_min_max(pos2(main.right() - agent_w, body.top()), body.max);
         main.max.x -= agent_w;
+        self.agent_rect = (agent_w > 0.0).then_some(agent_rect);
 
         self.top_bar(ui, top, &lk);
         if tabs_h > 0.0 {
@@ -325,6 +328,7 @@ impl App {
             at,
             vec![
                 MenuItem::new("Nuevo archivo", "Ctrl+N", Action::NewFile),
+                MenuItem::new("Ventana nueva", "Ctrl+Alt+N", Action::NewWindow),
                 MenuItem::new("Abrir archivo…", "Ctrl+O", Action::OpenFileDialog),
                 MenuItem::new("Abrir carpeta…", "Ctrl+Shift+O", Action::OpenFolderDialog),
                 MenuItem::sub("Recientes", recent),
@@ -348,6 +352,7 @@ impl App {
                 MenuItem::new("Sesiones remotas (SSH)…", "", Action::RemoteMenu).sep(),
                 MenuItem::new("Ajustes", "Ctrl+,", Action::Settings),
                 MenuItem::new(&format!("Acerca de {APP_NAME}"), "", Action::About).sep(),
+                MenuItem::new("Cerrar la ventana", "", Action::CloseWindow).enabled(!self.others.is_empty()),
                 MenuItem::new("Salir", "Ctrl+Q", Action::Quit),
             ],
         )
@@ -399,7 +404,8 @@ impl App {
             resp.clicked()
         };
         if win_btn(ui, &mut x, "win-close", Icon::Close, true) {
-            self.actions.push(Action::Quit);
+            // Con más ventanas abiertas cierra solo esta; si no, es salir.
+            self.actions.push(Action::CloseWindow);
         }
         if win_btn(ui, &mut x, "win-max", if maximized { Icon::Restore } else { Icon::Maximize }, false) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
@@ -568,6 +574,16 @@ impl App {
         if !self.docs[i].is_media() {
             items.extend(self.compare_items(crate::diff::Side::Tab(self.docs[i].id)));
         }
+        // A otra ventana de Cid (también arrastrándola fuera de esta).
+        let mut windows = vec![MenuItem::new("A una ventana nueva", "", Action::MoveTab(i, None)).enabled(n > 1)];
+        for (k, (id, name)) in self.others.iter().enumerate() {
+            let mut it = MenuItem::new(name, "", Action::MoveTab(i, Some(*id)));
+            if k == 0 {
+                it = it.sep();
+            }
+            windows.push(it);
+        }
+        items.push(MenuItem::sub("Mover a otra ventana", windows).sep());
         if let Some(p) = path {
             items.push(MenuItem::new("Copiar la ruta", "", Action::CopyText(p)).sep());
         }
@@ -605,13 +621,22 @@ impl App {
                 *w = (*w * k).max(34.0);
             }
         }
+        let mut rects: Vec<Rect> = Vec::with_capacity(n);
         for i in 0..n {
             let w = widths[i];
             let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+            rects.push(r);
             x += w + 5.0;
             let active = i == self.active;
             let dirty = self.docs[i].buf.dirty();
-            let resp = ui.interact(r, Id::unique(("tab", self.docs[i].id)), Sense::click());
+            let resp = ui.interact(r, Id::unique(("tab", self.docs[i].id)), Sense::click_and_drag());
+            // Arrastrarla: cambia de sitio en la fila o, fuera de la ventana, de ventana.
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                self.tab_drag = Some(self.docs[i].id);
+                self.active = i;
+                self.focus = Focus::Editor;
+                self.popup = None;
+            }
             let kind = self.docs[i].tab_kind();
             let color = tab_colors[kind];
             let ink = if custom[kind].is_empty() { theme_ink } else { crate::theme::ink_on(color) };
@@ -659,6 +684,58 @@ impl App {
         if icon_button(ui, plus, Id::unique("tab-new"), Icon::Plus, lk, false, true).clicked() {
             self.actions.push(Action::NewFile);
         }
+        self.tab_dragging(ui, bar, &rects, lk);
+    }
+
+    /// La pestaña que se está arrastrando: sobre la fila cambia de sitio; al
+    /// soltarla fuera de la ventana se va a la ventana de Cid que haya debajo
+    /// o, si no hay ninguna, a una nueva.
+    fn tab_dragging(&mut self, ui: &mut Ui, bar: Rect, rects: &[Rect], lk: &Look) {
+        let Some(id) = self.tab_drag else { return };
+        let ctx = ui.ctx().clone();
+        let Some(cur) = self.docs.iter().position(|d| d.id == id) else {
+            self.tab_drag = None;
+            return;
+        };
+        let full = ctx.content_rect();
+        let (pos, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+        if !down {
+            self.tab_drag = None;
+            if pos.is_none_or(|p| !full.contains(p)) && self.docs.len() > 1 {
+                self.out.push(crate::app::HostReq::TabOut(id));
+                ctx.request_repaint();
+            }
+            return;
+        }
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
+        let Some(p) = pos else { return };
+        if bar.expand2(vec2(0.0, 14.0)).contains(p) {
+            // Sobre otra pestaña, pasada su mitad: se cambian de sitio.
+            let over = rects.iter().position(|r| p.x >= r.left() && p.x < r.right());
+            if let Some(j) = over.filter(|j| *j != cur && *j < self.docs.len()) {
+                let c = rects[j].center().x;
+                if (j > cur && p.x > c) || (j < cur && p.x < c) {
+                    let shown = self.docs.get(self.active).map(|d| d.id);
+                    let d = self.docs.remove(cur);
+                    self.docs.insert(j, d);
+                    if let Some(a) = shown.and_then(|a| self.docs.iter().position(|d| d.id == a)) {
+                        self.active = a;
+                    }
+                }
+            }
+        } else {
+            // Fuera de la fila: su nombre va con el ratón.
+            let t = &lk.t;
+            let s = lk.size;
+            let name = self.docs[cur].name.clone();
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("tab-ghost")));
+            let w = text_w(&painter, &name, ui_bold(s)) + 24.0;
+            let r = Rect::from_min_size(pos2(p.x + 12.0, p.y + 10.0), vec2(w, (s * 2.1).round()));
+            painter.rect_filled(r, lk.radius.min(r.height() * 0.5), t.raised);
+            painter.rect_stroke(r, lk.radius.min(r.height() * 0.5), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+            painter.text(r.center(), Align2::CENTER_CENTER, name, ui_bold(s), t.fg);
+        }
+        ctx.request_repaint();
     }
 
     // ---- el riel y la barra lateral ----
@@ -1995,6 +2072,11 @@ impl App {
                 self.actions.push(Action::ShowSide(SideTab::Git));
             }
             right_edge = r.left() - 12.0;
+        }
+        // En una ventana estrecha no cabe todo: se acorta en vez de pisar lo de la izquierda.
+        let room = (right_edge - x - 8.0).max(0.0);
+        if text_w(&p, &right, ui_font(s)) > room {
+            right = if room < 40.0 { String::new() } else { elide(&p, &right, ui_font(s), room) };
         }
         let rw = text_w(&p, &right, ui_font(s));
         // Pulsarlo: la codificación y el fin de línea.

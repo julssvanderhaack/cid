@@ -6,7 +6,7 @@
 
 use crate::app::{Action, App};
 use crate::i18n::tr;
-use crate::theme::{alpha, mix};
+use crate::theme::alpha;
 use crate::widgets::{button, checkbox, outline_button, text_w, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
 use serde_json::Value;
@@ -96,6 +96,14 @@ pub struct AgentState {
     pub model_seen: String,
     focus_input: bool,
     tz: Option<i64>,
+    /// Ficheros soltados en el panel: van con el próximo mensaje.
+    pub attached: Vec<PathBuf>,
+    /// Lo que mide de alto el texto que se está escribiendo (la caja crece
+    /// con él hasta un tope y, a partir de ahí, se desplaza por dentro).
+    input_h: f32,
+    /// Las respuestas ya leídas como Markdown: (mensaje, largo del texto, bloques).
+    md: Vec<(usize, usize, Vec<crate::preview::Block>)>,
+    pictures: HashMap<String, Option<crate::media::Picture>>,
 }
 
 /// La carpeta donde Claude Code guarda las conversaciones de `root`.
@@ -590,26 +598,53 @@ impl App {
         }
     }
 
+    /// Ficheros soltados en el panel: se le dan a Claude con el próximo mensaje.
+    pub fn agent_attach(&mut self, paths: Vec<PathBuf>) {
+        let a = &mut self.agent;
+        for p in paths {
+            if !a.attached.contains(&p) {
+                a.attached.push(p);
+            }
+        }
+        a.history_view = false;
+        a.focus_input = true;
+    }
+
     /// Manda un mensaje: lanza la CLI y va leyendo lo que contesta.
     pub fn send_to_agent(&mut self, ctx: &egui::Context) {
-        let text = self.agent.input.trim().to_string();
-        if text.is_empty() || self.agent.running {
+        let mut text = self.agent.input.trim().to_string();
+        if (text.is_empty() && self.agent.attached.is_empty()) || self.agent.running {
             return;
         }
         self.agent.input.clear();
-        // El contexto: el fichero activo y lo elegido.
-        let mut prompt = text.clone();
+        let attached = std::mem::take(&mut self.agent.attached);
+        if text.is_empty() {
+            text = tr("Mira estos ficheros.").into_owned();
+        }
+        // El contexto: el fichero activo y lo elegido, y los ficheros adjuntos.
+        // Va todo en el primer párrafo (ver `strip_context`).
+        let mut context: Vec<String> = Vec::new();
         if self.settings.agent_context {
             if let Some(d) = self.doc().filter(|d| !d.is_media() && !d.temp) {
                 if let Some(p) = &d.path {
                     let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
                     let line = d.buf.line_of(d.caret.min(d.buf.len_chars())) + 1;
                     let sel = d.selection().map(|(a, b)| format!("; {} {}-{}", tr("selección: líneas"), d.buf.line_of(a) + 1, d.buf.line_of(b) + 1)).unwrap_or_default();
-                    prompt = format!("[Cid] Fichero abierto en el editor: {rel}, línea {line}{sel}.\n\n{text}");
+                    context.push(format!("Fichero abierto en el editor: {rel}, línea {line}{sel}."));
                 }
             }
         }
-        self.agent.msgs.push(Msg { role: Role::User, text, streaming: false });
+        let mut shown = text.clone();
+        if !attached.is_empty() {
+            context.push("Ficheros que el usuario adjunta a este mensaje (léelos antes de contestar):".to_string());
+            for p in &attached {
+                context.push(format!("- {}", p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy()));
+            }
+            let names: Vec<String> = attached.iter().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).collect();
+            shown = format!("{text}\n[{}]", names.join(", "));
+        }
+        let prompt = if context.is_empty() { text.clone() } else { format!("[Cid] {}\n\n{text}", context.join("\n")) };
+        self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
         let cli = if self.settings.agent_cli.trim().is_empty() { "claude".to_string() } else { self.settings.agent_cli.trim().to_string() };
         let mut cmd = Command::new(&cli);
         cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
@@ -690,6 +725,9 @@ impl App {
         } else {
             self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone())
         };
+        // Los tres botones de la derecha ocupan su sitio: el nombre del modelo se acorta si no cabe.
+        let room = (head.width() - 100.0 - 3.0 * ((s * 2.0).round() + 4.0) - 18.0 - 18.0).max(30.0);
+        let model = crate::widgets::elide(&p, &model, ui_font(s * 0.85), room);
         let mw = text_w(&p, &model, ui_font(s * 0.85)) + 18.0;
         let mr = Rect::from_min_size(pos2(head.left() + 100.0, head.center().y - s * 0.8), vec2(mw, s * 1.6));
         if button(ui, mr, Id::unique("agent-model"), &model, lk, true, false).clicked() {
@@ -726,11 +764,33 @@ impl App {
             return;
         }
         // La entrada, abajo.
-        let input_h = (s * 6.0).round();
+        // La caja crece con lo escrito, pero nunca más de casi media barra: a
+        // partir de ahí el texto se desplaza dentro de ella (antes seguía
+        // creciendo hacia abajo, por encima de los botones y fuera de la ventana).
+        let pad = 8.0;
+        let min_h = (s * 6.0).round();
+        let max_h = (body.height() * 0.45).max(min_h);
+        let input_h = (self.agent.input_h + pad * 2.0).clamp(min_h, max_h).min((body.height() - 34.0 - 80.0).max(s * 3.0)).round();
         let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - 34.0), pos2(body.right() - 10.0, body.bottom() - 34.0));
-        let list = Rect::from_min_max(body.min, pos2(body.right(), input.top() - 8.0));
+        // Encima, los ficheros adjuntos (soltados en el panel).
+        let chips_h = if self.agent.attached.is_empty() { 0.0 } else { (s * 2.1).round() };
+        let chips = Rect::from_min_max(pos2(input.left(), input.top() - chips_h), pos2(input.right(), input.top() - 4.0));
+        let list = Rect::from_min_max(body.min, pos2(body.right(), chips.top() - 8.0));
         self.agent_messages(ui, list, lk);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(input));
+        if chips_h > 0.0 {
+            self.agent_chips(ui, chips, lk);
+        }
+        let id = Id::unique("agent-input");
+        let has_focus = ui.memory(|m| m.has_focus(id));
+        // El fondo de la caja; un clic en cualquier parte lleva el teclado al texto.
+        if ui.interact(input, Id::unique("agent-input-box"), egui::Sense::click()).clicked() {
+            self.agent.focus_input = true;
+        }
+        p.rect_filled(input, lk.radius, t.raised);
+        p.rect_stroke(input, lk.radius, egui::Stroke::new(1.0, if has_focus { t.accent } else { t.border }), egui::StrokeKind::Inside);
+        let inner = input.shrink(pad);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        child.set_clip_rect(inner.intersect(ui.clip_rect()));
         let v = child.visuals_mut();
         v.extreme_bg_color = t.raised;
         v.override_text_color = Some(t.fg);
@@ -739,18 +799,27 @@ impl App {
         v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.border);
         v.widgets.active.bg_stroke = egui::Stroke::new(1.0, t.accent);
         v.selection.stroke = egui::Stroke::new(1.0, t.accent);
-        let id = Id::unique("agent-input");
-        let has_focus = child.memory(|m| m.has_focus(id));
         let send = has_focus && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let hint = if self.agent.running { tr("Claude está trabajando…") } else { tr("Pregunta o pide algo a Claude (Enter envía, Shift+Enter: otra línea)") };
-        let te = egui::TextEdit::multiline(&mut self.agent.input)
-            .id(id)
-            .hint_text(hint.as_ref())
-            .font(egui::FontId::new(s, egui::FontFamily::Proportional))
-            .desired_width(input.width())
-            .min_size(input.size())
-            .frame(egui::Frame::new().fill(t.raised).corner_radius(lk.radius).inner_margin(8.0).stroke(egui::Stroke::new(1.0, if has_focus { t.accent } else { t.border })));
-        child.add_sized(input.size(), te);
+        let text = &mut self.agent.input;
+        let out = egui::ScrollArea::vertical().id_salt("agent-input-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
+            let w = ui.available_width();
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .id(id)
+                    .hint_text(hint.as_ref())
+                    .font(egui::FontId::new(s, egui::FontFamily::Proportional))
+                    .desired_width(w)
+                    .desired_rows(2)
+                    .frame(egui::Frame::new()),
+            );
+        });
+        // Lo que mide el texto: con eso se da el alto a la caja en el próximo fotograma.
+        let text_h = out.content_size.y;
+        if (text_h - self.agent.input_h).abs() > 0.5 {
+            self.agent.input_h = text_h;
+            ui.ctx().request_repaint();
+        }
         if self.agent.focus_input {
             self.agent.focus_input = false;
             ui.memory_mut(|m| m.request_focus(id));
@@ -775,7 +844,7 @@ impl App {
             if outline_button(ui, br, Id::unique("agent-stop"), "Parar", lk, false).clicked() {
                 self.stop_agent();
             }
-        } else if outline_button(ui, br, Id::unique("agent-send"), "Enviar", lk, !self.agent.input.trim().is_empty()).clicked() {
+        } else if outline_button(ui, br, Id::unique("agent-send"), "Enviar", lk, !self.agent.input.trim().is_empty() || !self.agent.attached.is_empty()).clicked() {
             let ctx = ui.ctx().clone();
             self.send_to_agent(&ctx);
         }
@@ -784,10 +853,49 @@ impl App {
         }
     }
 
+    /// Los ficheros adjuntos, en fila encima de la caja; cada uno con su aspa.
+    fn agent_chips(&mut self, ui: &mut Ui, row: Rect, lk: &Look) {
+        let t = &lk.t;
+        let s = lk.size;
+        let p = ui.painter_at(row);
+        let font = ui_font(s * 0.9);
+        let mut x = row.left();
+        let mut remove = None;
+        let n = self.agent.attached.len();
+        for (i, path) in self.agent.attached.iter().enumerate() {
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+            let name = crate::widgets::elide(&p, &name, font.clone(), 180.0);
+            let w = text_w(&p, &name, font.clone()) + 34.0;
+            // Los que no caben se cuentan al final.
+            let room = if i + 1 < n { 40.0 } else { 0.0 };
+            if i > 0 && x + w > row.right() - room {
+                p.text(pos2(x + 4.0, row.center().y), Align2::LEFT_CENTER, format!("+{}", n - i), font.clone(), t.muted);
+                break;
+            }
+            let r = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
+            x += w + 6.0;
+            p.rect_filled(r, lk.radius.min(r.height() * 0.5), alpha(CLAUDE, 0.18));
+            p.text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, name, font.clone(), t.fg);
+            let cr = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(16.0, 16.0));
+            let c = ui.interact(cr, Id::unique(("agent-chip", i)), egui::Sense::click());
+            if c.hovered() {
+                p.rect_filled(cr, 4.0, alpha(t.fg, 0.2));
+            }
+            crate::widgets::draw_icon(&p, Rect::from_center_size(cr.center(), vec2(8.0, 8.0)), crate::widgets::Icon::Close, t.fg, t.fg);
+            if c.clicked() {
+                remove = Some(i);
+            }
+            c.on_hover_text(path.to_string_lossy());
+        }
+        if let Some(i) = remove {
+            self.agent.attached.remove(i);
+        }
+    }
+
     fn agent_messages(&mut self, ui: &mut Ui, list: Rect, lk: &Look) {
         let t = lk.t.clone();
         let s = lk.size;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(10.0, 6.0))));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(8.0, 6.0))));
         child.visuals_mut().override_text_color = Some(t.fg);
         if self.agent.msgs.is_empty() {
             let c = list.center();
@@ -797,48 +905,43 @@ impl App {
             p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
             return;
         }
-        let mono = egui::FontId::new(self.settings.font_size * 0.92, egui::FontFamily::Monospace);
         let prop = egui::FontId::new(s, egui::FontFamily::Proportional);
+        // Las respuestas se leen como Markdown solo cuando cambian.
+        let a = &mut self.agent;
+        a.md.retain(|(k, _, _)| *k < a.msgs.len());
+        for (i, m) in a.msgs.iter().enumerate() {
+            if m.role != Role::Assistant {
+                continue;
+            }
+            let len = m.text.len();
+            match a.md.iter_mut().find(|(k, _, _)| *k == i) {
+                Some(e) if e.1 == len => {}
+                Some(e) => *e = (i, len, crate::preview::markdown_blocks(&m.text)),
+                None => a.md.push((i, len, crate::preview::markdown_blocks(&m.text))),
+            }
+        }
+        let base = self.root.clone();
+        let running = self.agent.running;
+        let mut clicked: Option<String> = None;
+        let (msgs, md, pictures) = (&self.agent.msgs, &self.agent.md, &mut self.agent.pictures);
         egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]).show(&mut child, |ui| {
-            ui.set_width(list.width() - 24.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            for m in &self.agent.msgs {
+            ui.set_width(list.width() - 16.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (i, m) in msgs.iter().enumerate() {
                 match m.role {
                     Role::User => {
-                        egui::Frame::new().fill(t.raised).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        egui::Frame::new().fill(t.raised).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.fg));
                         });
                     }
                     Role::Assistant => {
-                        // El texto, con los bloques de código en monoespaciada.
-                        let mut in_code = false;
-                        let mut buf = String::new();
-                        let flush = |ui: &mut Ui, buf: &mut String, code: bool| {
-                            let txt = buf.trim_end_matches('\n').to_string();
-                            buf.clear();
-                            if txt.is_empty() {
-                                return;
+                        // Con su formato: títulos, listas, tablas, código y enlaces.
+                        if let Some((_, _, blocks)) = md.iter().find(|(k, _, _)| *k == i) {
+                            if let Some(url) = crate::preview::draw_compact(ui, blocks, lk, s, &base, pictures) {
+                                clicked = Some(url);
                             }
-                            if code {
-                                egui::Frame::new().fill(mix(t.surface, t.bg, 0.6)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(egui::RichText::new(txt).font(mono.clone()).color(t.fg));
-                                });
-                            } else {
-                                ui.label(egui::RichText::new(txt).font(prop.clone()).color(t.fg));
-                            }
-                        };
-                        for line in m.text.lines() {
-                            if line.trim_start().starts_with("```") {
-                                flush(ui, &mut buf, in_code);
-                                in_code = !in_code;
-                                continue;
-                            }
-                            buf.push_str(line);
-                            buf.push('\n');
                         }
-                        flush(ui, &mut buf, in_code);
                         if m.streaming {
                             ui.label(egui::RichText::new("▍").color(CLAUDE));
                         }
@@ -854,10 +957,19 @@ impl App {
                     }
                 }
             }
-            if self.agent.running && !self.agent.msgs.last().is_some_and(|m| m.streaming) {
+            if running && !msgs.last().is_some_and(|m| m.streaming) {
                 ui.label(egui::RichText::new(tr("Pensando…")).italics().color(CLAUDE));
             }
         });
+        if let Some(url) = clicked {
+            // Claude habla con rutas de la carpeta del proyecto, no de la del fichero abierto.
+            let url = if url.contains("://") || url.starts_with("mailto:") || url.starts_with('#') || Path::new(&url).is_absolute() {
+                url
+            } else {
+                self.root.join(&url).to_string_lossy().into_owned()
+            };
+            self.actions.push(Action::OpenLink(url));
+        }
         if self.agent.running {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }

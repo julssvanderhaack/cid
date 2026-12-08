@@ -70,6 +70,18 @@ Python, `debugpy` (`pip install debugpy`).
   «Ver al lado». No está mientras se ve el
   panel de pestañas de la barra lateral, ni con un solo fichero (entonces su
   nombre va arriba y el `+` de nuevo archivo, en la barra de arriba).
+  Las pestañas se **arrastran** para cambiarlas de sitio.
+- **Varias ventanas**, como SkyTermX (`Ctrl+Alt+N` o «Ventana nueva» en el
+  menú): cada una con sus pestañas, su carpeta, su terminal y su panel de
+  Claude. Una pestaña se lleva a otra ventana arrastrándola fuera de la suya
+  (si no la sueltas sobre otra ventana de Cid, se abre una nueva con ella) o
+  con clic derecho → «Mover a otra ventana»; va tal como está, con sus
+  cambios sin guardar y su deshacer. La `x` cierra solo esa ventana; `Ctrl+Q`
+  sale de todas (lo de las demás pasa a la principal, que es la que guarda
+  la sesión).
+- **Soltar ficheros** arrastrados desde el gestor de archivos: en cualquier
+  parte de la ventana se abren en pestañas (una carpeta sola, como
+  proyecto); en el panel de Claude se adjuntan a su próximo mensaje.
 - **Barra lateral** con su riel de iconos (su botón está abajo a la
   izquierda, en la línea de estado):
   - el **explorador** de la carpeta del proyecto (clic derecho: nuevo
@@ -96,7 +108,10 @@ Python, `debugpy` (`pip install debugpy`).
   ancho de la vista en lugar de desplazarse con la barra horizontal.
 - **Vista previa** de Markdown y de HTML (`Ctrl+Shift+V` o el botón del ojo):
   títulos, listas, citas, código, tablas, enlaces e imágenes. Del HTML se ve
-  la estructura y el texto, sin CSS ni JavaScript.
+  la estructura y el texto, sin CSS ni JavaScript. Los enlaces a otra parte
+  del documento (`[Índice](#índice)`, con los nombres de los títulos como en
+  GitHub, `{#id}` o un `id` de HTML) llevan a ella, y `otro.md#sección` abre
+  ese fichero por esa sección.
 - **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
   acerca, arrastrar mueve, doble clic ajusta) y los PDF (hace falta
   `poppler`; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
@@ -310,11 +325,19 @@ límites de la sesión de 5 h y de la semana, cuando llegan con una respuesta, y
 los tokens por modelo de las últimas 5 h y 7 días) y el botón para cambiar de
 modelo. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
 
+Los ficheros que se sueltan en el panel quedan adjuntos encima de la caja de
+escribir (cada uno con su aspa para quitarlo) y Claude los lee con el próximo
+mensaje. La caja crece con lo que se escribe hasta casi media barra y, a
+partir de ahí, se desplaza por dentro. Las respuestas se ven con su formato
+(títulos, negritas, listas, tablas, citas y el código partido en líneas para
+que quepa) y sus enlaces se abren con un clic.
+
 ## Atajos
 
 | Qué | Tecla |
 |---|---|
 | Nuevo, abrir archivo, abrir carpeta | `Ctrl+N`, `Ctrl+O`, `Ctrl+Shift+O` |
+| Ventana nueva | `Ctrl+Alt+N` |
 | Guardar, guardar como | `Ctrl+S`, `Ctrl+Shift+S` |
 | Cerrar pestaña; pestaña siguiente / anterior | `Ctrl+W`; `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Buscar, reemplazar, siguiente / anterior | `Ctrl+F`, `Ctrl+H`, `F3` / `Shift+F3` |
@@ -394,6 +417,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/tools.rs` | Las herramientas de edición |
 | `src/filedialog.rs` | El diálogo de abrir y guardar |
 | `src/i18n.rs` | El inglés |
+| `src/filedrop.rs` | Soltar ficheros en la ventana en Wayland |
 | `src/gestures.rs` | El pellizco del touchpad en Wayland |
 | `src/theme.rs` | Los temas |
 | `src/app.rs` | El estado de la aplicación y lo que hace cada orden |

@@ -184,6 +184,26 @@ pub enum Action {
     NewNoteIn(PathBuf),
     CompareSides(crate::diff::Side, crate::diff::Side),
     SavePatch(String),
+    /// Otra ventana de Cid, con la misma carpeta.
+    NewWindow,
+    /// Lleva la pestaña a otra ventana (la del número) o a una nueva.
+    MoveTab(usize, Option<u64>),
+    CloseWindow,
+    ForceCloseWindow,
+    SaveAllAndCloseWindow,
+}
+
+/// Lo que una ventana pide al conjunto de ventanas (main.rs), que es quien
+/// puede tocar a las demás.
+pub enum HostReq {
+    NewWindow,
+    /// El fichero (su id) se va a otra ventana, o a una nueva.
+    MoveTab(u64, Option<u64>),
+    /// Se ha soltado la pestaña fuera de la ventana: a la que esté debajo
+    /// del ratón o, si no hay ninguna, a una nueva.
+    TabOut(u64),
+    Close,
+    QuitAll,
 }
 
 #[derive(Default)]
@@ -279,20 +299,54 @@ pub struct App {
     pub backups_written: Vec<(u64, u64)>,
     /// Si esta ventana lleva la sesión de la carpeta (`None`: aún no se ha mirado).
     pub session_owner: Option<bool>,
+    /// Los ficheros de las otras ventanas, para la sesión (solo en la principal).
+    pub guests: Vec<crate::session::Guest>,
     /// El texto que espera a que se elija el fichero con el que compararlo.
     pub compare_pending: Option<(String, String)>,
     pub psearch: crate::psearch::ProjectSearch,
     pub split: crate::split::SplitState,
     pub user_snippets: crate::snippets::UserSnippets,
     pub git: crate::git::GitState,
+    /// El número de esta ventana, y si no es la principal (la principal es
+    /// la que lleva la sesión de la carpeta).
+    pub win_id: u64,
+    pub secondary: bool,
+    /// Las demás ventanas abiertas: su número y su nombre.
+    pub others: Vec<(u64, String)>,
+    /// Lo que se pide al conjunto de ventanas.
+    pub out: Vec<HostReq>,
+    /// Dónde está el ratón en esta ventana, si está, y si tiene el teclado.
+    pub pointer_in: Option<Pos2>,
+    pub win_focused: bool,
+    /// La pestaña (su fichero) que se está arrastrando.
+    pub tab_drag: Option<u64>,
+    /// Dónde se dibujó la barra del agente (soltar ficheros en ella se los da).
+    pub agent_rect: Option<Rect>,
+    /// Ficheros soltados que esperan a saberse dónde (X11 no lo dice al soltar).
+    pending_drop: Option<(Vec<PathBuf>, std::time::Instant)>,
+    settings_seen: u64,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>) -> Self {
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        Self::build(&cc.egui_ctx, crate::gestures::Pinch::new(cc), arg, false)
+    }
+
+    /// Otra ventana en la misma carpeta, vacía y sin sesión propia.
+    pub fn new_window(ctx: &egui::Context, root: PathBuf, win_id: u64) -> Self {
+        let mut app = Self::build(ctx, None, Some(root), true);
+        app.win_id = win_id;
+        app
+    }
+
+    fn build(ctx: &egui::Context, pinch: Option<crate::gestures::Pinch>, arg: Option<PathBuf>, secondary: bool) -> Self {
         let settings = Settings::load();
-        crate::i18n::set_lang(&settings.lang);
-        crate::fonts::install(&cc.egui_ctx, &settings.font, &settings.ui_font, &[]);
+        if !secondary {
+            // Las letras y el idioma son de todo el programa: los pone la primera ventana.
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            crate::i18n::set_lang(&settings.lang);
+            crate::fonts::install(ctx, &settings.font, &settings.ui_font, &[]);
+        }
         let syn = Syntaxes::new();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let arg = arg.map(|p| if p.is_absolute() { p } else { cwd.join(p) });
@@ -338,7 +392,7 @@ impl App {
             settings_dirty: false,
             quitting: false,
             page: 20,
-            ctx: cc.egui_ctx.clone(),
+            ctx: ctx.clone(),
             symbols: vec![],
             symbols_key: (0, 0, 0),
             settings_page: 0,
@@ -364,20 +418,33 @@ impl App {
             outline_filter: String::new(),
             panel_scroll: [0.0; 4],
             fonts: None,
-            pinch: crate::gestures::Pinch::new(cc),
+            pinch,
             code: Default::default(),
             session_saved: vec![],
             session_at: std::time::Instant::now(),
             backups_written: vec![],
             session_owner: None,
+            guests: Vec::new(),
             compare_pending: None,
             psearch: Default::default(),
             split: Default::default(),
             user_snippets: Default::default(),
             git: Default::default(),
+            win_id: 0,
+            secondary,
+            others: Vec::new(),
+            out: Vec::new(),
+            pointer_in: None,
+            win_focused: false,
+            tab_drag: None,
+            agent_rect: None,
+            pending_drop: None,
+            settings_seen: Settings::saves(),
         };
         app.start_index();
-        app.restore_session();
+        if !secondary {
+            app.restore_session();
+        }
         if let Some(p) = arg {
             if p.is_file() {
                 app.open_path(&p);
@@ -621,6 +688,186 @@ impl App {
             self.active = self.active.saturating_sub(1);
         }
         self.popup = None;
+    }
+
+    // ---- varias ventanas ----
+
+    /// Cómo se llama esta ventana en los menús de las demás.
+    pub fn window_label(&self) -> String {
+        let folder = self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+        match self.doc() {
+            Some(d) if self.docs.len() > 1 => format!("{} (+{}) — {folder}", d.name, self.docs.len() - 1),
+            Some(d) => format!("{} — {folder}", d.name),
+            None => folder,
+        }
+    }
+
+    /// La ventana ha cambiado de sitio (pasa a ser la principal): el título
+    /// hay que volver a ponérselo a la ventana del sistema.
+    pub fn rehome(&mut self) {
+        self.secondary = false;
+        self.title.clear();
+        self.session_saved.clear();
+    }
+
+    /// Saca un fichero de esta ventana, tal como está, para llevarlo a otra.
+    pub fn take_doc(&mut self, id: u64) -> Option<Doc> {
+        let i = self.docs.iter().position(|d| d.id == id)?;
+        self.save_note_doc(i);
+        let doc = self.docs.remove(i);
+        if let Some(p) = &doc.path {
+            for l in self.lsps.values_mut() {
+                l.close(p);
+            }
+        }
+        if self.active > i || self.active >= self.docs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if self.tab_drag == Some(id) {
+            self.tab_drag = None;
+        }
+        self.popup = None;
+        Some(doc)
+    }
+
+    /// Recibe un fichero que viene de otra ventana, con su texto, sus cambios
+    /// sin guardar y su historial de deshacer.
+    pub fn adopt_doc(&mut self, mut doc: Doc) {
+        doc.id = self.next_id;
+        self.next_id += 1;
+        doc.hot.clear();
+        doc.reveal = true;
+        self.focus = Focus::Editor;
+        self.popup = None;
+        // Si ya estaba abierto aquí, no se repite (salvo que los dos tengan cambios).
+        let same = doc.path.as_ref().and_then(|p| self.docs.iter().position(|d| d.path.as_ref() == Some(p)));
+        if let Some(i) = same {
+            let (mine, theirs) = (self.docs[i].buf.dirty(), doc.buf.dirty());
+            if !(mine && theirs) {
+                if theirs {
+                    self.docs[i] = doc;
+                }
+                self.active = i;
+                return;
+            }
+        }
+        // Una pestaña «sin título» vacía y sin tocar deja su sitio.
+        let replace = self.docs.len() == 1 && self.docs[0].path.is_none() && self.docs[0].buf.len_chars() == 0 && !self.docs[0].buf.dirty();
+        if replace {
+            self.docs[0] = doc;
+            self.active = 0;
+        } else {
+            self.docs.push(doc);
+            self.active = self.docs.len() - 1;
+        }
+    }
+
+    /// Con varias ventanas, los ajustes que guarda una los recogen las demás.
+    pub fn sync_settings(&mut self) {
+        let n = Settings::saves();
+        if n == self.settings_seen {
+            return;
+        }
+        self.settings_seen = n;
+        if self.others.is_empty() {
+            return; // los ha guardado esta misma ventana
+        }
+        if let Some(s) = Settings::latest() {
+            if !s.theme.eq_ignore_ascii_case(&self.settings.theme) {
+                self.theme = self.themes.iter().find(|t| t.name.eq_ignore_ascii_case(&s.theme)).cloned().unwrap_or_else(|| theme::find(&s.theme));
+            }
+            if s.font_size != self.settings.font_size || s.font != self.settings.font {
+                for d in self.docs.iter_mut() {
+                    d.max_w = 0.0;
+                }
+            }
+            self.settings = s;
+        }
+    }
+
+    /// Lo primero de cada fotograma: los ajustes de las otras ventanas, dónde
+    /// está el ratón y lo que se haya soltado encima.
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.sync_settings();
+        let (pointer, focused, dropped) = ctx.input(|i| {
+            let dropped: Vec<PathBuf> = i.raw.dropped_files.iter().filter_map(|f| Some(f.path().to_path_buf())).collect();
+            (i.pointer.hover_pos(), i.viewport().focused.unwrap_or(false), dropped)
+        });
+        self.pointer_in = pointer;
+        self.win_focused = focused;
+        if !dropped.is_empty() {
+            self.pending_drop = Some((dropped, std::time::Instant::now()));
+        }
+        // Al soltar aún no se sabe dónde: el ratón vuelve a la ventana enseguida.
+        let waited = self.pending_drop.as_ref().map(|(_, at)| at.elapsed().as_millis());
+        if let Some(ms) = waited {
+            if pointer.is_some() || ms > 150 {
+                if let Some((paths, _)) = self.pending_drop.take() {
+                    self.drop_files(paths, pointer);
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            }
+        }
+    }
+
+    /// Ficheros soltados en la ventana: en la barra de Claude van a su
+    /// contexto; en cualquier otro sitio se abren en pestañas.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, pos: Option<Pos2>) {
+        if paths.is_empty() {
+            return;
+        }
+        let on_agent = self.settings.agent_panel && self.agent.open && pos.is_some_and(|p| self.agent_rect.is_some_and(|r| r.contains(p)));
+        if on_agent {
+            self.agent_attach(paths);
+            return;
+        }
+        let mut opened = 0;
+        let mut folder = None;
+        for p in &paths {
+            if p.is_dir() {
+                folder = Some(p.clone());
+            } else if p.is_file() {
+                self.open_path(p);
+                opened += 1;
+            }
+        }
+        // Una carpeta sola se abre como proyecto.
+        match folder {
+            Some(dir) if opened == 0 => self.open_folder(&dir),
+            _ if opened == 0 => self.say("Lo que se ha soltado no es un fichero", true),
+            _ => {}
+        }
+    }
+
+    /// En las ventanas que no son la primera, egui ya ha visto el Tab cuando
+    /// llega aquí (a la primera se lo aparta `raw_input_hook`): se recoge
+    /// para el editor o la terminal, y al acabar el fotograma se deshace el
+    /// cambio de foco que egui haya hecho con él (`tab_hook_end`).
+    pub fn tab_hook(&mut self, ctx: &egui::Context) -> bool {
+        if !self.own_keys {
+            return false;
+        }
+        let tabs = &mut self.tabs;
+        let mut got = false;
+        ctx.input_mut(|i| {
+            i.events.retain(|ev| match ev {
+                egui::Event::Key { key: Key::Tab, pressed, modifiers, .. } => {
+                    if *pressed {
+                        tabs.push(*modifiers);
+                        got = true;
+                    }
+                    false
+                }
+                _ => true,
+            });
+        });
+        got
+    }
+
+    pub fn tab_hook_end(&mut self, ctx: &egui::Context) {
+        release_focus(ctx);
+        self.own_keys = self.menu.is_none() && self.dialog.is_none();
     }
 
     pub fn open_file_dialog(&mut self, mode: FileMode) {
@@ -919,6 +1166,58 @@ impl App {
                 self.explorer.refresh();
             }
             Action::CopyText(s) => ctx.copy_text(s),
+            Action::NewWindow => self.out.push(HostReq::NewWindow),
+            Action::MoveTab(i, to) => {
+                if let Some(d) = self.docs.get(i) {
+                    self.out.push(HostReq::MoveTab(d.id, to));
+                }
+            }
+            Action::CloseWindow => {
+                if self.others.is_empty() {
+                    // La última ventana: es salir.
+                    self.run(Action::Quit, ctx);
+                    return;
+                }
+                for i in 0..self.docs.len() {
+                    self.save_note_doc(i);
+                }
+                // La principal deja lo que está sin guardar en la sesión; las demás preguntan.
+                let safe = !self.secondary && self.settings.restore_session;
+                let dirty: Vec<&str> = self.docs.iter().filter(|d| d.buf.dirty()).map(|d| d.name.as_str()).collect();
+                if dirty.is_empty() || safe {
+                    self.run(Action::ForceCloseWindow, ctx);
+                } else {
+                    let text = if dirty.len() == 1 {
+                        format!("«{}» tiene cambios sin guardar.", dirty[0])
+                    } else {
+                        format!("Hay {} archivos con cambios sin guardar.", dirty.len())
+                    };
+                    self.dialog = Some(Dialog::confirm(
+                        text,
+                        vec![
+                            ("Guardar todo y cerrar".into(), Action::SaveAllAndCloseWindow, true),
+                            ("Cerrar sin guardar".into(), Action::ForceCloseWindow, false),
+                        ],
+                    ));
+                }
+            }
+            Action::SaveAllAndCloseWindow => {
+                self.run(Action::SaveAll, ctx);
+                if self.docs.iter().any(|d| d.buf.dirty()) {
+                    self.say("Quedan archivos sin nombre por guardar", true);
+                } else {
+                    self.run(Action::ForceCloseWindow, ctx);
+                }
+            }
+            Action::ForceCloseWindow => {
+                self.save_session(true);
+                self.quitting = true;
+                self.out.push(HostReq::Close);
+            }
+            Action::Quit if !self.others.is_empty() => {
+                // Salir es de todas las ventanas: lo hace el conjunto.
+                self.out.push(HostReq::QuitAll);
+            }
             Action::Quit => {
                 for i in 0..self.docs.len() {
                     self.save_note_doc(i);
@@ -1001,12 +1300,37 @@ impl App {
             Action::OpenLink(url) => {
                 if url.contains("://") || url.starts_with("mailto:") {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
-                } else if !url.starts_with('#') {
-                    let rel = url.split(['#', '?']).next().unwrap_or("");
+                } else if let Some(frag) = url.strip_prefix('#') {
+                    // Si la vista previa no lo ha encontrado en el documento.
+                    self.say(format!("{} «{frag}»", tr("No hay ninguna sección")), true);
+                } else {
+                    let (rel, frag) = match url.split_once('#') {
+                        Some((r, f)) => (r, Some(f)),
+                        None => (url.as_str(), None),
+                    };
+                    let rel = rel.split('?').next().unwrap_or("");
                     let base = self.doc().and_then(|d| d.path.as_ref()).and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| self.root.clone());
                     let target = base.join(rel);
                     if target.is_file() {
                         self.open_path(&target);
+                        // «otro.md#seccion»: a esa sección, en la vista previa o en el texto.
+                        if let Some(frag) = frag.filter(|f| !f.is_empty()) {
+                            if let Some(d) = self.docs.get_mut(self.active) {
+                                if let Some(pv) = d.preview.as_mut() {
+                                    pv.jump = Some(frag.to_string());
+                                } else {
+                                    let want = crate::preview::slug(frag);
+                                    let text = d.buf.text();
+                                    let line = text.lines().position(|l| {
+                                        let h = l.trim_start();
+                                        h.starts_with('#') && crate::preview::slug(h.trim_start_matches('#')) == want
+                                    });
+                                    if let Some(line) = line {
+                                        self.open_at(&target, line, 0);
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         self.say(format!("No existe {}", target.display()), true);
                     }
@@ -1574,6 +1898,9 @@ impl App {
                 _ => {}
             }
         }
+        if ctrl && m.alt && !m.shift && key == Key::N {
+            return Some(Action::NewWindow);
+        }
         if key == Key::F5 && ctrl && !term {
             return Some(Action::RunFile(if m.shift { crate::run::RunKind::PrimaryDebug } else { crate::run::RunKind::Primary }));
         }
@@ -1720,17 +2047,24 @@ impl App {
 
     /// Cerrar la ventana con cambios sin guardar pregunta antes; y el título.
     pub fn window_state(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+        let closing = ctx.input(|i| i.viewport().close_requested()) && !self.quitting;
+        if closing {
             // Las notas se guardan solas, también al cerrar desde el gestor de ventanas.
             for i in 0..self.docs.len() {
                 self.save_note_doc(i);
             }
-            if self.save_session(true) {
-                self.session_release();
-                self.quitting = true;
-            }
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.docs.iter().any(|d| d.buf.dirty()) {
+        if closing && !self.others.is_empty() {
+            // Hay más ventanas: se cierra solo esta, y eso lo hace el conjunto
+            // (la primera no puede cerrarse sin acabar el programa).
+            if !self.secondary {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            self.run(Action::CloseWindow, ctx);
+        } else if closing && self.save_session(true) {
+            self.session_release();
+            self.quitting = true;
+        } else if closing && self.docs.iter().any(|d| d.buf.dirty()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.run(Action::Quit, ctx);
         }

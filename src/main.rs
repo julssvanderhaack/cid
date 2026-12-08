@@ -20,6 +20,7 @@ mod editor;
 mod explorer;
 mod emmet;
 mod filedialog;
+mod filedrop;
 mod files;
 mod fold;
 mod fonts;
@@ -53,35 +54,255 @@ mod tools;
 mod widgets;
 
 
+use std::time::{Duration, Instant};
+
+/// Las ventanas de Cid, como las de SkyTermX: todas en el mismo proceso,
+/// cada una con sus pestañas, su carpeta, su terminal y su panel de Claude.
+/// La primera es la ventana del programa; las demás son ventanas hijas de
+/// egui que se dibujan en el mismo fotograma. Las pestañas pasan de una a
+/// otra tal como están (con sus cambios sin guardar y su deshacer).
+struct Host {
+    /// `wins[0]` es la ventana principal: la del sistema que no puede
+    /// cerrarse sin acabar el programa, y la que lleva la sesión.
+    wins: Vec<app::App>,
+    next_win: u64,
+    /// Lo que se suelta en Wayland (en X11 lo cuenta la propia ventana).
+    drops: Option<std::sync::mpsc::Receiver<filedrop::Dropped>>,
+    /// Ficheros soltados que esperan a saberse en qué ventana.
+    file_drop: Option<(filedrop::Dropped, Instant)>,
+    /// Una pestaña soltada fuera de su ventana: (ventana, fichero, cuándo).
+    tab_out: Option<(u64, u64, Instant)>,
+    /// Lo que había en las otras ventanas la última vez que se le pasó a la principal.
+    guest_key: Vec<(u64, u64, u64, usize)>,
+}
+
+/// Lo que cada ventana hace después de dibujarse.
+fn after_frame(app: &mut app::App, ctx: &egui::Context) {
+    app.color_picker_ui(ctx);
+    app.hunk_view_ui(ctx);
+    app.gitline_tick(ctx);
+    app.output_tick();
+    app.files_tick(ctx);
+    app.agent_tick();
+    app.remote_tick();
+    app.spell_tick(ctx);
+    app.print_tick();
+    app.debug_tick();
+    app.notes_tick();
+    app.agenda_tick();
+    app.agent_usage_ui(ctx);
+}
+
+impl Host {
+    fn index(&self, win: u64) -> Option<usize> {
+        self.wins.iter().position(|a| a.win_id == win)
+    }
+
+    fn spawn(&mut self, ctx: &egui::Context, root: std::path::PathBuf) -> usize {
+        let id = self.next_win;
+        self.next_win += 1;
+        self.wins.push(app::App::new_window(ctx, root, id));
+        self.wins.len() - 1
+    }
+
+    /// Antes de dibujar: quién más hay, el pellizco para la ventana del
+    /// ratón y los ficheros soltados.
+    fn before(&mut self, ctx: &egui::Context) {
+        let labels: Vec<(u64, String)> = self.wins.iter().map(|a| (a.win_id, a.window_label())).collect();
+        for a in self.wins.iter_mut() {
+            let me = a.win_id;
+            a.others = labels.iter().filter(|(id, _)| *id != me).cloned().collect();
+        }
+        // El pellizco del touchpad es uno para todo el programa: va con el ratón.
+        if let Some(to) = self.wins.iter().position(|a| a.pointer_in.is_some()) {
+            if self.wins[to].pinch.is_none() {
+                if let Some(from) = self.wins.iter().position(|a| a.pinch.is_some()) {
+                    let pinch = self.wins[from].pinch.take();
+                    self.wins[to].pinch = pinch;
+                }
+            }
+        }
+        // La sesión la guarda la principal, con lo de las demás ventanas.
+        let key: Vec<(u64, u64, u64, usize)> =
+            self.wins.iter().skip(1).flat_map(|a| a.docs.iter().map(move |d| (a.win_id, d.id, d.buf.state(), d.caret))).collect();
+        if key != self.guest_key {
+            let (first, rest) = self.wins.split_at_mut(1);
+            first[0].guests = rest.iter().flat_map(|a| a.docs.iter().filter_map(|d| session::Guest::of(a.win_id, d, &a.syn))).collect();
+            self.guest_key = key;
+        }
+        if let Some(rx) = &self.drops {
+            if let Ok(d) = rx.try_recv() {
+                self.file_drop = Some((d, Instant::now()));
+            }
+        }
+        let Some((d, at)) = &self.file_drop else { return };
+        // Con varias ventanas, es la que recibe el ratón justo donde se soltó;
+        // si ninguna lo dice a tiempo, la que tiene el teclado.
+        let target = if self.wins.len() == 1 {
+            Some(0)
+        } else if let Some(k) = self.wins.iter().position(|a| a.pointer_in.is_some_and(|p| p.distance(d.pos) < 48.0)) {
+            Some(k)
+        } else if at.elapsed() > Duration::from_millis(400) {
+            Some(self.wins.iter().position(|a| a.win_focused).unwrap_or(0))
+        } else {
+            None
+        };
+        match target {
+            Some(k) => {
+                if let Some((d, _)) = self.file_drop.take() {
+                    self.wins[k].drop_files(d.paths, Some(d.pos));
+                }
+            }
+            None => ctx.request_repaint_after(Duration::from_millis(40)),
+        }
+    }
+
+    /// Después de dibujar: lo que las ventanas han pedido.
+    fn after(&mut self, ctx: &egui::Context) {
+        let mut reqs: Vec<(u64, app::HostReq)> = Vec::new();
+        for a in self.wins.iter_mut() {
+            let me = a.win_id;
+            reqs.extend(a.out.drain(..).map(|r| (me, r)));
+        }
+        for (from, req) in reqs {
+            match req {
+                app::HostReq::NewWindow => {
+                    if let Some(i) = self.index(from) {
+                        let root = self.wins[i].root.clone();
+                        self.spawn(ctx, root);
+                    }
+                }
+                app::HostReq::MoveTab(doc, to) => self.move_tab(ctx, from, doc, to),
+                app::HostReq::TabOut(doc) => self.tab_out = Some((from, doc, Instant::now())),
+                app::HostReq::Close => self.close_window(from),
+                app::HostReq::QuitAll => self.quit_all(ctx),
+            }
+            ctx.request_repaint();
+        }
+        // La pestaña soltada fuera: al soltar, el ratón entra en la ventana que
+        // tiene debajo; si es otra de Cid, se va a ella, y si no, a una nueva.
+        if let Some((from, doc, at)) = self.tab_out {
+            if let Some(to) = self.wins.iter().find(|a| a.win_id != from && a.pointer_in.is_some()).map(|a| a.win_id) {
+                self.tab_out = None;
+                self.move_tab(ctx, from, doc, Some(to));
+            } else if at.elapsed() > Duration::from_millis(350) {
+                self.tab_out = None;
+                self.move_tab(ctx, from, doc, None);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
+        }
+    }
+
+    fn move_tab(&mut self, ctx: &egui::Context, from: u64, doc: u64, to: Option<u64>) {
+        let Some(si) = self.index(from) else { return };
+        if to == Some(from) {
+            return;
+        }
+        let ti = match to {
+            Some(win) => match self.index(win) {
+                Some(i) => i,
+                None => return,
+            },
+            None => {
+                // A una ventana nueva; con una sola pestaña no hay nada que separar.
+                if self.wins[si].docs.len() <= 1 {
+                    return;
+                }
+                let root = self.wins[si].root.clone();
+                self.spawn(ctx, root)
+            }
+        };
+        let Some(d) = self.wins[si].take_doc(doc) else { return };
+        self.wins[ti].adopt_doc(d);
+        // Una ventana secundaria que se queda sin pestañas se cierra.
+        if si != 0 && self.wins[si].docs.is_empty() {
+            self.wins.remove(si);
+        }
+        ctx.request_repaint();
+    }
+
+    fn close_window(&mut self, win: u64) {
+        let Some(i) = self.index(win) else { return };
+        if self.wins.len() < 2 {
+            return;
+        }
+        let mut old = self.wins.remove(i);
+        if i == 0 {
+            // Se cierra la principal: la siguiente ocupa su ventana del sistema
+            // (la suya propia desaparece) y pasa a llevar la sesión.
+            let next = &mut self.wins[0];
+            next.rehome();
+            if next.pinch.is_none() {
+                next.pinch = old.pinch.take();
+            }
+        }
+    }
+
+    /// Salir: lo de las demás ventanas pasa a la principal, que lo guarda
+    /// en la sesión o pregunta por lo que está sin guardar.
+    fn quit_all(&mut self, ctx: &egui::Context) {
+        while self.wins.len() > 1 {
+            let Some(mut w) = self.wins.pop() else { break };
+            let ids: Vec<u64> = w.docs.iter().filter(|d| !d.temp && d.diff.is_none()).map(|d| d.id).collect();
+            for id in ids {
+                if let Some(d) = w.take_doc(id) {
+                    if d.path.is_some() || d.buf.dirty() || d.buf.len_chars() > 0 {
+                        self.wins[0].adopt_doc(d);
+                    }
+                }
+            }
+        }
+        self.wins[0].others.clear();
+        // Ya están en la principal: no van dos veces.
+        self.wins[0].guests.clear();
+        self.guest_key.clear();
+        self.wins[0].run(app::Action::Quit, ctx);
+    }
+}
+
 /// Las letras: Ubuntu en la interfaz y JetBrains Mono en el texto, como
 /// SkyTermX; detrás, las de egui (símbolos y emojis) y, si está instalada,
 /// la JetBrains Mono Nerd Font para los iconos del prompt de la terminal.
-impl eframe::App for app::App {
+impl eframe::App for Host {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.frame(ui);
         let ctx = ui.ctx().clone();
-        self.color_picker_ui(&ctx);
-        self.hunk_view_ui(&ctx);
-        self.gitline_tick(&ctx);
-        self.output_tick();
-        self.files_tick(&ctx);
-        self.agent_tick();
-        self.remote_tick();
-        self.spell_tick(&ctx);
-        self.print_tick();
-        self.debug_tick();
-        self.notes_tick();
-        self.agenda_tick();
-        self.agent_usage_ui(&ctx);
+        self.before(&ctx);
+        self.wins[0].frame(ui);
+        after_frame(&mut self.wins[0], &ctx);
+        for app in self.wins.iter_mut().skip(1) {
+            let id = egui::ViewportId::from_hash_of(("cid-ventana", app.win_id));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(app::APP_NAME)
+                .with_app_id("cid")
+                .with_inner_size([1100.0, 720.0])
+                .with_min_inner_size([520.0, 320.0])
+                .with_decorations(false);
+            ctx.show_viewport_immediate(id, builder, |ui, _class| {
+                let ctx = ui.ctx().clone();
+                let tab = app.tab_hook(&ctx);
+                app.frame(ui);
+                after_frame(app, &ctx);
+                if tab {
+                    app.tab_hook_end(&ctx);
+                }
+            });
+        }
+        self.after(&ctx);
     }
 
     /// Con el teclado en el editor o en la terminal, Tab es suyo: egui no
-    /// debe usarlo para pasar el foco a otro control.
+    /// debe usarlo para pasar el foco a otro control. (Esto es de la primera
+    /// ventana; las demás lo hacen con `App::tab_hook`.)
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if !self.own_keys {
+        if raw.viewport_id != egui::ViewportId::ROOT {
             return;
         }
-        let tabs = &mut self.tabs;
+        let Some(first) = self.wins.first_mut() else { return };
+        if !first.own_keys {
+            return;
+        }
+        let tabs = &mut first.tabs;
         raw.events.retain(|ev| match ev {
             egui::Event::Key { key: egui::Key::Tab, pressed, modifiers, .. } => {
                 if *pressed {
@@ -94,7 +315,7 @@ impl eframe::App for app::App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.theme.bg.to_normalized_gamma_f32()
+        self.wins[0].theme.bg.to_normalized_gamma_f32()
     }
 }
 
@@ -110,5 +331,13 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(app::APP_NAME, options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, arg)))))
+    eframe::run_native(
+        app::APP_NAME,
+        options,
+        Box::new(move |cc| {
+            let first = app::App::new(cc, arg);
+            let drops = filedrop::listen(cc, &cc.egui_ctx);
+            Ok(Box::new(Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new() }))
+        }),
+    )
 }

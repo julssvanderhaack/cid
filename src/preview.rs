@@ -41,6 +41,8 @@ pub enum Block {
     Rule,
     Image { src: String, alt: String },
     Table { rows: Vec<Vec<Cell>>, header: bool },
+    /// Un destino de enlace (`id` en HTML, `{#id}` en Markdown): no se ve.
+    Anchor(String),
 }
 
 enum Frame {
@@ -129,6 +131,13 @@ impl Builder {
         let runs = self.take_runs();
         if runs.iter().any(|r| !r.text.trim().is_empty()) {
             self.push_block(Block::Para(runs));
+        }
+    }
+
+    /// Un destino de enlace donde se está (sin cortar el párrafo).
+    fn anchor(&mut self, id: &str) {
+        if !id.is_empty() {
+            self.push_block(Block::Anchor(id.to_string()));
         }
     }
 
@@ -277,7 +286,7 @@ impl Builder {
 
 pub fn markdown_blocks(src: &str) -> Vec<Block> {
     use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_HEADING_ATTRIBUTES;
     let mut b = Builder::new();
     let mut code: Option<String> = None;
     let mut image: Option<(String, String)> = None;
@@ -285,7 +294,12 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => b.flush(),
-                Tag::Heading { .. } => b.flush(),
+                Tag::Heading { id, .. } => {
+                    b.flush();
+                    if let Some(id) = id {
+                        b.anchor(&id);
+                    }
+                }
                 Tag::BlockQuote(_) => b.open_quote(),
                 Tag::CodeBlock(_) => {
                     b.flush();
@@ -536,6 +550,15 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
             }
             continue;
         }
+        // Cualquier elemento con `id` (o un `<a name>`) es un destino de enlace.
+        if !closing {
+            if let Some(id) = attr(attrs, "id").or_else(|| if name == "a" { attr(attrs, "name") } else { None }) {
+                if name.len() == 2 && name.starts_with('h') {
+                    b.flush();
+                }
+                b.anchor(&id);
+            }
+        }
         match (name.as_str(), closing) {
             ("script" | "style" | "head" | "template" | "svg" | "noscript" | "iframe" | "select" | "textarea", false) => {
                 if !inner.ends_with('/') {
@@ -611,12 +634,87 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
 
 // ---- el dibujo ----------------------------------------------------------------
 
+/// Dibuja unos bloques ya leídos donde va el siguiente elemento de `ui`, a
+/// todo su ancho y apretados (para el panel de Claude). Devuelve el enlace
+/// pulsado, si lo hay.
+pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &Path, pictures: &mut HashMap<String, Option<Picture>>) -> Option<String> {
+    let w = ui.available_width();
+    let at = ui.cursor().min;
+    let clip = ui.clip_rect();
+    let p = ui.painter().with_clip_rect(clip);
+    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true };
+    let end = cx.blocks(blocks, at.x, w, at.y, false);
+    let links = std::mem::take(&mut cx.links);
+    // El último bloque deja aire debajo: aquí sobra.
+    let h = (end - at.y - size * 0.6).max(0.0);
+    let (_, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let mut clicked = None;
+    if let Some(mouse) = resp.hover_pos() {
+        for (pos, galley, ranges) in &links {
+            if Rect::from_min_size(*pos, galley.size()).contains(mouse) {
+                let idx = galley.cursor_from_pos(mouse - *pos).index.0;
+                if let Some((_, _, url)) = ranges.iter().find(|(a, b, _)| idx >= *a && idx < *b) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        clicked = Some(url.clone());
+                    }
+                }
+            }
+        }
+    }
+    clicked
+}
+
 pub struct PreviewState {
     pub html: bool,
     blocks: Vec<Block>,
     version: Option<u64>,
     pub scroll: f32,
     pictures: HashMap<String, Option<Picture>>,
+    /// Los destinos de los enlaces internos y su altura en el documento.
+    anchors: Vec<(String, f32)>,
+    /// Un destino al que ir en cuanto se sepa dónde está («otro.md#algo»).
+    pub jump: Option<String>,
+}
+
+/// El nombre de destino de un título, como GitHub: en minúsculas, sin
+/// signos, y los espacios como guiones.
+pub fn slug(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { Some(c) } else if c == ' ' { Some('-') } else { None })
+        .collect()
+}
+
+/// «%C3%B1» → «ñ» (en los enlaces a una sección).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+impl PreviewState {
+    /// La altura de un destino («#instalar», «instalar», «Instalar»).
+    fn anchor_y(&self, target: &str) -> Option<f32> {
+        let t = percent_decode(target.trim_start_matches('#'));
+        let s = slug(&t);
+        self.anchors.iter().find(|(a, _)| *a == t).or_else(|| self.anchors.iter().find(|(a, _)| *a == s || a.to_lowercase() == t.to_lowercase())).map(|(_, y)| *y)
+    }
 }
 
 struct Cx<'a> {
@@ -628,6 +726,12 @@ struct Cx<'a> {
     ctx: egui::Context,
     links: Vec<(Pos2, Arc<Galley>, Vec<(usize, usize, String)>)>,
     pictures: &'a mut HashMap<String, Option<Picture>>,
+    /// Dónde empieza el documento (para guardar la altura de los destinos).
+    origin: f32,
+    anchors: Vec<(String, f32)>,
+    /// Más apretado (el panel de Claude): títulos más pequeños, menos aire
+    /// y el código partido en líneas en vez de cortado.
+    compact: bool,
 }
 
 impl Cx<'_> {
@@ -685,22 +789,36 @@ impl Cx<'_> {
         let color = if muted { t.muted } else { t.fg };
         for b in blocks {
             match b {
+                Block::Anchor(id) => self.anchors.push((id.clone(), y - self.origin)),
                 Block::Heading(level, runs) => {
-                    let scale = [2.0, 1.55, 1.3, 1.12, 1.0, 0.92][(*level as usize).clamp(1, 6) - 1];
-                    y += size * if *level <= 2 { 0.9 } else { 0.6 };
+                    let scales = if self.compact { [1.3, 1.18, 1.08, 1.0, 1.0, 0.92] } else { [2.0, 1.55, 1.3, 1.12, 1.0, 0.92] };
+                    let scale = scales[(*level as usize).clamp(1, 6) - 1];
+                    // Su destino, como en GitHub: «Instalar en Linux» → #instalar-en-linux.
+                    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+                    let mut id = slug(&text);
+                    let n = self.anchors.iter().filter(|(a, _)| *a == id || a.strip_prefix(&format!("{id}-")).is_some_and(|k| k.parse::<u32>().is_ok())).count();
+                    if n > 0 {
+                        id = format!("{id}-{n}");
+                    }
+                    self.anchors.push((id, y - self.origin));
+                    y += size * if self.compact { 0.3 } else if *level <= 2 { 0.9 } else { 0.6 };
                     let h = self.text(runs, size * scale, true, t.fg, x, y, w);
                     y += h;
-                    if *level <= 2 {
+                    if *level <= 2 && !self.compact {
                         y += size * 0.35;
                         self.p.hline(x..=x + w, y, Stroke::new(1.0, t.border));
                     }
-                    y += size * 0.7;
+                    y += size * if self.compact { 0.45 } else { 0.7 };
                 }
                 Block::Para(runs) => {
-                    y += self.text(runs, size, false, color, x, y, w) + size * 0.85;
+                    y += self.text(runs, size, false, color, x, y, w) + size * if self.compact { 0.6 } else { 0.85 };
                 }
                 Block::Code(code) => {
-                    let galley = self.p.layout_no_wrap(code.clone(), mono(size * 0.94), t.fg);
+                    let galley = if self.compact {
+                        self.p.layout(code.clone(), mono(size * 0.9), t.fg, (w - size * 1.8).max(40.0))
+                    } else {
+                        self.p.layout_no_wrap(code.clone(), mono(size * 0.94), t.fg)
+                    };
                     let h = galley.size().y + size * 1.4;
                     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
                     if r.intersects(self.clip) {
@@ -810,7 +928,7 @@ impl Cx<'_> {
 
 impl PreviewState {
     pub fn new(html: bool) -> Self {
-        Self { html, blocks: vec![], version: None, scroll: 0.0, pictures: HashMap::new() }
+        Self { html, blocks: vec![], version: None, scroll: 0.0, pictures: HashMap::new(), anchors: vec![], jump: None }
     }
 
     /// Dibuja la vista previa. Devuelve si se ha hecho clic en ella y el
@@ -866,10 +984,18 @@ impl PreviewState {
         }
         self.scroll = self.scroll.max(0.0);
         let blocks = std::mem::take(&mut self.blocks);
-        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures };
         let top = rect.top() + 22.0 - self.scroll;
+        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false };
         let end = cx.blocks(&blocks, x, w, top, false);
         let links = std::mem::take(&mut cx.links);
+        self.anchors = std::mem::take(&mut cx.anchors);
+        // Ir a un destino pedido desde otro fichero, ahora que se sabe dónde está.
+        if let Some(target) = self.jump.take() {
+            if let Some(ay) = self.anchor_y(&target) {
+                self.scroll = (ay - 8.0).max(0.0);
+            }
+            ui.ctx().request_repaint();
+        }
         self.blocks = blocks;
         let total = end - top + 60.0;
         let max_scroll = (total - rect.height()).max(0.0);
@@ -910,6 +1036,17 @@ impl PreviewState {
             let thumb = Rect::from_min_size(pos2(track.left() + 2.0, track.top() + span * self.scroll / max_scroll), vec2(sb - 4.0, th));
             ui.painter_at(track).rect_filled(thumb, 3.0, if r.hovered() || r.dragged() { t.muted } else { t.border });
         }
+        // Un enlace a otra parte de este documento no sale de aquí.
+        if let Some(url) = clicked_link.as_deref().filter(|u| u.starts_with('#')) {
+            match self.anchor_y(url) {
+                Some(ay) => {
+                    self.scroll = (ay - 8.0).max(0.0);
+                    ui.ctx().request_repaint();
+                    clicked_link = None;
+                }
+                None => {} // se queda: lo avisa quien lo recibe
+            }
+        }
         (resp.clicked(), clicked_link)
     }
 }
@@ -921,6 +1058,16 @@ fn blocks_empty(b: &[Block]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchors_and_slugs() {
+        assert_eq!(slug("Instalar en Linux"), "instalar-en-linux");
+        assert_eq!(slug("¿Qué tiene? (v0.5)"), "qué-tiene-v05");
+        assert_eq!(percent_decode("qu%C3%A9-tiene"), "qué-tiene");
+        // `{#id}` en Markdown y `id` en HTML son destinos.
+        assert!(markdown_blocks("## Hola {#saludo}\n").iter().any(|b| matches!(b, Block::Anchor(a) if a == "saludo")));
+        assert!(html_blocks("<h2 id=\"uno\">Uno</h2><p>a <a name=\"dos\"></a>b</p>").iter().filter(|b| matches!(b, Block::Anchor(_))).count() == 2);
+    }
 
     fn plain(runs: &[Run]) -> String {
         runs.iter().map(|r| r.text.as_str()).collect()

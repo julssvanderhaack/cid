@@ -101,6 +101,12 @@ const EN: &[(&str, &str)] = &[
     ("Vista partida (Ctrl+\\)", "Split view (Ctrl+\\)"), ("Nuevo archivo (Ctrl+N)", "New file (Ctrl+N)"),
     ("Cerrar", "Close"), ("Cerrar las demás", "Close the others"), ("Ver al lado", "Show to the side"),
     ("Comparar con la pestaña activa", "Compare with the active tab"), ("Copiar la ruta", "Copy path"),
+    // ---- varias ventanas y soltar ficheros ----
+    ("Ventana nueva", "New window"), ("Cerrar la ventana", "Close window"),
+    ("Mover a otra ventana", "Move to another window"), ("A una ventana nueva", "To a new window"),
+    ("Guardar todo y cerrar", "Save all and close"), ("Cerrar sin guardar", "Close without saving"),
+    ("Lo que se ha soltado no es un fichero", "What was dropped is not a file"),
+    ("Mira estos ficheros.", "Look at these files."),
     // ---- edición ----
     ("Deshacer", "Undo"), ("Rehacer", "Redo"), ("Cortar", "Cut"), ("Copiar", "Copy"), ("Pegar", "Paste"),
     ("Eliminar", "Delete"), ("Supr", "Del"), ("Seleccionar todo", "Select all"),
@@ -605,6 +611,7 @@ const EN: &[(&str, &str)] = &[
     ("Por Julio Albisua.", "By Julio Albisua."),
     ("Licencia GPL 3.0", "GPL 3.0 License"),
     ("Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA; ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR.", "This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3 or later. It is distributed as is, in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."),
+    ("No hay ninguna sección", "There is no section"),
     ("Margen derecho", "Right margin"), ("Abrir rápido", "Quick open"), ("Órdenes", "Commands"), ("Panel", "Panel"),
     ("Nombre del fichero · :línea · #función", "File name · :line · #function"), ("Aún se está leyendo el proyecto", "The project is still being read"),
     ("Cambiar el lenguaje del fichero", "Change the file's language"), ("Pantalla completa", "Full screen"), ("La terminal se abre", "Terminal opens"),

@@ -48,6 +48,46 @@ fn lock_alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.contains("cid"))
 }
 
+/// Un fichero abierto en otra ventana: la sesión es una sola, la de la
+/// ventana principal, y estos van en ella para no perderlos si el programa
+/// se cierra de golpe. `text` solo si está sin guardar.
+pub struct Guest {
+    pub win: u64,
+    pub id: u64,
+    pub state: u64,
+    pub caret: usize,
+    pub top: f32,
+    pub path: Option<PathBuf>,
+    pub name: String,
+    pub syntax: Option<String>,
+    pub preview: bool,
+    pub text: Option<String>,
+}
+
+impl Guest {
+    pub fn of(win: u64, d: &crate::doc::Doc, syn: &crate::syntax::Syntaxes) -> Option<Self> {
+        if d.diff.is_some() || d.temp {
+            return None;
+        }
+        let dirty = !d.is_media() && (d.buf.dirty() || (d.path.is_none() && d.buf.len_chars() > 0));
+        if d.path.is_none() && !dirty {
+            return None;
+        }
+        Some(Guest {
+            win,
+            id: d.id,
+            state: d.buf.state(),
+            caret: d.caret,
+            top: d.top,
+            path: d.path.clone(),
+            name: d.name.clone(),
+            syntax: d.path.is_none().then(|| syn.name(d.syn.syntax).to_string()),
+            preview: d.preview.is_some(),
+            text: dirty.then(|| d.buf.text()),
+        })
+    }
+}
+
 impl App {
     /// Solo una ventana lleva la sesión de una carpeta: dos a la vez se
     /// pisarían las copias de lo que está sin guardar (los `backup-N.txt` se
@@ -89,13 +129,16 @@ impl App {
     fn session_key(&self) -> Vec<(u64, u64, usize)> {
         let mut k: Vec<(u64, u64, usize)> = self.docs.iter().map(|d| (d.id, d.buf.state(), d.caret)).collect();
         k.push((u64::MAX, self.active as u64, 0));
+        k.extend(self.guests.iter().map(|g| ((g.win << 40) | g.id, g.state, g.caret)));
         k
     }
 
     /// Guarda la sesión si ha cambiado algo desde la última vez. Devuelve si
     /// ha quedado todo guardado: quien sale sin preguntar depende de ello.
     pub fn save_session(&mut self, force: bool) -> bool {
-        if !self.session_owned() {
+        // La sesión de la carpeta es de la ventana principal; las demás se
+        // juntan con ella al salir.
+        if self.secondary || !self.session_owned() {
             return false;
         }
         let key = self.session_key();
@@ -142,6 +185,35 @@ impl App {
                 top: d.top,
                 syntax: d.path.is_none().then(|| self.syn.name(d.syn.syntax).to_string()),
                 preview: d.preview.is_some(),
+            });
+        }
+        // Los de las otras ventanas, detrás.
+        for g in &self.guests {
+            let backup = match &g.text {
+                Some(text) => {
+                    let name = format!("backup-w{}-{}.txt", g.win, g.id);
+                    let state = ((g.win << 40) | g.id, g.state);
+                    if !self.backups_written.contains(&state) || !dir.join(&name).exists() {
+                        if crate::fsutil::write_atomic(&dir.join(&name), text.as_bytes()).is_err() {
+                            ok = false;
+                            continue;
+                        }
+                        self.backups_written.retain(|(id, _)| *id != state.0);
+                        self.backups_written.push(state);
+                    }
+                    keep.push(name.clone());
+                    Some(name)
+                }
+                None => None,
+            };
+            s.docs.push(SDoc {
+                path: g.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                name: g.name.clone(),
+                backup,
+                caret: g.caret,
+                top: g.top,
+                syntax: g.syntax.clone(),
+                preview: g.preview,
             });
         }
         match serde_json::to_string_pretty(&s) {

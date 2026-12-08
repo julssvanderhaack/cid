@@ -2,6 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// Cuántas veces se han guardado los ajustes, y lo último guardado: con
+/// varias ventanas, las demás lo recogen de aquí (ver `App::sync_settings`).
+static SAVES: AtomicU64 = AtomicU64::new(0);
+static LAST: Mutex<Option<String>> = Mutex::new(None);
 
 pub const RECENT_MAX: usize = 12;
 
@@ -144,7 +151,7 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut s: Settings = match path().and_then(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))) {
+        let s: Settings = match path().and_then(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))) {
             Some((p, t)) => toml::from_str(&t).unwrap_or_else(|e| {
                 // Un fichero que no se entiende no se pierde: el próximo
                 // guardado lo sustituiría por los valores de fábrica.
@@ -157,6 +164,22 @@ impl Settings {
             }),
             None => Settings::default(),
         };
+        s.clamped()
+    }
+
+    /// Cuántas veces se han guardado (en cualquier ventana).
+    pub fn saves() -> u64 {
+        SAVES.load(Ordering::Relaxed)
+    }
+
+    /// Los últimos ajustes guardados por cualquier ventana de este proceso.
+    pub fn latest() -> Option<Self> {
+        let text = LAST.lock().ok()?.clone()?;
+        toml::from_str::<Settings>(&text).ok().map(Settings::clamped)
+    }
+
+    fn clamped(self) -> Self {
+        let mut s = self;
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.ui_font_size = s.ui_font_size.clamp(10.0, 24.0);
         s.corner_radius = s.corner_radius.clamp(0.0, 16.0);
@@ -172,6 +195,10 @@ impl Settings {
             }
             if let Ok(t) = toml::to_string_pretty(self) {
                 let _ = crate::fsutil::write_atomic(&p, t.as_bytes());
+                if let Ok(mut last) = LAST.lock() {
+                    *last = Some(t);
+                }
+                SAVES.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

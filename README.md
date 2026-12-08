@@ -392,6 +392,12 @@ marcarlo como hecho (se tacha y ya no avisa). Debajo, los próximos 14 días. Lo
 eventos van en `agenda.json` (compartida) y se exportan a `agenda.ics` para
 cualquier programa de calendario; a su hora sale una notificación.
 
+**Notas y agenda juntas**, al estilo de org-mode: una tarea (casilla) de una
+nota que lleva una fecha («11 de diciembre», «11/12», «2026-12-11») sale en
+la agenda ese día y en los próximos; su casilla se marca desde allí o desde la
+nota, y un clic la abre. En la nota, las fechas van subrayadas: un clic lleva
+a ese día en la agenda.
+
 ### Claude
 
 Un botón en la esquina de abajo a la derecha (se quita en Ajustes → Modelos de

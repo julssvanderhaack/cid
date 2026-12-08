@@ -172,6 +172,10 @@ pub enum Action {
     RunFileTests,
     /// El historial de lo copiado / pegar uno de él.
     PasteHistory,
+    /// Una tarea de una nota, desde la agenda: marcar o desmarcar.
+    ToggleNoteTask(PathBuf, usize),
+    /// Ver ese día en la agenda.
+    AgendaDay(String),
     PasteClip(String),
     /// Depurar con esta configuración (de launch.json), quizá tras una tarea.
     DebugWith(Box<crate::debug::DebugCfg>, Option<String>),
@@ -272,7 +276,7 @@ pub struct App {
     pub own_keys: bool,       // el teclado es del editor o de la terminal
     visuals_for: String,
     title: String,
-    settings_dirty: bool,
+    pub settings_dirty: bool,
     quitting: bool,
     pub page: usize,
     pub ctx: egui::Context,
@@ -1560,6 +1564,8 @@ impl App {
             Action::RunTest(line) => self.run_test_at(line, ctx),
             Action::RunFileTests => self.run_file_tests(ctx),
             Action::PasteHistory => self.paste_history(),
+            Action::ToggleNoteTask(p, b) => self.toggle_note_task(p, b),
+            Action::AgendaDay(d) => self.agenda_day(d),
             Action::PasteClip(s) => self.paste_clip(s, ctx),
             Action::DebugWith(cfg, before) => self.debug_with(*cfg, before, ctx),
             Action::DebugStop => self.stop_debug(),

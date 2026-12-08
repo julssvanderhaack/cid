@@ -108,6 +108,70 @@ pub fn parse_date(s: &str, year: i64) -> Option<String> {
     ((1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)).then(|| date_str(y, m, d))
 }
 
+const MONTH_NAMES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+/// Las fechas de un texto: «2026-12-11», «11/12», «11/12/2026» o «11 de
+/// diciembre (de 2026)». Devuelve (primer carácter, carácter siguiente, «aaaa-mm-dd»).
+pub fn find_dates(text: &str, year: i64) -> Vec<(usize, usize, String)> {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{1,2} de (?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?: de \d{4})?)\b").unwrap()
+    });
+    let mut out = Vec::new();
+    for m in re.find_iter(text) {
+        let s = m.as_str();
+        let date = if s.contains(" de ") || s.contains(" DE ") {
+            let low = s.to_lowercase();
+            let parts: Vec<&str> = low.split(" de ").collect();
+            let d: i64 = parts[0].trim().parse().unwrap_or(0);
+            let mname = if parts[1] == "setiembre" { "septiembre" } else { parts[1] };
+            let mo = MONTH_NAMES.iter().position(|n| *n == mname).map(|i| i as i64 + 1).unwrap_or(0);
+            let y = parts.get(2).and_then(|y| y.trim().parse().ok()).unwrap_or(year);
+            ((1..=12).contains(&mo) && d >= 1 && d <= days_in_month(y, mo)).then(|| date_str(y, mo, d))
+        } else {
+            parse_date(s, year)
+        };
+        if let Some(date) = date {
+            let a = text[..m.start()].chars().count();
+            out.push((a, a + s.chars().count(), date));
+        }
+    }
+    out
+}
+
+/// Una tarea (casilla) de una nota que lleva una fecha.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteTask {
+    pub path: PathBuf,
+    /// El párrafo dentro de la nota.
+    pub b: usize,
+    pub text: String,
+    pub date: String,
+    pub done: bool,
+    /// El título de la nota.
+    pub note: String,
+}
+
+/// Las tareas con fecha de una nota.
+pub fn note_tasks_of(path: &std::path::Path, html: &str, year: i64) -> Vec<NoteTask> {
+    use crate::rich::model::{Block, Kind};
+    let page = crate::rich::html::page_from_html(html);
+    let title = page.title();
+    let mut out = Vec::new();
+    for (b, block) in page.blocks.iter().enumerate() {
+        if let Block::Text(p) = block {
+            if let Kind::Todo(done) = p.kind {
+                let text = p.text();
+                if let Some((_, _, date)) = find_dates(&text, year).into_iter().next() {
+                    out.push(NoteTask { path: path.to_path_buf(), b, text: text.trim().to_string(), date, done, note: title.clone() });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// «9», «9:30», «9.30» o «09:30» → «09:30».
 pub fn parse_time(s: &str) -> Option<String> {
     let s = s.trim();
@@ -155,6 +219,9 @@ impl EventForm {
 #[derive(Default)]
 pub struct Agenda {
     pub events: Vec<Event>,
+    /// Las tareas con fecha de las notas, por fichero (con la fecha del fichero al leerlo).
+    tasks: std::collections::HashMap<PathBuf, (Option<SystemTime>, Vec<NoteTask>)>,
+    tasks_check: Option<Instant>,
     mtime: Option<SystemTime>,
     last_check: Option<Instant>,
     /// El mes que se ve (año, mes) y el día elegido.
@@ -262,6 +329,46 @@ pub fn to_ics(events: &[Event]) -> String {
 }
 
 impl Agenda {
+    /// Vuelve a mirar (cada pocos segundos) las tareas con fecha de las notas.
+    pub fn scan_tasks(&mut self, year: i64) {
+        if self.tasks_check.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        self.tasks_check = Some(Instant::now());
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![crate::notes::dir()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                if p.extension().is_none_or(|x| x != "html") {
+                    continue;
+                }
+                let m = e.metadata().and_then(|m| m.modified()).ok();
+                seen.insert(p.clone());
+                if self.tasks.get(&p).is_some_and(|(t, _)| *t == m) {
+                    continue;
+                }
+                let list = std::fs::read_to_string(&p).map(|h| note_tasks_of(&p, &h, year)).unwrap_or_default();
+                self.tasks.insert(p, (m, list));
+            }
+        }
+        self.tasks.retain(|p, _| seen.contains(p));
+    }
+
+    /// Que se vuelvan a leer ya (tras cambiar una).
+    pub fn tasks_dirty(&mut self) {
+        self.tasks_check = None;
+    }
+
+    pub fn note_tasks(&self) -> impl Iterator<Item = &NoteTask> {
+        self.tasks.values().flat_map(|(_, v)| v.iter())
+    }
+
     fn load(&mut self) {
         let f = file();
         let m = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
@@ -531,6 +638,7 @@ impl App {
         let s = lk.size;
         self.agenda.load();
         let (today, _) = self.agenda.now();
+        self.agenda.scan_tasks(ymd(&today).map(|d| d.0).unwrap_or(2026));
         let (ty, tm, _) = ymd(&today).unwrap_or((1970, 1, 1));
         let (y, m) = *self.agenda.month.get_or_insert((ty, tm));
         let day = self.agenda.day.clone().unwrap_or_else(|| today.clone());
@@ -602,7 +710,7 @@ impl App {
             }
             let color = if on { t.on_accent } else if col >= 5 { crate::theme::mix(t.fg, t.red, 0.45) } else { t.fg };
             p.text(r.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, dnum.to_string(), if is_today { ui_bold(s * 0.9) } else { ui_font(s * 0.9) }, color);
-            let count = self.agenda.events.iter().filter(|e| e.covers(&ds)).count().min(3);
+            let count = (self.agenda.events.iter().filter(|e| e.covers(&ds)).count() + self.agenda.note_tasks().filter(|n| n.date == ds && !n.done).count()).min(3);
             for i in 0..count {
                 let cx = r.center().x + (i as f32 - (count as f32 - 1.0) * 0.5) * 5.0;
                 p.circle_filled(pos2(cx, r.bottom() - 4.0), 1.8, if on { t.on_accent } else { t.accent });
@@ -653,7 +761,9 @@ impl App {
         yy += dh + 4.0;
         let row_h = (s * 2.3).round();
         let todays: Vec<Event> = self.agenda.events.iter().filter(|e| e.covers(&day)).cloned().collect();
-        if todays.is_empty() {
+        let mut day_tasks: Vec<NoteTask> = self.agenda.note_tasks().filter(|n| n.date == day).cloned().collect();
+        day_tasks.sort_by(|a, b| (a.done, &a.note, a.b).cmp(&(b.done, &b.note, b.b)));
+        if todays.is_empty() && day_tasks.is_empty() {
             p.text(pos2(rect.left() + 12.0, yy + row_h * 0.5), Align2::LEFT_CENTER, tr("Nada este día"), ui_font(s * 0.9), t.muted);
             yy += row_h;
         }
@@ -669,7 +779,67 @@ impl App {
             .collect();
         let up_start = list.len();
         list.extend(upcoming.into_iter().map(|e| (e, true)));
+        // Las tareas de las notas: las del día, tras sus eventos; las próximas sin hacer, al final.
+        let mut up_tasks: Vec<NoteTask> = self
+            .agenda
+            .note_tasks()
+            .filter(|n| !n.done && n.date != day && ymd(&n.date).map(|(a, b, c)| days_from_civil(a, b, c) - t0).is_some_and(|k| (0..=14).contains(&k)))
+            .cloned()
+            .collect();
+        up_tasks.sort_by(|a, b| a.date.cmp(&b.date));
+        let task_row = |this: &mut App, ui: &mut Ui, yy: &mut f32, n: &NoteTask, other_day: bool| -> bool {
+            let r = Rect::from_min_size(pos2(rect.left() + 8.0, *yy), vec2(rect.width() - 16.0, row_h));
+            if r.bottom() > rect.bottom() {
+                return false;
+            }
+            let resp = ui.interact(r, Id::unique(("ntask", n.path.as_path(), n.b)), Sense::CLICK);
+            if resp.hovered() {
+                p.rect_filled(r, 5.0, t.raised);
+            }
+            let cb = Rect::from_center_size(pos2(r.left() + 11.0, r.center().y), vec2(s * 0.95, s * 0.95));
+            let cresp = ui.interact(cb.expand(3.0), Id::unique(("ntask-done", n.path.as_path(), n.b)), Sense::CLICK);
+            let cstroke = if n.done { t.accent } else if cresp.hovered() { t.fg } else { t.muted };
+            p.rect_stroke(cb, 3.0, egui::Stroke::new(1.4, cstroke), egui::StrokeKind::Inside);
+            if n.done {
+                p.rect_filled(cb.shrink(1.0), 3.0, t.accent);
+                p.line(vec![cb.left_center() + vec2(2.5, 0.0), cb.center_bottom() + vec2(-1.0, -3.0), cb.right_top() + vec2(-2.5, 3.0)], egui::Stroke::new(1.7, t.on_accent));
+            }
+            if cresp.clicked() {
+                this.actions.push(Action::ToggleNoteTask(n.path.clone(), n.b));
+            }
+            let when = if other_day {
+                let (a, b, c) = ymd(&n.date).unwrap_or((1970, 1, 1));
+                let k = days_from_civil(a, b, c) - t0;
+                if k == 0 { tr("hoy").into_owned() } else if k == 1 { tr("mañana").into_owned() } else { format!("{} {c}", tr(DAYS[weekday(a, b, c) as usize])) }
+            } else {
+                tr("nota").into_owned()
+            };
+            let ww = crate::widgets::text_w(&p, &when, ui_font(s * 0.85)).max(40.0);
+            let x0 = r.left() + 11.0 + s * 0.95;
+            p.text(pos2(x0, r.center().y), Align2::LEFT_CENTER, &when, ui_font(s * 0.85), t.accent);
+            let title = elide(&p, &n.text, ui_font(s * 0.92), r.width() - ww - 40.0 - s);
+            let tr_ = p.text(pos2(x0 + 8.0 + ww, r.center().y), Align2::LEFT_CENTER, title, ui_font(s * 0.92), if n.done { t.muted } else { t.fg });
+            if n.done {
+                p.hline(tr_.x_range(), tr_.center().y, egui::Stroke::new(1.0, t.muted));
+            }
+            crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(s * 0.8, s * 0.8)), Icon::Note, t.muted, t.muted);
+            if resp.clicked() {
+                this.actions.push(Action::OpenPath(n.path.clone()));
+            }
+            resp.on_hover_text(format!("{} «{}»", tr("Tarea de la nota"), n.note));
+            *yy += row_h + 2.0;
+            true
+        };
+        let mut tasks_done = false;
         for (i, (e, other_day)) in list.iter().enumerate() {
+            if i == up_start && !tasks_done {
+                tasks_done = true;
+                for n in &day_tasks {
+                    if !task_row(self, ui, &mut yy, n, false) {
+                        return;
+                    }
+                }
+            }
             if i == up_start && *other_day {
                 yy += 6.0;
                 p.text(pos2(rect.left() + 12.0, yy + row_h * 0.45), Align2::LEFT_CENTER, tr("Próximos"), ui_bold(s * 0.85), t.muted);
@@ -733,12 +903,83 @@ impl App {
             resp.on_hover_text(tr("Clic: su nota · clic derecho: más"));
             yy += row_h + 2.0;
         }
+        if !tasks_done {
+            for n in &day_tasks {
+                if !task_row(self, ui, &mut yy, n, false) {
+                    return;
+                }
+            }
+        }
+        if !up_tasks.is_empty() {
+            if list.len() == up_start {
+                yy += 6.0;
+                p.text(pos2(rect.left() + 12.0, yy + row_h * 0.45), Align2::LEFT_CENTER, tr("Próximos"), ui_bold(s * 0.85), t.muted);
+                yy += row_h * 0.9;
+            }
+            for n in &up_tasks {
+                if !task_row(self, ui, &mut yy, n, true) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Marca o desmarca una tarea de una nota (en la nota abierta, si lo está).
+    pub fn toggle_note_task(&mut self, path: PathBuf, b: usize) {
+        use crate::rich::model::{Block, Kind};
+        let flip = |blocks: &mut Vec<Block>| {
+            if let Some(Block::Text(p)) = blocks.get_mut(b) {
+                if let Kind::Todo(d) = p.kind {
+                    p.kind = Kind::Todo(!d);
+                    return true;
+                }
+            }
+            false
+        };
+        let real = path.canonicalize().unwrap_or(path.clone());
+        if let Some(nv) = self.docs.iter_mut().filter_map(|d| d.note.as_mut()).find(|n| n.path == path || n.path == real) {
+            if flip(&mut nv.page.blocks) {
+                nv.touch();
+                let _ = nv.save();
+            }
+        } else if let Ok(html) = std::fs::read_to_string(&path) {
+            let mut page = crate::rich::html::page_from_html(&html);
+            if flip(&mut page.blocks) {
+                let tmp = path.with_extension("html.tmp");
+                if std::fs::write(&tmp, crate::rich::html::page_html(&page)).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+                    self.say(tr("No se pudo cambiar la nota").into_owned(), true);
+                }
+            }
+        }
+        self.agenda.tasks_dirty();
+    }
+
+    /// Ver un día en la agenda (desde una fecha de una nota).
+    pub fn agenda_day(&mut self, date: String) {
+        if let Some((y, m, _)) = ymd(&date) {
+            self.agenda.month = Some((y, m));
+        }
+        self.agenda.day = Some(date);
+        self.agenda.show = true;
+        self.settings.sidebar = true;
+        self.side = crate::app::SideTab::Notes;
+        self.settings_dirty = true;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_in_notes() {
+        let d = find_dates("Preparar el recuento (11 de diciembre) y el 3/1/2027, no el 2026-13-40", 2026);
+        assert_eq!(d.iter().map(|x| x.2.as_str()).collect::<Vec<_>>(), vec!["2026-12-11", "2027-01-03"]);
+        assert_eq!(&"Preparar el recuento (11 de diciembre)".chars().skip(d[0].0).take(d[0].1 - d[0].0).collect::<String>(), "11 de diciembre");
+        let html = "<h1 class=\"title\">Plan</h1><p data-todo=\"0\">Llamar el 12/12</p><p data-todo=\"1\">Hecho 2026-12-01</p><p data-todo=\"0\">Sin fecha</p><p>No es tarea 13/12</p>";
+        let t = note_tasks_of(std::path::Path::new("/n/plan.html"), html, 2026);
+        assert_eq!(t.iter().map(|n| (n.date.as_str(), n.done, n.note.as_str())).collect::<Vec<_>>(), vec![("2026-12-12", false, "Plan"), ("2026-12-01", true, "Plan")]);
+    }
 
     #[test]
     fn iso_dates_are_checked() {

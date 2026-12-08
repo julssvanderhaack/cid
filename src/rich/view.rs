@@ -215,6 +215,16 @@ fn para_job(p: &Para, t: &Theme, wrap: f32, fc: &mut FontCtx) -> LayoutJob {
     job
 }
 
+/// La fecha que hay en ese carácter de un texto, si hay una.
+fn date_at(text: &str, c: usize) -> Option<String> {
+    crate::agenda::find_dates(text, this_year()).into_iter().find(|(a, b, _)| c >= *a && c <= *b).map(|x| x.2)
+}
+
+fn this_year() -> i64 {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 / 86400).unwrap_or(0);
+    crate::agenda::civil_from_days(days).0
+}
+
 fn cc(g: &Galley, c: usize, next_row: bool) -> CCursor {
     CCursor { prefer_next_row: next_row, ..CCursor::new(c.min(g.end().index.0)) }
 }
@@ -365,6 +375,12 @@ impl NoteView {
         }
         self.redo.clear();
         self.last_edit = (kind, Some(now));
+    }
+
+    /// Algo de fuera la ha cambiado (la agenda): a guardar y a dibujar de nuevo.
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.version += 1;
     }
 
     fn changed(&mut self) {
@@ -1466,6 +1482,27 @@ impl App {
                     nv.layout(ui, area, &t, &mut fc);
                 }
             }
+            // Las fechas, subrayadas: se pulsan para verlas en la agenda.
+            {
+                let dp = ui.painter_at(area);
+                let year = this_year();
+                for tl in &nv.texts {
+                    let Some(para) = nv.page.para(Pos { b: tl.b, cell: tl.cell, c: 0 }) else { continue };
+                    for (a, b, _) in crate::agenda::find_dates(&para.text(), year) {
+                        let ra = tl.galley.pos_from_cursor(cc(&tl.galley, a, false));
+                        let rb = tl.galley.pos_from_cursor(cc(&tl.galley, b, false));
+                        if (ra.bottom() - rb.bottom()).abs() < 1.0 {
+                            let y = tl.origin.y + ra.bottom() - 1.0;
+                            let (x0, x1) = (tl.origin.x + ra.left(), tl.origin.x + rb.left());
+                            let mut x = x0;
+                            while x < x1 {
+                                dp.hline(x..=(x + 3.0).min(x1), y, Stroke::new(1.2, alpha(t.accent, 0.8)));
+                                x += 5.0;
+                            }
+                        }
+                    }
+                }
+            }
             let pointer = ui.input(|i| i.pointer.interact_pos());
             let shift = ui.input(|i| i.modifiers.shift);
             // El cursor de texto o de mano sobre los enlaces.
@@ -1475,6 +1512,10 @@ impl App {
                     && nv.text_of(at.b, at.cell).is_some_and(|tl| tl.galley.rect.translate(tl.origin.to_vec2()).contains(hp));
                 let over_grip = nv.blocks.iter().any(|b| b.grip.is_some_and(|g| g.contains(hp)));
                 let over_check = nv.texts.iter().any(|tl| tl.check.is_some_and(|c| c.expand(3.0).contains(hp)));
+                let over_date = !over_link
+                    && nv.page.para(at).and_then(|p| date_at(&p.text(), at.c)).is_some()
+                    && nv.text_of(at.b, at.cell).is_some_and(|tl| tl.galley.rect.translate(tl.origin.to_vec2()).contains(hp));
+                let over_link = over_link || over_date;
                 ctx.set_cursor_icon(if over_grip {
                     CursorIcon::ResizeNwSe
                 } else if over_link || over_check {
@@ -1483,9 +1524,11 @@ impl App {
                     CursorIcon::Text
                 });
                 if over_link {
-                    if let Some(url) = nv.page.para(at).and_then(|p| p.link_at(at.c)) {
+                    let tip = nv.page.para(at).and_then(|p| p.link_at(at.c)).map(|u| format!("{u}  ·  {}", tr("clic para abrir"))).or_else(|| {
+                        nv.page.para(at).and_then(|p| date_at(&p.text(), at.c)).map(|d| format!("{}  ·  {}", crate::agenda::date_human(&d), tr("clic: verlo en la agenda")))
+                    });
+                    if let Some(text) = tip {
                         let fg = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("note-link-tip")));
-                        let text = format!("{url}  ·  {}", tr("clic para abrir"));
                         let w = text_w(&fg, &text, ui_font(s * 0.9)) + 16.0;
                         let r = Rect::from_min_size(hp + vec2(14.0, 18.0), vec2(w, s * 1.9));
                         fg.rect_filled(r, 5.0, t.raised);
@@ -1553,10 +1596,14 @@ impl App {
                 if let Some(pp) = pointer {
                     let at = nv.hit(pp);
                     if !shift && nv.anchor == nv.cur {
+                        let inside = nv.text_of(at.b, at.cell).is_some_and(|tl| tl.galley.rect.translate(tl.origin.to_vec2()).contains(pp));
                         if let Some(url) = nv.page.para(at).and_then(|p| p.link_at(at.c)) {
-                            if nv.text_of(at.b, at.cell).is_some_and(|tl| tl.galley.rect.translate(tl.origin.to_vec2()).contains(pp)) {
+                            if inside {
                                 self.actions.push(Action::OpenLink(url));
                             }
+                        } else if let Some(date) = nv.page.para(at).and_then(|p| date_at(&p.text(), at.c)).filter(|_| inside) {
+                            // Una fecha: verla en la agenda.
+                            self.actions.push(Action::AgendaDay(date));
                         }
                     }
                     // Un clic en una imagen la elige.

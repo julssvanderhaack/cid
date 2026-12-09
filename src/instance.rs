@@ -8,7 +8,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,7 +17,22 @@ use std::time::Duration;
 pub struct Open {
     pub arg: Option<PathBuf>,
     pub cwd: PathBuf,
+    /// 0: esperando; 1: la ventana lo ha cogido; 2: tardó y se dejó estar.
+    taken: Arc<AtomicU8>,
 }
+
+impl Open {
+    /// La interfaz lo coge, si aún vale: `false` si el otro Cid se cansó de
+    /// esperar y ya ha arrancado por su cuenta.
+    pub fn take(&self) -> bool {
+        self.taken.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+
+/// Lo que se espera a que la interfaz coja lo pedido. Una ventana que no se
+/// ve (en otro escritorio, minimizada) no pinta, y sin pintar no lee nada:
+/// pasado esto, el Cid nuevo arranca por su cuenta.
+const WAIT: Duration = Duration::from_millis(1500);
 
 /// El fichero es de este proceso.
 static OURS: AtomicBool = AtomicBool::new(false);
@@ -45,7 +61,7 @@ pub fn hand_over(arg: Option<&Path>, cwd: &Path) -> bool {
     let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return false };
     let addr = SocketAddr::from(([127, 0, 0, 1], port as u16));
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else { return false };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = s.set_read_timeout(Some(WAIT + Duration::from_secs(2)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
     allow_foreground();
     let msg = serde_json::json!({
@@ -87,12 +103,19 @@ pub fn listen(ctx: egui::Context) -> Option<mpsc::Receiver<Open>> {
                 continue;
             }
             let Some(cwd) = v["cwd"].as_str().filter(|c| !c.is_empty()) else { continue };
-            let open = Open { arg: v["arg"].as_str().map(PathBuf::from), cwd: PathBuf::from(cwd) };
+            let taken = Arc::new(AtomicU8::new(0));
+            let open = Open { arg: v["arg"].as_str().map(PathBuf::from), cwd: PathBuf::from(cwd), taken: taken.clone() };
             if tx.send(open).is_err() {
                 break;
             }
-            let _ = out.write_all(b"ok\n");
             ctx.request_repaint();
+            // Solo se dice que sí cuando la interfaz lo ha cogido de verdad.
+            let start = std::time::Instant::now();
+            while taken.load(Ordering::Acquire) == 0 && start.elapsed() < WAIT {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let ok = taken.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_err();
+            let _ = out.write_all(if ok { b"ok\n" } else { b"no\n" });
         }
     });
     Some(rx)

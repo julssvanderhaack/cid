@@ -414,27 +414,18 @@ impl Host {
 /// detrás, las de egui (símbolos y emojis) y, si está instalada,
 /// la JetBrains Mono Nerd Font para los iconos del prompt de la terminal.
 impl eframe::App for Host {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut asked = Vec::new();
-        if let Some(rx) = &self.inbox {
-            while let Ok(open) = rx.try_recv() {
-                asked.push(open);
-            }
-        }
-        if asked.is_empty() {
-            return;
-        }
-        for open in asked {
-            self.open(ctx, open);
-        }
-        // Con todo minimizado no se dibuja nada: la ventana nueva no llegaría a nacer.
-        if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
-        }
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Lo que piden los Cid lanzados después. Se coge al pintar, no antes:
+        // las ventanas nuevas solo nacen aquí, y una que no se ve (en otro
+        // escritorio, minimizada) no pinta. Si no se coge a tiempo, el otro
+        // Cid arranca por su cuenta (ver `instance::listen`).
+        if let Some(rx) = &self.inbox {
+            let asked: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|o| o.take()).collect();
+            for open in asked {
+                self.open(&ctx, open);
+            }
+        }
         let _t = prof::t("FOTOGRAMA");
         self.track_place(&ctx);
         self.before(&ctx);

@@ -24,6 +24,10 @@ similar = "2"
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
 
+# En Windows no hay `wl-paste`: el HTML y las imágenes del portapapeles.
+[target.'cfg(windows)'.dependencies]
+arboard = "3"
+
 [profile.dev]
 opt-level = 1
 

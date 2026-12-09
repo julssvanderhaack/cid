@@ -15,24 +15,12 @@ pub fn home_var() -> Result<String, std::env::VarError> {
 
 /// Si hay un programa con ese nombre en el PATH (en Windows, también con .exe, .cmd o .bat).
 pub fn have(tool: &str) -> bool {
-    let exts: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| exts.iter().any(|e| d.join(format!("{tool}{e}")).is_file())))
+    crate::sys::have(tool)
 }
 
 /// Una orden de shell: `sh -c` (en Windows, `cmd /C`).
 pub fn shell(cmd: &str) -> std::process::Command {
-    #[cfg(windows)]
-    {
-        let mut c = std::process::Command::new("cmd");
-        c.arg("/C").arg(cmd);
-        c
-    }
-    #[cfg(not(windows))]
-    {
-        let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg(cmd);
-        c
-    }
+    crate::sys::shell(cmd)
 }
 
 /// Si conviene escribir encima en vez de sustituir: con enlaces duros o con

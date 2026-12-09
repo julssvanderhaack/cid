@@ -1,6 +1,10 @@
 //! Cid Text Editor: un editor de código ligero en Rust, con el aspecto de
 //! SkyTermX. `cid [carpeta o fichero]` abre esa carpeta como proyecto (o la
-//! actual) y, si es un fichero, lo abre.
+//! actual) y, si es un fichero, lo abre. Si ya hay un Cid abierto, lo abre en
+//! él, en otra ventana (`cid --new` arranca uno aparte).
+
+// En Windows, sin la ventana de consola detrás (con `cargo run` sí, para ver los avisos).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agenda;
 mod agent;
@@ -42,10 +46,12 @@ mod prof;
 mod tags;
 mod actions;
 mod history;
-mod winbtns;
+mod winbtn;
 mod git;
 mod gitline;
 mod i18n;
+mod icon;
+mod instance;
 mod index;
 mod logo;
 mod lsp;
@@ -64,6 +70,7 @@ mod snippets;
 mod spell;
 mod split;
 mod syntax;
+mod sys;
 mod tasks;
 mod templates;
 mod testrun;
@@ -93,7 +100,53 @@ struct Host {
     tab_out: Option<(u64, u64, Instant)>,
     /// Lo que había en las otras ventanas la última vez que se le pasó a la principal.
     guest_key: Vec<(u64, u64, u64, usize)>,
+    /// Lo que piden los Cid que se lanzan después (instance.rs).
+    inbox: Option<std::sync::mpsc::Receiver<instance::Open>>,
+    /// El icono de las ventanas.
+    icon: std::sync::Arc<egui::IconData>,
+    /// El sitio de la ventana principal, el que hay guardado y cuándo se guardó.
+    place: Option<Place>,
+    place_saved: Option<Place>,
+    place_at: Instant,
 }
+
+/// Dónde estaba la ventana principal la última vez: su esquina y su tamaño
+/// (x, y, ancho, alto), si estaba maximizada y la escala de la pantalla.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Place {
+    rect: [f32; 4],
+    maximized: bool,
+    scale: f32,
+}
+
+impl Place {
+    fn file() -> Option<std::path::PathBuf> {
+        sys::state_base().map(|d| d.join("cid").join("window.json"))
+    }
+
+    /// El sitio guardado, si todavía cae en algún monitor.
+    fn load() -> Option<Place> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Self::file()?).ok()?).ok()?;
+        let n = |k: &str| v[k].as_f64().map(|x| x as f32);
+        let p = Place { rect: [n("x")?, n("y")?, n("w")?, n("h")?], maximized: v["maximized"].as_bool().unwrap_or(false), scale: n("scale").unwrap_or(1.0) };
+        // Que se vea, al menos, el centro de su barra de arriba.
+        let seen = sys::on_screen((p.rect[0] + p.rect[2] * 0.5) * p.scale, (p.rect[1] + 16.0) * p.scale);
+        (p.rect[2] >= 520.0 && p.rect[3] >= 320.0 && seen).then_some(p)
+    }
+
+    fn save(&self) {
+        let Some(f) = Self::file() else { return };
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let [x, y, w, h] = self.rect;
+        let v = serde_json::json!({ "x": x, "y": y, "w": w, "h": h, "maximized": self.maximized, "scale": self.scale });
+        let _ = fsutil::write_atomic(&f, v.to_string().as_bytes());
+    }
+}
+
+/// Cuántas ventanas puede haber a la vez.
+const MAX_WINDOWS: usize = 16;
 
 /// Lo que cada ventana hace después de dibujarse.
 fn after_frame(app: &mut app::App, ctx: &egui::Context) {
@@ -116,6 +169,81 @@ fn after_frame(app: &mut app::App, ctx: &egui::Context) {
 impl Host {
     fn index(&self, win: u64) -> Option<usize> {
         self.wins.iter().position(|a| a.win_id == win)
+    }
+
+    /// Apunta dónde está la ventana principal, para que la próxima vez nazca ahí.
+    fn track_place(&mut self, ctx: &egui::Context) {
+        let (outer, inner, max, hidden) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false) || v.fullscreen.unwrap_or(false))
+        });
+        let (Some(o), Some(i)) = (outer, inner) else { return };
+        if hidden {
+            return;
+        }
+        let mut p = match (self.place, max) {
+            (Some(p), _) => p,
+            (None, false) => Place::default(),
+            (None, true) => return, // maximizada desde el principio: no se sabe su sitio
+        };
+        p.maximized = max;
+        p.scale = ctx.pixels_per_point();
+        if !max {
+            p.rect = [o.left(), o.top(), i.width(), i.height()];
+        }
+        self.place = Some(p);
+        if self.place != self.place_saved {
+            if self.place_at.elapsed() > Duration::from_secs(1) {
+                p.save();
+                self.place_saved = self.place;
+                self.place_at = Instant::now();
+            } else {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+    }
+
+    /// La ventana del sistema de la que ocupa ese sitio de la lista.
+    fn viewport(&self, i: usize) -> egui::ViewportId {
+        if i == 0 {
+            egui::ViewportId::ROOT
+        } else {
+            egui::ViewportId::from_hash_of(("cid-ventana", self.wins[i].win_id))
+        }
+    }
+
+    /// Lo que pide un Cid lanzado después (`cid carpeta`, `cid fichero`): un
+    /// fichero de una carpeta que ya tiene ventana se abre en ella, en una
+    /// pestaña; lo demás, en una ventana nueva sobre su carpeta.
+    fn open(&mut self, ctx: &egui::Context, open: instance::Open) {
+        let arg = open.arg.map(|p| if p.is_absolute() { p } else { open.cwd.join(p) });
+        let root = match &arg {
+            Some(p) if p.is_dir() => p.clone(),
+            _ => open.cwd.clone(),
+        };
+        let root = sys::canon(&root);
+        let file = arg.filter(|p| !p.is_dir());
+        let there = self.wins.iter().position(|a| a.root == root).filter(|_| file.is_some());
+        let k = match there {
+            Some(k) => k,
+            None if self.wins.len() >= MAX_WINDOWS => {
+                let k = self.wins.iter().position(|a| a.win_focused).unwrap_or(0);
+                self.wins[k].say("No caben más ventanas", true);
+                if file.is_none() {
+                    return;
+                }
+                k
+            }
+            None => self.spawn(ctx, root),
+        };
+        if let Some(p) = &file {
+            self.wins[k].open_arg(p);
+        }
+        // Delante, aunque estuviera minimizada.
+        let vp = self.viewport(k);
+        ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     fn spawn(&mut self, ctx: &egui::Context, root: std::path::PathBuf) -> usize {
@@ -285,17 +413,39 @@ impl Host {
 /// SkyTermX; detrás, las de egui (símbolos y emojis) y, si está instalada,
 /// la JetBrains Mono Nerd Font para los iconos del prompt de la terminal.
 impl eframe::App for Host {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut asked = Vec::new();
+        if let Some(rx) = &self.inbox {
+            while let Ok(open) = rx.try_recv() {
+                asked.push(open);
+            }
+        }
+        if asked.is_empty() {
+            return;
+        }
+        for open in asked {
+            self.open(ctx, open);
+        }
+        // Con todo minimizado no se dibuja nada: la ventana nueva no llegaría a nacer.
+        if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let _t = prof::t("FOTOGRAMA");
+        self.track_place(&ctx);
         self.before(&ctx);
         self.wins[0].frame(ui);
         after_frame(&mut self.wins[0], &ctx);
+        let icon = self.icon.clone();
         for app in self.wins.iter_mut().skip(1) {
             let id = egui::ViewportId::from_hash_of(("cid-ventana", app.win_id));
             let builder = egui::ViewportBuilder::default()
                 .with_title(app::APP_NAME)
                 .with_app_id("cid")
+                .with_icon(icon.clone())
                 .with_inner_size([1100.0, 720.0])
                 .with_min_inner_size([520.0, 320.0])
                 .with_decorations(false);
@@ -342,16 +492,40 @@ impl eframe::App for Host {
 
 fn main() -> eframe::Result {
     // El primer argumento que no sea «--» (omarchy-launch-editor lanza «cid -- fichero»).
-    let arg = std::env::args_os().skip(1).find(|a| a != "--").map(std::path::PathBuf::from);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(app::APP_NAME)
-            .with_app_id("cid")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([520.0, 320.0])
-            .with_decorations(false),
-        ..Default::default()
-    };
+    let mut single = std::env::var_os("CID_NEW_INSTANCE").is_none();
+    let mut arg: Option<std::path::PathBuf> = None;
+    for a in std::env::args_os().skip(1) {
+        if a == "--" {
+            continue;
+        }
+        if a == "--new" && arg.is_none() {
+            single = false;
+        } else if arg.is_none() {
+            arg = Some(a.into());
+        }
+    }
+    // Si ya hay un Cid abierto, se lo queda él.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if single && instance::hand_over(arg.as_deref(), &cwd) {
+        return Ok(());
+    }
+    let icon = std::sync::Arc::new(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 });
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(app::APP_NAME)
+        .with_app_id("cid")
+        .with_icon(icon.clone())
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([520.0, 320.0])
+        .with_decorations(false);
+    // Donde estaba la última vez (si ese sitio sigue en la pantalla).
+    let place = Place::load();
+    if let Some(p) = place {
+        viewport = viewport.with_position([p.rect[0], p.rect[1]]).with_inner_size([p.rect[2], p.rect[3]]);
+        if p.maximized {
+            viewport = viewport.with_maximized(true);
+        }
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     // El bucle de eventos es nuestro para engancharse a soltar ficheros antes
     // de que egui cree la ventana y su portapapeles (ver filedrop.rs).
     let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
@@ -367,10 +541,13 @@ fn main() -> eframe::Result {
                 let _ = slot.set(cc.egui_ctx.clone());
             }
             let first = app::App::new(cc, arg);
-            Ok(Box::new(Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new() }))
+            let inbox = if single { instance::listen(cc.egui_ctx.clone()) } else { None };
+            Ok(Box::new(Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new(), inbox, icon, place, place_saved: place, place_at: Instant::now() }))
         }),
         &event_loop,
     );
-    event_loop.run_app(&mut winit_app)?;
+    let res = event_loop.run_app(&mut winit_app);
+    instance::forget();
+    res?;
     Ok(())
 }

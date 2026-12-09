@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::i18n::tr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -124,7 +124,7 @@ fn ago(secs: i64) -> String {
 
 fn blame_line(root: &Path, path: &Path, line: usize, text: String) -> Option<String> {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    let mut child = Command::new("git")
+    let mut child = crate::sys::command("git")
         .args(["blame", "--porcelain", "--contents", "-", "-L"])
         .arg(format!("{},{}", line + 1, line + 1))
         .arg("--")

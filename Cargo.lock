@@ -345,6 +345,7 @@ name = "cid"
 version = "0.6.1"
 dependencies = [
  "alacritty_terminal",
+ "arboard",
  "eframe",
  "egui",
  "image",

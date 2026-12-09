@@ -5,7 +5,6 @@
 
 use regex::Regex;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Clone, Debug)]
@@ -31,7 +30,7 @@ const SKIP_DIRS: &[&str] = &["target", "node_modules", "build", "dist", "vendor"
 /// Los ficheros del proyecto: con `rg --files` (que respeta .gitignore) o,
 /// si no está, recorriendo la carpeta.
 pub fn project_files(root: &Path) -> Vec<PathBuf> {
-    if let Ok(out) = Command::new("rg").arg("--files").current_dir(root).output() {
+    if let Ok(out) = crate::sys::command("rg").arg("--files").current_dir(root).output() {
         if out.status.success() || !out.stdout.is_empty() {
             return String::from_utf8_lossy(&out.stdout).lines().take(MAX_FILES).map(|l| root.join(l)).collect();
         }

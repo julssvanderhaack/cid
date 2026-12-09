@@ -123,7 +123,7 @@ fn when_text(t: Option<SystemTime>) -> String {
 
 fn places(root: &Path, recent: &[String]) -> Vec<(String, PathBuf, bool)> {
     let mut out = Vec::new();
-    if let Some(home) = crate::fsutil::home().map(PathBuf::from) {
+    if let Some(home) = crate::sys::home() {
         out.push((tr("Inicio").into_owned(), home.clone(), false));
         for (label, names) in [("Escritorio", ["Escritorio", "Desktop"]), ("Documentos", ["Documentos", "Documents"]), ("Descargas", ["Descargas", "Downloads"])] {
             if let Some(p) = names.iter().map(|n| home.join(n)).find(|p| p.is_dir()) {
@@ -132,7 +132,17 @@ fn places(root: &Path, recent: &[String]) -> Vec<(String, PathBuf, bool)> {
         }
     }
     out.push((tr("Proyecto").into_owned(), root.to_path_buf(), false));
-    out.push(("/".to_string(), PathBuf::from("/"), false));
+    if cfg!(windows) {
+        // Las unidades, en lugar de la raíz.
+        for l in 'A'..='Z' {
+            let p = PathBuf::from(format!("{l}:\\"));
+            if p.is_dir() {
+                out.push((format!("{l}:"), p, false));
+            }
+        }
+    } else {
+        out.push(("/".to_string(), PathBuf::from("/"), false));
+    }
     for r in recent.iter().take(6) {
         let p = PathBuf::from(r);
         if p.is_dir() && p != root {

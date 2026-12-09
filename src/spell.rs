@@ -8,7 +8,7 @@ use crate::i18n::tr;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -107,12 +107,11 @@ pub fn words(line: &str, scope: Scope) -> Vec<(usize, usize, String)> {
 
 /// El diccionario personal.
 fn personal() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("cid/palabras.dic"))
+    Some(crate::sys::config_base()?.join("cid").join("palabras.dic"))
 }
 
 fn hunspell(lang: &str, mode: &str, input: &str) -> Result<String, String> {
-    let mut c = Command::new("hunspell");
+    let mut c = crate::sys::command("hunspell");
     c.args([mode, "-i", "utf-8", "-d", lang]);
     if let Some(p) = personal() {
         if !p.exists() {

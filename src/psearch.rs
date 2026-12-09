@@ -8,7 +8,6 @@ use crate::widgets::{button, checkbox, elide, field, mono, text_w, ui_bold, ui_f
 use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, vec2, Align2, Id, Key, Rect, Sense, Ui};
 use std::path::Path;
-use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
 
@@ -47,6 +46,42 @@ pub struct ProjectSearch {
     closed: std::collections::HashSet<usize>,
 }
 
+/// Lo que haría `grep -rn`: «ruta:línea:texto» de cada línea del proyecto
+/// que casa con `re` (hasta `max`), con las rutas relativas y con «/».
+pub fn native_grep(root: &Path, re: &regex::Regex, max: usize) -> String {
+    let mut files = crate::index::project_files(root);
+    files.sort();
+    let mut out = String::new();
+    let mut hits = 0;
+    for f in files {
+        if std::fs::metadata(&f).is_ok_and(|m| m.len() > 4_000_000) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&f) else { continue };
+        // Los binarios, no.
+        if bytes.iter().take(8000).any(|b| *b == 0) {
+            continue;
+        }
+        let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        let text = String::from_utf8_lossy(&bytes);
+        let mut in_file = 0;
+        for (i, line) in text.lines().enumerate() {
+            if line.len() <= 600 && re.is_match(line) {
+                out.push_str(&format!("{rel}:{}:{line}\n", i + 1));
+                hits += 1;
+                in_file += 1;
+                if hits >= max {
+                    return out;
+                }
+                if in_file >= 400 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn search(root: &Path, query: &str, regex: bool, word: bool, ignore_case: bool) -> Found {
     let mut found = Found { files: vec![], rows: vec![], hits: 0, truncated: false, error: None };
     // Para marcar en cada línea lo encontrado.
@@ -59,38 +94,43 @@ fn search(root: &Path, query: &str, regex: bool, word: bool, ignore_case: bool) 
             return found;
         }
     };
-    let has_rg = Command::new("rg").arg("--version").output().is_ok();
-    let mut cmd;
-    if has_rg {
-        cmd = Command::new("rg");
-        cmd.args(["--line-number", "--no-heading", "--color", "never", "--sort", "path", "--max-columns", "600", "--max-count", "400"]);
-        if !regex {
-            cmd.arg("-F");
-        }
+    let has_rg = crate::sys::have("rg");
+    let text = if !has_rg && !crate::sys::have("grep") {
+        // Ni `rg` ni `grep` (lo normal en Windows): se busca aquí mismo.
+        native_grep(root, &re, HIT_MAX + 1)
     } else {
-        cmd = Command::new("grep");
-        cmd.args(["-rnI", "--exclude-dir=.git", "--exclude-dir=target", "--exclude-dir=node_modules", "--exclude-dir=build"]);
-        cmd.arg(if regex { "-E" } else { "-F" });
-    }
-    if ignore_case {
-        cmd.arg("-i");
-    }
-    if word {
-        cmd.arg("-w");
-    }
-    cmd.arg("-e").arg(query).arg(".").current_dir(root);
-    let out = match cmd.output() {
-        Ok(o) => o,
-        Err(e) => {
-            found.error = Some(e.to_string());
-            return found;
+        let mut cmd;
+        if has_rg {
+            cmd = crate::sys::command("rg");
+            cmd.args(["--line-number", "--no-heading", "--color", "never", "--sort", "path", "--max-columns", "600", "--max-count", "400", "--path-separator", "/"]);
+            if !regex {
+                cmd.arg("-F");
+            }
+        } else {
+            cmd = crate::sys::command("grep");
+            cmd.args(["-rnI", "--exclude-dir=.git", "--exclude-dir=target", "--exclude-dir=node_modules", "--exclude-dir=build"]);
+            cmd.arg(if regex { "-E" } else { "-F" });
         }
+        if ignore_case {
+            cmd.arg("-i");
+        }
+        if word {
+            cmd.arg("-w");
+        }
+        cmd.arg("-e").arg(query).arg(".").current_dir(root);
+        let out = match cmd.output() {
+            Ok(o) => o,
+            Err(e) => {
+                found.error = Some(e.to_string());
+                return found;
+            }
+        };
+        if out.stdout.is_empty() && !out.stderr.is_empty() && out.status.code() != Some(1) {
+            let err = String::from_utf8_lossy(&out.stderr);
+            found.error = err.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string());
+        }
+        String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    if out.stdout.is_empty() && !out.stderr.is_empty() && out.status.code() != Some(1) {
-        let err = String::from_utf8_lossy(&out.stderr);
-        found.error = err.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
     let mut current: Option<(usize, usize)> = None; // (fichero, su fila)
     for l in text.lines() {
         let l = l.strip_prefix("./").unwrap_or(l);

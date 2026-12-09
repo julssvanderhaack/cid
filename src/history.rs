@@ -13,9 +13,7 @@ const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const MAX_SIZE: usize = 4 << 20;
 
 fn base() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".local/state")))?;
+    let state = crate::sys::state_base()?;
     Some(state.join("cid").join("historial"))
 }
 

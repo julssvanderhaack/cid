@@ -13,7 +13,6 @@ use egui::{pos2, vec2, Align2, Id, Rect, Sense, Stroke, StrokeKind, Ui};
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug)]
@@ -45,13 +44,10 @@ pub struct Notes {
 }
 
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let d = base.join("cid/notas");
+    let base = crate::sys::data_base().unwrap_or_else(std::env::temp_dir);
+    let d = base.join("cid").join("notas");
     // Como open_path: con la ruta real, para que las rutas coincidan.
-    d.canonicalize().unwrap_or(d)
+    crate::sys::canon(&d)
 }
 
 /// Una página de las notas: un HTML dentro de la carpeta (no en la papelera).
@@ -144,7 +140,7 @@ fn migrate() -> Vec<(String, String)> {
 /// «2026-12-08 10:30» de una hora del sistema.
 pub fn human_time(t: SystemTime) -> String {
     let secs = t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    Command::new("date").args(["-d", &format!("@{secs}"), "+%Y-%m-%d %H:%M"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    crate::sys::date("%Y-%m-%d %H:%M", Some(secs as i64))
 }
 
 /// Copia las imágenes de una página a `imagenes/` de otra carpeta (al moverla).
@@ -169,11 +165,7 @@ fn carry_images(page_file: &Path, from_dir: &Path, to_dir: &Path) {
 }
 /// «20261208-101530», con la hora local.
 pub fn stamp() -> String {
-    Command::new("date")
-        .arg("+%Y%m%d-%H%M%S")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    Some(crate::sys::date("%Y%m%d-%H%M%S", None))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs().to_string()).unwrap_or_default())
 }
@@ -249,17 +241,11 @@ fn html_link(html: &str) -> Option<(String, String)> {
 }
 
 pub fn clip_types() -> Vec<String> {
-    Command::new("wl-paste")
-        .arg("--list-types")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect())
-        .unwrap_or_default()
+    crate::sys::clip_types()
 }
 
 pub fn clip(mime: &str) -> Option<Vec<u8>> {
-    Command::new("wl-paste").args(["--no-newline", "-t", mime]).output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()).map(|o| o.stdout)
+    crate::sys::clip(mime)
 }
 
 impl App {
@@ -361,7 +347,7 @@ impl App {
 
     pub fn open_note(&mut self, p: PathBuf) {
         self.open_path(&p);
-        let real = p.canonicalize().unwrap_or(p);
+        let real = crate::sys::canon(&p);
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(real.as_path())) {
             self.active = i;
         }

@@ -1,19 +1,24 @@
 //! El panel de agentes. De momento uno, Claude, con la CLI de Claude Code
-//! (`claude -p --output-format stream-json`): una barra lateral a la derecha
-//! con la conversación y el historial de las de esta carpeta, y una ventanita
-//! con el uso (límites de la sesión de 5 h y de la semana, y tokens por
-//! modelo). Está pensado para que otros agentes entren como otra variante.
+//! hablando en JSON por la entrada y la salida (`claude -p --input-format
+//! stream-json --output-format stream-json`), como hace la extensión de VS
+//! Code: el proceso sigue vivo entre un mensaje y el siguiente, y antes de
+//! usar una herramienta que lo necesite pide permiso (o hace una pregunta)
+//! en la propia conversación. Una barra lateral a la derecha con la
+//! conversación y el historial de las de esta carpeta (las mismas que ve la
+//! extensión), y una ventanita con el uso (límites de la sesión de 5 h y de
+//! la semana, y tokens por modelo). Está pensado para que otros agentes
+//! entren como otra variante.
 
 use crate::app::{Action, App};
 use crate::i18n::tr;
-use crate::theme::alpha;
+use crate::theme::{alpha, mix};
 use crate::widgets::{button, checkbox, outline_button, text_w, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,6 +79,45 @@ enum Ev {
     Done(Option<i32>, String),
 }
 
+/// Una pregunta de Claude (la herramienta AskUserQuestion) con sus opciones.
+#[derive(Clone, Debug)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<(String, String)>,
+    pub answer: Option<String>,
+}
+
+/// Lo que Claude pide antes de seguir: permiso para usar una herramienta o
+/// la respuesta a unas preguntas.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    id: String,
+    pub tool: String,
+    /// «Write  src/main.rs», «Bash  cargo build»…
+    pub title: String,
+    /// La orden entera, lo que se escribe o lo que cambia.
+    pub detail: String,
+    input: Value,
+    /// Lo que propone la CLI para no volver a preguntar («Permitir siempre»).
+    suggestions: Value,
+    pub questions: Vec<Question>,
+}
+
+enum AskAct {
+    Allow,
+    Always,
+    Deny,
+    Answer(usize, String),
+}
+
+/// La CLI en marcha: sigue viva entre mensajes mientras no cambien el
+/// modelo, los permisos o el programa.
+struct Proc {
+    child: Arc<Mutex<Option<Child>>>,
+    stdin: ChildStdin,
+    key: (String, String, String),
+}
+
 #[derive(Default)]
 pub struct AgentState {
     pub open: bool,
@@ -83,7 +127,9 @@ pub struct AgentState {
     pub input: String,
     pub running: bool,
     rx: Option<Receiver<Ev>>,
-    child: Option<Arc<Mutex<Option<Child>>>>,
+    proc: Option<Proc>,
+    pub ask: Option<Ask>,
+    turn_done: bool,
     got_delta: bool,
     pub history: Vec<Conv>,
     history_rx: Option<Receiver<Vec<Conv>>>,
@@ -108,9 +154,55 @@ pub struct AgentState {
 
 /// La carpeta donde Claude Code guarda las conversaciones de `root`.
 fn project_dir(root: &Path) -> Option<PathBuf> {
-    let home = crate::fsutil::home()?;
+    let home = crate::sys::home()?;
     let enc: String = root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    Some(PathBuf::from(home).join(".claude/projects").join(enc))
+    Some(home.join(".claude").join("projects").join(enc))
+}
+
+/// La versión de una carpeta de extensión («anthropic.claude-code-2.1.339-win32-x64»).
+fn extension_version(name: &str) -> Vec<u32> {
+    name.trim_start_matches("anthropic.claude-code-").split(['.', '-']).map_while(|x| x.parse::<u32>().ok()).collect()
+}
+
+/// El programa de Claude Code: el de Ajustes; si no, `claude` del `PATH`,
+/// el instalado en la carpeta del usuario o el que trae la extensión de
+/// VS Code (la más nueva), que es el mismo que usa ella.
+pub fn find_cli(setting: &str) -> Option<PathBuf> {
+    let s = setting.trim();
+    if !s.is_empty() {
+        let s = crate::dialogs::expand_home(s);
+        return Some(crate::sys::which(&s).unwrap_or_else(|| PathBuf::from(s)));
+    }
+    if let Some(p) = crate::sys::which("claude") {
+        return Some(p);
+    }
+    let home = crate::sys::home()?;
+    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let mut places = vec![home.join(".local").join("bin").join(exe), home.join(".claude").join("local").join(exe)];
+    if cfg!(windows) {
+        if let Some(a) = std::env::var_os("APPDATA") {
+            places.push(PathBuf::from(a).join("npm").join("claude.cmd"));
+        }
+    }
+    if let Some(p) = places.into_iter().find(|p| p.is_file()) {
+        return Some(p);
+    }
+    let mut best: Option<(Vec<u32>, PathBuf)> = None;
+    for dir in [".vscode", ".vscode-insiders", ".vscode-oss", ".vscode-server", ".cursor", ".windsurf"] {
+        let Ok(rd) = std::fs::read_dir(home.join(dir).join("extensions")) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("anthropic.claude-code-") {
+                continue;
+            }
+            let bin = e.path().join("resources").join("native-binary").join(exe);
+            let ver = extension_version(&name);
+            if bin.is_file() && best.as_ref().is_none_or(|b| ver > b.0) {
+                best = Some((ver, bin));
+            }
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// El texto de un mensaje de usuario guardado (sin los resultados de herramientas).
@@ -252,8 +344,8 @@ fn now_secs() -> i64 {
 
 fn scan_usage() -> UsageStats {
     let mut st = UsageStats::default();
-    let Some(home) = crate::fsutil::home() else { return st };
-    let base = PathBuf::from(home).join(".claude/projects");
+    let Some(home) = crate::sys::home() else { return st };
+    let base = home.join(".claude").join("projects");
     let now = now_secs();
     let week_ago = SystemTime::now() - Duration::from_secs(7 * 86400);
     let mut seen = std::collections::HashSet::new();
@@ -303,8 +395,8 @@ fn scan_usage() -> UsageStats {
 
 fn load_models() -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    if let Some(home) = crate::fsutil::home() {
-        let dir = PathBuf::from(home).join(".claude/cache/model-catalog");
+    if let Some(home) = crate::sys::home() {
+        let dir = home.join(".claude").join("cache").join("model-catalog");
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -347,20 +439,69 @@ fn tokens(n: u64) -> String {
 
 impl AgentState {
     fn tz(&mut self) -> i64 {
-        *self.tz.get_or_insert_with(|| {
-            Command::new("date")
-                .arg("+%z")
-                .output()
-                .ok()
-                .and_then(|o| {
-                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    let sign = if s.starts_with('-') { -1 } else { 1 };
-                    let h: i64 = s.get(1..3)?.parse().ok()?;
-                    let m: i64 = s.get(3..5)?.parse().ok()?;
-                    Some(sign * (h * 3600 + m * 60))
-                })
-                .unwrap_or(0)
-        })
+        *self.tz.get_or_insert_with(crate::sys::tz_offset)
+    }
+
+    /// Una línea de JSON a la CLI.
+    fn write_line(&mut self, v: &Value) -> bool {
+        let Some(p) = &mut self.proc else { return false };
+        let mut line = v.to_string();
+        line.push('\n');
+        p.stdin.write_all(line.as_bytes()).and_then(|_| p.stdin.flush()).is_ok()
+    }
+
+    /// Contesta a lo que pedía la CLI.
+    fn respond(&mut self, id: &str, response: Value) {
+        self.write_line(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}}));
+    }
+
+    fn answer(&mut self, act: AskAct) {
+        let Some(mut ask) = self.ask.take() else { return };
+        match act {
+            AskAct::Allow | AskAct::Always => {
+                let mut r = json!({"behavior": "allow", "updatedInput": ask.input});
+                if matches!(act, AskAct::Always) && ask.suggestions.as_array().is_some_and(|a| !a.is_empty()) {
+                    r["updatedPermissions"] = ask.suggestions.clone();
+                }
+                self.respond(&ask.id, r);
+            }
+            AskAct::Deny => {
+                self.respond(&ask.id, json!({"behavior": "deny", "message": "El usuario no lo ha permitido."}));
+                self.msgs.push(Msg { role: Role::Info, text: format!("{} {}", tr("No permitido:"), ask.title), streaming: false });
+            }
+            AskAct::Answer(i, label) => {
+                if let Some(q) = ask.questions.get_mut(i) {
+                    q.answer = Some(label);
+                }
+                // Con todas contestadas, se mandan.
+                if ask.questions.iter().all(|q| q.answer.is_some()) {
+                    let mut input = ask.input.clone();
+                    let answers: serde_json::Map<String, Value> = ask.questions.iter().map(|q| (q.text.clone(), Value::String(q.answer.clone().unwrap_or_default()))).collect();
+                    for q in &ask.questions {
+                        self.msgs.push(Msg { role: Role::Info, text: format!("{} → {}", q.text, q.answer.clone().unwrap_or_default()), streaming: false });
+                    }
+                    input["answers"] = Value::Object(answers);
+                    self.respond(&ask.id, json!({"behavior": "allow", "updatedInput": input}));
+                } else {
+                    self.ask = Some(ask);
+                }
+            }
+        }
+    }
+
+    /// Para la CLI (y lo que haya lanzado) y olvida lo que estuviera pidiendo.
+    fn kill(&mut self) {
+        if let Some(p) = self.proc.take() {
+            if let Some(ch) = p.child.lock().unwrap().as_mut() {
+                crate::sys::kill_tree(ch);
+            }
+        }
+        self.rx = None;
+        self.ask = None;
+        self.running = false;
+        for m in &mut self.msgs {
+            m.streaming = false;
+        }
     }
 
     /// «a las 18:30», o «el día 12 a las 9:00» si no es hoy.
@@ -447,6 +588,32 @@ impl AgentState {
                     kind,
                     Limit { status: i["status"].as_str().unwrap_or("").to_string(), resets_at: i["resetsAt"].as_i64().unwrap_or(0), utilization: util },
                 );
+                // Las ventanas, cada una con lo usado (sesión de 5 h, semana…).
+                for (k, w) in i["unifiedWindows"].as_object().into_iter().flatten() {
+                    self.limits.insert(
+                        k.clone(),
+                        Limit { status: w["status"].as_str().unwrap_or("").to_string(), resets_at: w["resetsAt"].as_i64().unwrap_or(0), utilization: w["utilization"].as_f64() },
+                    );
+                }
+            }
+            // La CLI pide algo antes de seguir: permiso para una herramienta
+            // o, con AskUserQuestion, que se elija entre unas opciones.
+            Some("control_request") => {
+                let id = v["request_id"].as_str().unwrap_or("").to_string();
+                let r = &v["request"];
+                if r["subtype"] == "can_use_tool" {
+                    for m in &mut self.msgs {
+                        m.streaming = false;
+                    }
+                    self.ask = Some(Ask::new(id, r));
+                } else {
+                    self.write_line(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Cid no sabe contestar a esto"}}));
+                }
+            }
+            Some("control_cancel_request") => {
+                if self.ask.as_ref().is_some_and(|a| v["request_id"] == a.id.as_str()) {
+                    self.ask = None;
+                }
             }
             Some("result") => {
                 if let Some(c) = v["total_cost_usd"].as_f64() {
@@ -462,9 +629,64 @@ impl AgentState {
                 for m in &mut self.msgs {
                     m.streaming = false;
                 }
+                // El turno ha acabado; la CLI se queda esperando el siguiente.
+                self.turn_done = true;
+                self.ask = None;
             }
             _ => {}
         }
+    }
+}
+
+impl Ask {
+    fn new(id: String, r: &Value) -> Self {
+        let tool = r["tool_name"].as_str().unwrap_or("?").to_string();
+        let input = r["input"].clone();
+        let questions = if tool == "AskUserQuestion" {
+            input["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|q| Question {
+                    text: q["question"].as_str().unwrap_or("").to_string(),
+                    options: q["options"].as_array().into_iter().flatten().map(|o| (o["label"].as_str().unwrap_or("").to_string(), o["description"].as_str().unwrap_or("").to_string())).collect(),
+                    answer: None,
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let title = tool_summary(&json!({"name": r["display_name"].as_str().unwrap_or(&tool), "input": input}));
+        Ask { id, title, detail: ask_detail(&tool, &input), tool, input, suggestions: r["permission_suggestions"].clone(), questions }
+    }
+}
+
+/// Lo que se va a hacer, para decidir: la orden entera, lo que se escribe
+/// o lo que cambia (lo viejo con «-» y lo nuevo con «+»).
+fn ask_detail(tool: &str, input: &Value) -> String {
+    let s = |k: &str| input[k].as_str().unwrap_or("");
+    let cut = |text: String| {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out: String = lines.iter().take(14).map(|l| l.chars().take(200).collect::<String>()).collect::<Vec<_>>().join("\n");
+        if lines.len() > 14 {
+            out.push_str(&format!("\n… (+{})", lines.len() - 14));
+        }
+        out
+    };
+    match tool {
+        "Bash" | "PowerShell" => cut(s("command").to_string()),
+        "Write" => cut(s("content").to_string()),
+        "Edit" => {
+            let old: Vec<String> = s("old_string").lines().map(|l| format!("- {l}")).collect();
+            let new: Vec<String> = s("new_string").lines().map(|l| format!("+ {l}")).collect();
+            cut(old.into_iter().chain(new).collect::<Vec<_>>().join("\n"))
+        }
+        "ExitPlanMode" => cut(s("plan").to_string()),
+        "WebFetch" | "WebSearch" | "Read" | "Glob" | "Grep" | "AskUserQuestion" => String::new(),
+        _ => match input.as_object() {
+            Some(o) if !o.is_empty() => cut(serde_json::to_string_pretty(input).unwrap_or_default()),
+            _ => String::new(),
+        },
     }
 }
 
@@ -501,11 +723,17 @@ impl App {
                 }
             }
         }
+        let turn_done = std::mem::take(&mut a.turn_done);
         if keep {
             a.rx = Some(rx);
+            if turn_done {
+                a.running = false;
+            }
         } else {
+            // La CLI se ha ido (o no llegó a arrancar).
             a.running = false;
-            a.child = None;
+            a.proc = None;
+            a.ask = None;
             for m in &mut a.msgs {
                 m.streaming = false;
             }
@@ -514,6 +742,8 @@ impl App {
                     a.msgs.push(Msg { role: Role::Error, text: err.trim().lines().last().unwrap_or("").to_string(), streaming: false });
                 }
             }
+        }
+        if turn_done || !keep {
             // Lo que Claude haya cambiado se vuelve a leer (files_tick), y la lista de conversaciones.
             self.refresh_history();
         }
@@ -587,15 +817,13 @@ impl App {
         a.focus_input = true;
     }
 
+    /// Para lo que esté haciendo (y la CLI: la siguiente vez se retoma la
+    /// conversación donde estaba).
     pub fn stop_agent(&mut self) {
         if self.agent.running {
             self.agent.msgs.push(Msg { role: Role::Info, text: tr("Parado.").into_owned(), streaming: false });
         }
-        if let Some(c) = &self.agent.child {
-            if let Some(ch) = c.lock().unwrap().as_mut() {
-                let _ = ch.kill();
-            }
-        }
+        self.agent.kill();
     }
 
     /// Ficheros soltados en el panel: se le dan a Claude con el próximo mensaje.
@@ -610,47 +838,18 @@ impl App {
         a.focus_input = true;
     }
 
-    /// Manda un mensaje: lanza la CLI y va leyendo lo que contesta.
-    pub fn send_to_agent(&mut self, ctx: &egui::Context) {
-        let mut text = self.agent.input.trim().to_string();
-        if (text.is_empty() && self.agent.attached.is_empty()) || self.agent.running {
-            return;
-        }
-        self.agent.input.clear();
-        let attached = std::mem::take(&mut self.agent.attached);
-        if text.is_empty() {
-            text = tr("Mira estos ficheros.").into_owned();
-        }
-        // El contexto: el fichero activo y lo elegido, y los ficheros adjuntos.
-        // Va todo en el primer párrafo (ver `strip_context`).
-        let mut context: Vec<String> = Vec::new();
-        if self.settings.agent_context {
-            if let Some(d) = self.doc().filter(|d| !d.is_media() && !d.temp) {
-                if let Some(p) = &d.path {
-                    let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
-                    let line = d.buf.line_of(d.caret.min(d.buf.len_chars())) + 1;
-                    let sel = d.selection().map(|(a, b)| format!("; {} {}-{}", tr("selección: líneas"), d.buf.line_of(a) + 1, d.buf.line_of(b) + 1)).unwrap_or_default();
-                    context.push(format!("Fichero abierto en el editor: {rel}, línea {line}{sel}."));
-                }
-            }
-        }
-        let mut shown = text.clone();
-        if !attached.is_empty() {
-            context.push("Ficheros que el usuario adjunta a este mensaje (léelos antes de contestar):".to_string());
-            for p in &attached {
-                context.push(format!("- {}", p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy()));
-            }
-            let names: Vec<String> = attached.iter().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).collect();
-            shown = format!("{text}\n[{}]", names.join(", "));
-        }
-        let prompt = if context.is_empty() { text.clone() } else { format!("[Cid] {}\n\n{text}", context.join("\n")) };
-        self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
-        let cli = if self.settings.agent_cli.trim().is_empty() { "claude".to_string() } else { self.settings.agent_cli.trim().to_string() };
-        let mut cmd = Command::new(&cli);
-        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
-        cmd.args(["--permission-mode", &self.settings.agent_permission]);
-        if !self.settings.agent_model.is_empty() {
-            cmd.args(["--model", &self.settings.agent_model]);
+    /// Lanza la CLI, que se queda leyendo mensajes por su entrada.
+    fn start_agent(&mut self, key: &(String, String, String), ctx: &egui::Context) -> bool {
+        let Some(cli) = find_cli(&key.2) else {
+            self.agent.msgs.push(Msg { role: Role::Error, text: tr("No se encuentra Claude Code: instálalo (o la extensión de VS Code) o indica el programa en Ajustes → Modelos de IA").into_owned(), streaming: false });
+            return false;
+        };
+        let mut cmd = crate::sys::command(&cli);
+        cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+        // Los permisos se piden aquí, por la entrada y la salida.
+        cmd.args(["--permission-prompt-tool", "stdio", "--permission-mode", &key.1]);
+        if !key.0.is_empty() {
+            cmd.args(["--model", &key.0]);
         }
         if let Some(s) = &self.agent.session {
             cmd.args(["--resume", s]);
@@ -659,16 +858,11 @@ impl App {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.agent.msgs.push(Msg { role: Role::Error, text: format!("{} «{cli}»: {e}", tr("No se pudo lanzar")), streaming: false });
-                return;
+                self.agent.msgs.push(Msg { role: Role::Error, text: format!("{} «{}»: {e}", tr("No se pudo lanzar"), cli.display()), streaming: false });
+                return false;
             }
         };
-        if let Some(mut stdin) = child.stdin.take() {
-            let p = prompt.clone();
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(p.as_bytes());
-            });
-        }
+        let Some(stdin) = child.stdin.take() else { return false };
         let out = child.stdout.take();
         let err = child.stderr.take();
         let shared = Arc::new(Mutex::new(Some(child)));
@@ -704,8 +898,64 @@ impl App {
         });
         let a = &mut self.agent;
         a.rx = Some(rx);
-        a.child = Some(shared);
+        a.proc = Some(Proc { child: shared, stdin, key: key.clone() });
+        true
+    }
+
+    /// Manda un mensaje a la CLI (lanzándola si hace falta) y va leyendo lo
+    /// que contesta.
+    pub fn send_to_agent(&mut self, ctx: &egui::Context) {
+        let mut text = self.agent.input.trim().to_string();
+        if (text.is_empty() && self.agent.attached.is_empty()) || self.agent.running {
+            return;
+        }
+        self.agent.input.clear();
+        let attached = std::mem::take(&mut self.agent.attached);
+        if text.is_empty() {
+            text = tr("Mira estos ficheros.").into_owned();
+        }
+        // El contexto: el fichero activo y lo elegido, y los ficheros adjuntos.
+        // Va todo en el primer párrafo (ver `strip_context`).
+        let mut context: Vec<String> = Vec::new();
+        if self.settings.agent_context {
+            if let Some(d) = self.doc().filter(|d| !d.is_media() && !d.temp) {
+                if let Some(p) = &d.path {
+                    let rel = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned();
+                    let line = d.buf.line_of(d.caret.min(d.buf.len_chars())) + 1;
+                    let sel = d.selection().map(|(a, b)| format!("; {} {}-{}", tr("selección: líneas"), d.buf.line_of(a) + 1, d.buf.line_of(b) + 1)).unwrap_or_default();
+                    context.push(format!("Fichero abierto en el editor: {rel}, línea {line}{sel}."));
+                }
+            }
+        }
+        let mut shown = text.clone();
+        if !attached.is_empty() {
+            context.push("Ficheros que el usuario adjunta a este mensaje (léelos antes de contestar):".to_string());
+            for p in &attached {
+                context.push(format!("- {}", p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy()));
+            }
+            let names: Vec<String> = attached.iter().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).collect();
+            shown = format!("{text}\n[{}]", names.join(", "));
+        }
+        let prompt = if context.is_empty() { text.clone() } else { format!("[Cid] {}\n\n{text}", context.join("\n")) };
+        self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
+        // La CLI sigue viva de un mensaje al siguiente; si han cambiado el
+        // modelo, los permisos o el programa, se vuelve a lanzar (y retoma
+        // la conversación).
+        let key = (self.settings.agent_model.clone(), self.settings.agent_permission.clone(), self.settings.agent_cli.trim().to_string());
+        if self.agent.proc.as_ref().is_some_and(|p| p.key != key) {
+            self.agent.kill();
+        }
+        if self.agent.proc.is_none() && !self.start_agent(&key, ctx) {
+            return;
+        }
+        let a = &mut self.agent;
+        if !a.write_line(&json!({"type": "user", "message": {"role": "user", "content": prompt}})) {
+            a.kill();
+            a.msgs.push(Msg { role: Role::Error, text: tr("No se pudo hablar con Claude Code").into_owned(), streaming: false });
+            return;
+        }
         a.running = true;
+        a.turn_done = false;
         a.got_delta = false;
     }
 
@@ -905,6 +1155,7 @@ impl App {
             p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
             return;
         }
+        let mono = egui::FontId::new(self.settings.font_size * 0.92, egui::FontFamily::Monospace);
         let prop = egui::FontId::new(s, egui::FontFamily::Proportional);
         // Las respuestas se leen como Markdown solo cuando cambian.
         let a = &mut self.agent;
@@ -924,6 +1175,7 @@ impl App {
         let running = self.agent.running;
         let mut clicked: Option<String> = None;
         let (msgs, md, pictures) = (&self.agent.msgs, &self.agent.md, &mut self.agent.pictures);
+        let mut ask_act: Option<AskAct> = None;
         egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]).show(&mut child, |ui| {
             ui.set_width(list.width() - 16.0);
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -957,7 +1209,53 @@ impl App {
                     }
                 }
             }
-            if running && !msgs.last().is_some_and(|m| m.streaming) {
+            // Lo que Claude pide antes de seguir, al final de la conversación.
+            if let Some(ask) = &self.agent.ask {
+                let btn = |ui: &mut Ui, label: &str, fill: Color32, fg: Color32| ui.add(egui::Button::new(egui::RichText::new(tr(label)).font(prop.clone()).color(fg)).fill(fill).corner_radius(6.0)).clicked();
+                egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, CLAUDE)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if ask.questions.is_empty() {
+                        ui.label(egui::RichText::new(format!("{} {}", tr("Claude quiere usar"), ask.tool)).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(CLAUDE));
+                        ui.label(egui::RichText::new(&ask.title).font(egui::FontId::new(s * 0.9, egui::FontFamily::Monospace)).color(t.fg));
+                        if !ask.detail.is_empty() {
+                            egui::Frame::new().fill(mix(t.surface, t.bg, 0.6)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(&ask.detail).font(mono.clone()).color(t.fg));
+                            });
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if btn(ui, "Permitir", CLAUDE, Color32::WHITE) {
+                                ask_act = Some(AskAct::Allow);
+                            }
+                            if ask.suggestions.as_array().is_some_and(|a| !a.is_empty()) && btn(ui, "Permitir siempre", t.surface, t.fg) {
+                                ask_act = Some(AskAct::Always);
+                            }
+                            if btn(ui, "Denegar", t.surface, t.fg) {
+                                ask_act = Some(AskAct::Deny);
+                            }
+                        });
+                    } else {
+                        ui.label(egui::RichText::new(tr("Claude pregunta")).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(CLAUDE));
+                        for (i, q) in ask.questions.iter().enumerate() {
+                            ui.label(egui::RichText::new(&q.text).font(prop.clone()).color(t.fg));
+                            ui.horizontal_wrapped(|ui| {
+                                for (label, desc) in &q.options {
+                                    let on = q.answer.as_deref() == Some(label.as_str());
+                                    let r = ui.add(egui::Button::new(egui::RichText::new(label).font(prop.clone()).color(if on { Color32::WHITE } else { t.fg })).fill(if on { CLAUDE } else { t.surface }).corner_radius(6.0));
+                                    let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
+                                    if r.clicked() {
+                                        ask_act = Some(AskAct::Answer(i, label.clone()));
+                                    }
+                                }
+                            });
+                        }
+                        if btn(ui, "No contestar", t.surface, t.fg) {
+                            ask_act = Some(AskAct::Deny);
+                        }
+                    }
+                });
+            } else if running && !msgs.last().is_some_and(|m| m.streaming) {
                 ui.label(egui::RichText::new(tr("Pensando…")).italics().color(CLAUDE));
             }
         });
@@ -969,6 +1267,9 @@ impl App {
                 self.root.join(&url).to_string_lossy().into_owned()
             };
             self.actions.push(Action::OpenLink(url));
+        }
+        if let Some(act) = ask_act {
+            self.agent.answer(act);
         }
         if self.agent.running {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -1141,7 +1442,8 @@ impl App {
         *y += row_h;
         label(ui, *y, "Permisos de Claude");
         let mut x = x_ctl;
-        for (mode, text) in [("plan", "Solo mirar (plan)"), ("acceptEdits", "Puede editar"), ("bypassPermissions", "Todo, sin preguntar")] {
+        // Como en la extensión de VS Code: lo que no esté permitido se pregunta en la conversación.
+        for (mode, text) in [("plan", "Solo mirar (plan)"), ("default", "Preguntar siempre"), ("acceptEdits", "Puede editar"), ("bypassPermissions", "Todo, sin preguntar")] {
             let w = text_w(ui.painter(), &tr(text), ui_bold(s)) + 30.0;
             let on = self.settings.agent_permission == mode;
             if button(ui, Rect::from_min_size(pos2(x, *y), vec2(w, bh)), id.with(("perm", mode)), text, lk, true, on).clicked() && !on {
@@ -1196,5 +1498,36 @@ mod tests {
         assert!((a.cost - 0.01).abs() < 1e-9);
         assert_eq!(parse_iso("1970-01-02T00:00:01.000Z"), Some(86401));
         assert_eq!(strip_context("[Cid] Fichero x.\n\nhola"), "hola");
+    }
+
+    #[test]
+    fn permisos_y_preguntas() {
+        let mut a = AgentState::default();
+        a.handle(&json!({"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","display_name":"Write",
+            "input":{"file_path":"a.txt","content":"hola"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]}}));
+        let ask = a.ask.clone().unwrap();
+        assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Write  a.txt", "hola"));
+        a.answer(AskAct::Deny);
+        assert!(a.ask.is_none() && a.msgs.last().is_some_and(|m| m.role == Role::Info));
+        // Un cambio: lo viejo y lo nuevo.
+        assert_eq!(ask_detail("Edit", &json!({"old_string":"a\nb","new_string":"c"})), "- a\n- b\n+ c");
+        // Las preguntas se mandan cuando están todas contestadas.
+        a.handle(&json!({"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"question":"¿Uno?","options":[{"label":"A","description":"a"}]},{"question":"¿Dos?","options":[{"label":"B"}]}]}}}));
+        a.answer(AskAct::Answer(0, "A".into()));
+        assert_eq!(a.ask.as_ref().unwrap().questions[0].answer.as_deref(), Some("A"));
+        a.answer(AskAct::Answer(1, "B".into()));
+        assert!(a.ask.is_none());
+        // Si la CLI lo retira, deja de pedirse.
+        a.handle(&json!({"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}));
+        a.handle(&json!({"type":"control_cancel_request","request_id":"r3"}));
+        assert!(a.ask.is_none());
+        // Las ventanas de uso.
+        a.handle(&json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{"seven_day":{"utilization":0.03,"resetsAt":7,"status":"allowed"}}}}));
+        assert_eq!(a.limits["seven_day"].utilization, Some(0.03));
+        a.handle(&json!({"type":"result","session_id":"s","is_error":false}));
+        assert!(a.turn_done);
+        assert_eq!(extension_version("anthropic.claude-code-2.1.339-win32-x64"), vec![2, 1, 339]);
+        assert!(extension_version("anthropic.claude-code-2.1.339-win32-x64") > extension_version("anthropic.claude-code-2.1.99"));
     }
 }

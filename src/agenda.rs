@@ -10,7 +10,6 @@ use crate::widgets::{elide, icon_button, ui_bold, ui_font, Icon, Look};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -410,7 +409,7 @@ impl Agenda {
     /// Hoy y la hora, de `date` (con la zona del sistema), cada medio minuto.
     pub fn now(&mut self) -> (String, String) {
         if self.today.2.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
-            let out = Command::new("date").arg("+%Y-%m-%d %H:%M").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let out = crate::sys::date("%Y-%m-%d %H:%M", None);
             let (d, h) = out.split_once(' ').unwrap_or(("1970-01-01", "00:00"));
             self.today = (d.to_string(), h.to_string(), Some(Instant::now()));
         }
@@ -437,7 +436,7 @@ impl App {
             if (0..=10).contains(&diff) {
                 e.notified = true;
                 changed = true;
-                let _ = Command::new("notify-send").args(["-a", "Cid", "-i", "x-office-calendar", &format!("{} · {}", e.time, e.title), &tr("Agenda de Cid")]).spawn();
+                crate::sys::notify(&format!("{} · {}", e.time, e.title), &tr("Agenda de Cid"));
             }
         }
         if changed {
@@ -936,7 +935,7 @@ impl App {
             }
             false
         };
-        let real = path.canonicalize().unwrap_or(path.clone());
+        let real = crate::sys::canon(&path);
         if let Some(nv) = self.docs.iter_mut().filter_map(|d| d.note.as_mut()).find(|n| n.path == path || n.path == real) {
             if flip(&mut nv.page.blocks) {
                 nv.touch();

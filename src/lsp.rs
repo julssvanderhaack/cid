@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
 /// El servidor de cada lenguaje (por el nombre de su gramática): sus órdenes
@@ -156,7 +156,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
         out.push(bytes[i]);
         i += 1;
     }
-    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+    Some(crate::sys::url_path(&String::from_utf8_lossy(&out)))
 }
 
 fn pos(v: &Value) -> (usize, usize) {
@@ -189,8 +189,13 @@ fn hover_text(v: &Value) -> String {
 
 fn uri(path: &Path) -> String {
     let mut s = String::from("file://");
-    for b in path.to_string_lossy().bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+    // En Windows, `C:\a\b` es `file:///C:/a/b`.
+    let p = path.to_string_lossy().replace('\\', "/");
+    if !p.starts_with('/') {
+        s.push('/');
+    }
+    for b in p.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) || (cfg!(windows) && b == b':') {
             s.push(b as char);
         } else {
             s.push_str(&format!("%{b:02X}"));
@@ -201,7 +206,7 @@ fn uri(path: &Path) -> String {
 
 impl Lsp {
     pub fn start(cmd: &[&str], root: &Path, ctx: &egui::Context) -> Option<Self> {
-        let mut child = Command::new(cmd[0])
+        let mut child = crate::sys::command(cmd[0])
             .args(&cmd[1..])
             .current_dir(root)
             .stdin(Stdio::piped())

@@ -13,7 +13,7 @@ use egui::{pos2, vec2, Align2, Id, Rect, Ui};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -83,9 +83,26 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+#[cfg(not(windows))]
 fn control_path() -> String {
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     format!("{dir}/cid-ssh-%C")
+}
+
+/// La orden que atraviesa un proxy: `nc` o, en Windows sin él, el `connect`
+/// que trae Git.
+fn proxy_command(kind: &str, hp: &str) -> String {
+    if cfg!(windows) && !crate::sys::have("nc") {
+        if let Some(c) = crate::sys::which("connect") {
+            let flag = match kind {
+                "5" => "-S",
+                "4" => "-4 -S",
+                _ => "-H",
+            };
+            return format!("\"{}\" {flag} {hp} %h %p", c.display());
+        }
+    }
+    format!("nc -X {kind} -x {hp} %h %p")
 }
 
 impl RemoteConn {
@@ -99,16 +116,13 @@ impl RemoteConn {
 
     /// Las opciones de ssh para conectar así (sin la máquina).
     pub fn ssh_args(&self, batch: bool) -> Vec<String> {
-        let mut a: Vec<String> = vec![
-            "-o".into(),
-            "ControlMaster=auto".into(),
-            "-o".into(),
-            format!("ControlPath={}", control_path()),
-            "-o".into(),
-            "ControlPersist=600".into(),
-            "-o".into(),
-            "ServerAliveInterval=30".into(),
-        ];
+        // La conexión maestra: el ssh de Windows no la tiene (allí cada
+        // orden se autentica otra vez, con la clave o el agente).
+        #[cfg(not(windows))]
+        let mut a: Vec<String> = vec!["-o".into(), "ControlMaster=auto".into(), "-o".into(), format!("ControlPath={}", control_path()), "-o".into(), "ControlPersist=600".into()];
+        #[cfg(windows)]
+        let mut a: Vec<String> = Vec::new();
+        a.extend(["-o".into(), "ServerAliveInterval=30".into()]);
         if batch {
             a.extend(["-o".into(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=15".into()]);
         }
@@ -123,11 +137,11 @@ impl RemoteConn {
             "proxy" if !self.proxy.trim().is_empty() => {
                 let p = self.proxy.trim();
                 let cmd = if let Some(hp) = p.strip_prefix("socks5://").or_else(|| p.strip_prefix("socks://")) {
-                    format!("nc -X 5 -x {hp} %h %p")
+                    proxy_command("5", hp)
                 } else if let Some(hp) = p.strip_prefix("socks4://") {
-                    format!("nc -X 4 -x {hp} %h %p")
+                    proxy_command("4", hp)
                 } else if let Some(hp) = p.strip_prefix("http://") {
-                    format!("nc -X connect -x {} %h %p", hp.trim_end_matches('/'))
+                    proxy_command("connect", hp.trim_end_matches('/'))
                 } else {
                     p.to_string()
                 };
@@ -140,7 +154,7 @@ impl RemoteConn {
 
     /// Ejecuta una orden allí y devuelve su salida.
     fn run(&self, cmd: &str, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-        let mut c = Command::new("ssh");
+        let mut c = crate::sys::command("ssh");
         c.args(self.ssh_args(true)).arg(&self.host).arg("--").arg(cmd);
         c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| format!("ssh: {e}"))?;
@@ -185,8 +199,8 @@ impl RemoteConn {
 
 /// Los `Host` de ~/.ssh/config (sin comodines).
 pub fn ssh_config_hosts() -> Vec<String> {
-    let Some(home) = crate::fsutil::home() else { return vec![] };
-    let Ok(text) = std::fs::read_to_string(PathBuf::from(home).join(".ssh/config")) else { return vec![] };
+    let Some(home) = crate::sys::home() else { return vec![] };
+    let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config")) else { return vec![] };
     let mut out = Vec::new();
     for l in text.lines() {
         let l = l.trim();
@@ -202,10 +216,7 @@ pub fn ssh_config_hosts() -> Vec<String> {
 
 /// Dónde se guarda la copia local de un fichero remoto.
 fn cache_path(conn: &RemoteConn, path: &str) -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = crate::sys::cache_base().unwrap_or_else(std::env::temp_dir);
     let host: String = conn.host.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     // Solo los componentes normales: un nombre con «..» que mande el servidor
     // no puede sacar la copia de su carpeta.
@@ -564,9 +575,12 @@ mod tests {
         assert!(a.contains("-p 2222") && a.contains("-J a@b,c") && a.contains("BatchMode=yes"));
         c.mode = "proxy".into();
         c.proxy = "socks5://10.0.0.1:1080".into();
-        assert!(c.ssh_args(false).join(" ").contains("ProxyCommand=nc -X 5 -x 10.0.0.1:1080 %h %p"));
-        c.proxy = "http://proxy:3128/".into();
-        assert!(c.ssh_args(false).join(" ").contains("nc -X connect -x proxy:3128 %h %p"));
+        // En Windows sin `nc` se usa el `connect` de Git.
+        if !cfg!(windows) {
+            assert!(c.ssh_args(false).join(" ").contains("ProxyCommand=nc -X 5 -x 10.0.0.1:1080 %h %p"));
+            c.proxy = "http://proxy:3128/".into();
+            assert!(c.ssh_args(false).join(" ").contains("nc -X connect -x proxy:3128 %h %p"));
+        }
         assert_eq!(parent("/home/ana/x"), "/home/ana");
         assert_eq!(parent("/home"), "/");
         assert_eq!(quote("it's"), "'it'\\''s'");

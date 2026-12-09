@@ -241,12 +241,7 @@ fn rgb(n: u32) -> Color32 {
 }
 
 pub fn stamp_human() -> String {
-    std::process::Command::new("date")
-        .arg("+%Y-%m-%d %H:%M")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+    crate::sys::date("%Y-%m-%d %H:%M", None)
 }
 
 /// El texto de una nota. Si no es UTF-8 (una exportada de otro programa) se
@@ -925,8 +920,8 @@ impl NoteView {
                 }
             }
             Cmd::Date | Cmd::Time => {
-                let fmt = if matches!(cmd, Cmd::Date) { "+%d/%m/%Y" } else { "+%H:%M" };
-                let s = std::process::Command::new("date").arg(fmt).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                let fmt = if matches!(cmd, Cmd::Date) { "%d/%m/%Y" } else { "%H:%M" };
+                let s = crate::sys::date(fmt, None);
                 self.insert_text(&s);
             }
             Cmd::Rule => self.insert_fragment(vec![Block::Rule, Block::Text(Para::new(Kind::P))]),
@@ -1017,7 +1012,7 @@ impl NoteView {
     fn texture(&mut self, ctx: &egui::Context, src: &str) -> Option<(egui::TextureId, [usize; 2])> {
         if !self.textures.contains_key(src) {
             let base = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let p = if src.starts_with("file://") { PathBuf::from(&src[7..]) } else { base.join(src) };
+            let p = crate::sys::path_of_url(src).unwrap_or_else(|| base.join(src));
             let loaded = image::open(&p).ok().map(|img| {
                 let img = img.to_rgba8();
                 let size = [img.width() as usize, img.height() as usize];
@@ -2330,7 +2325,7 @@ impl App {
                 }
             }
             Cmd::Paste => {
-                let text = std::process::Command::new("wl-paste").arg("--no-newline").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                let text = crate::sys::clip_text();
                 self.note_paste(nv, text);
             }
             Cmd::AskLink => {
@@ -2338,7 +2333,7 @@ impl App {
                 self.dialog = Some(crate::dialogs::Dialog::prompt(&tr("Dirección del vínculo"), current, crate::dialogs::PromptKind::NoteLink));
             }
             Cmd::AskImage => {
-                let dir = std::env::var_os("HOME").map(PathBuf::from).map(|h| if h.join("Imágenes").is_dir() { h.join("Imágenes") } else if h.join("Pictures").is_dir() { h.join("Pictures") } else { h }).unwrap_or_default();
+                let dir = crate::sys::home().map(|h| if h.join("Imágenes").is_dir() { h.join("Imágenes") } else if h.join("Pictures").is_dir() { h.join("Pictures") } else { h }).unwrap_or_default();
                 self.dialog = Some(crate::dialogs::Dialog::file(crate::dialogs::FileMode::Image, dir, String::new()));
             }
             Cmd::ImageFile(p) => {
@@ -2473,8 +2468,8 @@ impl App {
 
     /// Una imagen pegada de una web: se baja con curl (o se copia si es local).
     fn note_fetch_image(&mut self, nv: &NoteView, src: &str) -> Option<String> {
-        if let Some(p) = src.strip_prefix("file://") {
-            return self.note_store_image(nv, Path::new(p));
+        if let Some(p) = crate::sys::path_of_url(src) {
+            return self.note_store_image(nv, &p);
         }
         if !(src.starts_with("http://") || src.starts_with("https://")) {
             return None;
@@ -2492,7 +2487,7 @@ impl App {
         }
         // -g: los corchetes y llaves de la dirección no son rangos para curl
         // (una dirección con «[1-99999999]» pediría millones de ficheros).
-        let ok = std::process::Command::new("curl")
+        let ok = crate::sys::command("curl")
             .args(["-fsSLg", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-filesize", "33554432", "--max-time", "8", "-o"])
             .arg(&file)
             .arg("--")

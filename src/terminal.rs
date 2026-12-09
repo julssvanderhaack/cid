@@ -82,13 +82,22 @@ impl TermPane {
         let mut env = HashMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
-        let options = tty::Options {
+        // En Windows los argumentos van en una sola línea: entre comillas los
+        // de un programa (ssh…), tal cual la orden que se le da a `cmd`.
+        #[cfg(windows)]
+        let escape = command.as_ref().is_some_and(|(p, _)| !p.eq_ignore_ascii_case("cmd"));
+        #[allow(unused_mut)]
+        let mut options = tty::Options {
             shell: command.map(|(p, a)| tty::Shell::new(p, a)),
             working_directory: Some(cwd.to_path_buf()),
             drain_on_exit: false,
             env,
             ..Default::default()
         };
+        #[cfg(windows)]
+        {
+            options.escape_args = escape;
+        }
         let ws = WindowSize { num_lines: lines as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 };
         let pty = tty::new(&options, ws, 0)?;
         let config = Config { scrolling_history: 10_000, ..Default::default() };

@@ -800,6 +800,7 @@ const EN: &[(&str, &str)] = &[
     ("Página {}…", "Page {}…"), ("No se pudo leer la imagen: {}", "Could not read the image: {}"), ("no se pudo leer", "could not be read"),
     ("hace falta poppler (pdfinfo y pdftoppm) para ver los PDF", "poppler (pdfinfo and pdftoppm) is needed to view PDFs"),
     ("No se pudo abrir el PDF: {}", "Could not open the PDF: {}"), ("Nada que mostrar", "Nothing to show"), ("imagen", "image"),
+    ("Copiar el vínculo", "Copy link"), ("Copiar la imagen", "Copy picture"), ("Imagen copiada", "Picture copied"),
 ];
 
 #[cfg(test)]

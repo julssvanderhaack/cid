@@ -77,6 +77,7 @@ mod testrun;
 mod terminal;
 mod theme;
 mod tools;
+mod viewsel;
 mod widgets;
 
 

@@ -82,7 +82,7 @@ ruta en `CID_JS_DEBUG`).
   panel de pestañas de la barra lateral, ni con un solo fichero (entonces el
   `+` de nuevo archivo va en la barra de arriba).
   Las pestañas se **arrastran** para cambiarlas de sitio.
-- **Varias ventanas**, como SkyTermX (`Ctrl+Alt+N` o «Ventana nueva» en el
+- **Varias ventanas**,(`Ctrl+Alt+N` o «Ventana nueva» en el
   menú): cada una con sus pestañas, su carpeta, su terminal y su panel de
   Claude. Una pestaña se lleva a otra ventana arrastrándola fuera de la suya
   (si no la sueltas sobre otra ventana de Cid, se abre una nueva con ella) o

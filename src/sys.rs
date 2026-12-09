@@ -414,8 +414,13 @@ pub fn date(fmt: &str, at: Option<i64>) -> String {
     #[cfg(not(windows))]
     {
         let mut c = Command::new("date");
+        // GNU (Linux) quiere `-d @segundos`; BSD (macOS), `-r segundos`.
         if let Some(secs) = at {
-            c.args(["-d", &format!("@{secs}")]);
+            if cfg!(target_os = "macos") {
+                c.args(["-r", &secs.to_string()]);
+            } else {
+                c.args(["-d", &format!("@{secs}")]);
+            }
         }
         c.arg(format!("+{fmt}")).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
     }

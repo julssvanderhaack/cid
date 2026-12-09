@@ -1,6 +1,6 @@
 //! Coloreado de sintaxis con las gramáticas de Sublime Text (syntect, más las
 //! de bat con two-face: unos 200 lenguajes). Cada trozo sale con una clase
-//! (palabra clave, tipo, cadena...) como en core/syntax.c de SkyTermX; el
+//! (palabra clave, tipo, cadena...); el
 //! color de cada clase lo pone el tema al dibujar.
 //!
 //! Las líneas se analizan en orden, guardando el estado en el que empieza

@@ -22,6 +22,8 @@ temas propios y todos los de Omarchy.
 | **Notas** al estilo de OneNote, en carpetas: tipografías, colores, tareas, tablas e imágenes. | **Agenda**: eventos con su franja, de todo el día o de varios días, y su nota. |
 | ![Ajustes: el desplegable de temas](docs/capturas/temas.png) | ![El editor con un tema claro](docs/capturas/tema-claro.png) |
 | **Ajustes** por páginas; los temas de Omarchy, cada uno con sus colores. | **Temas claros y oscuros**; los colores de las pestañas, a tu gusto. |
+| ![El panel de pruebas con lo que salió de cada una](docs/capturas/pruebas.png) | ![Ajustes: el desplegable de los botones de la ventana](docs/capturas/botones.png) |
+| **Pruebas** de todo el proyecto (Rust, Python, Go, JavaScript): todas, las que fallaron o una sola, con ✓ y ✗. | **Botones de la ventana** en el estilo que prefieras, cada uno con su muestra. |
 
 ## Instalar
 
@@ -29,8 +31,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.6.1-linux-x86_64.tar.gz
-cd cid-0.6.1-linux-x86_64
+tar xf cid-0.6.2-linux-x86_64.tar.gz
+cd cid-0.6.2-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -209,7 +211,7 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   previa junto al Markdown / HTML, que va a la parte donde está el cursor
   (se quita en Ajustes). Un clic en un lado le da el teclado; la raya del
   medio se arrastra.
-- **Comparador**, como el DiffCompare de SkyTermX, con los colores de la
+- **Comparador**, con los colores de la
   sintaxis como en el editor: lado a lado o unificado,
   las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
   cambio (`N` / `P`, `F7` / `F8`), las marcas en la barra de desplazamiento y
@@ -282,17 +284,19 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
   `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
   salida; `Ctrl+clic` los abre.
-- **Botones de la ventana** como en SkyTermX: los de Windows 11, Windows
-  clásico, el semáforo de macOS, GNOME, GNOME SkyTermX (el de serie) o KDE
-  (Ajustes → Apariencia, con `‹` y `›` y una muestra del elegido).
+- **Botones de la ventana** en el estilo que se elija (Ajustes → Apariencia,
+  en un desplegable con una muestra de cada uno): GNOME en caja (el de
+  serie), Cid, Windows 11, Windows clásico, macOS, Windows XP, GNOME, KDE u
+  Omarchy.
 - **Un solo Cid**: lanzarlo otra vez (`cid carpeta`, `cid fichero`) abre lo
   pedido en el que ya está abierto, en una ventana o en una pestaña; `cid
   --new` arranca uno aparte. La ventana principal vuelve a nacer donde
   estaba la última vez.
-- **Temas**: CWP, Roadster y Catppuccin Latte, con los mismos colores que en
-  SkyTermX, y todos los de Omarchy (los de `~/.config/omarchy/themes` y los
-  del sistema, de su `colors.toml`). Se eligen en un desplegable en Ajustes,
-  cada uno con sus colores, como en SkyTermX.
+- **Temas**: Tokyo Night, Catppuccin (Mocha y Latte), Gruvbox, Nord,
+  Everforest, Matte Black, Indra (claro y oscuro), CWP, Cobalt2, Roadster…, y
+  todos los de Omarchy (los de `~/.config/omarchy/themes` y los del sistema,
+  de su `colors.toml`). Se eligen en un desplegable en Ajustes, cada uno con
+  sus colores.
 - **Barra de arriba**: el menú Cid (archivos, imprimir, comparar, SSH,
   ajustes) y a su lado **Edición** (líneas, mayúsculas, sangría, plegar,
   macros, tareas, depurar); luego guardar, deshacer, rehacer, ajustar, vista
@@ -560,7 +564,7 @@ En la terminal, `Ctrl+C` copia si hay algo seleccionado y si no interrumpe;
 ## Ajustes
 
 Se guardan al momento en `~/.config/cid/settings.toml` y se organizan en
-cinco páginas, como en SkyTermX. El campo **Buscar en Ajustes** (arriba a la
+cinco páginas. El campo **Buscar en Ajustes** (arriba a la
 derecha, o `Ctrl+F` con Ajustes abierto) encuentra cualquier opción, en
 español o en inglés: un clic lleva a ella y la ilumina.
 

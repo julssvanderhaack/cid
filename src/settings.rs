@@ -102,7 +102,7 @@ pub struct Settings {
     pub toolbar_style: String,
     /// El logo de arriba a la izquierda: "both", "icon" o "text".
     pub logo_style: String,
-    /// Los botones de la ventana, como en SkyTermX: "windows", "classic", "macos", "gnome", "gnome_skytermx" o "kde".
+    /// Los botones de la ventana: "gnome_caja", "cid", "windows", "classic", "macos", "winxp", "gnome", "kde" u "omarchy".
     pub window_buttons: String,
     /// El de la 0.6 (cid, gnome, kde, win11, winxp, omarchy): se pasa a `window_buttons` al leerlo.
     #[serde(skip_serializing)]
@@ -177,7 +177,7 @@ impl Default for Settings {
             notes: true,
             toolbar_style: "icon".into(),
             logo_style: "both".into(),
-            window_buttons: "gnome_skytermx".into(),
+            window_buttons: "gnome_caja".into(),
             win_buttons: String::new(),
             f11_mode: "window".into(),
             f11_agent: true,

@@ -1,7 +1,6 @@
 //! El texto de un fichero abierto: una cuerda (rope) para insertar y borrar
 //! rápido en cualquier sitio, deshacer y rehacer por pasos, y el historial de
-//! cambios por línea como el de Notepad++ (portado de core/textbuf.c de
-//! SkyTermX): cada línea recuerda el cambio que la tocó por última vez.
+//! cambios por línea como el de Notepad++: cada línea recuerda el cambio que la tocó por última vez.
 //!
 //! Las posiciones son índices de carácter en todo el texto. Dentro, las
 //! líneas se separan siempre con '\n'; el salto del fichero se repone al

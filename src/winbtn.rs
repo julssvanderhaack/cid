@@ -1,9 +1,8 @@
 //! Los botones de la ventana (minimizar, maximizar o restaurar, cerrar) al
-//! final de la barra de arriba, como los de SkyTermX (su ui/draw_winbtn.c), en
-//! el estilo elegido en Ajustes → Apariencia: los de Windows 11, los de Windows
+//! final de la barra de arriba, en el estilo elegido en Ajustes → Apariencia: los de Windows 11, los de Windows
 //! clásico (inspirados en los de XP, con los colores del tema), el semáforo de
 //! macOS, los círculos de GNOME, sus signos solos y con el ratón encima en una
-//! caja de color («GNOME SkyTermX», el de serie) o los de KDE (Breeze). Y
+//! caja de color («GNOME en caja», el de serie) o los de KDE (Breeze). Y
 //! los de antes de Cid: el suyo (un fondo redondeado), el azul de Windows XP y
 //! el de Omarchy (planos, con el borde de la ventana activa de Hyprland).
 
@@ -17,16 +16,16 @@ pub enum Style {
     Classic,
     MacOs,
     Gnome,
-    GnomeSky,
+    GnomeBox,
     Kde,
     Cid,
     WinXp,
     Omarchy,
 }
 
-/// Cada estilo, su clave en settings.toml (las de SkyTermX) y su nombre.
+/// Cada estilo, su clave en settings.toml y su nombre.
 pub const STYLES: [(Style, &str, &str); 9] = [
-    (Style::GnomeSky, "gnome_skytermx", "GNOME SkyTermX"),
+    (Style::GnomeBox, "gnome_caja", "GNOME en caja"),
     (Style::Cid, "cid", "Cid"),
     (Style::Windows, "windows", "Windows"),
     (Style::Classic, "classic", "Windows clásico"),
@@ -41,15 +40,15 @@ pub const STYLES: [(Style, &str, &str); 9] = [
 pub fn from_old_key(key: &str) -> &'static str {
     match key {
         "win11" => "windows",
-        "cid" | "gnome" | "kde" | "winxp" | "omarchy" => STYLES.iter().find(|(_, k, _)| *k == key).map(|x| x.1).unwrap_or("gnome_skytermx"),
-        _ => "gnome_skytermx",
+        "cid" | "gnome" | "kde" | "winxp" | "omarchy" => STYLES.iter().find(|(_, k, _)| *k == key).map(|x| x.1).unwrap_or("gnome_caja"),
+        _ => "gnome_caja",
     }
 }
 
 impl Style {
     /// El de esa clave; con una que no es ninguna, el de serie.
     pub fn from_key(key: &str) -> Style {
-        STYLES.iter().find(|(_, k, _)| *k == key).map(|(s, _, _)| *s).unwrap_or(Style::GnomeSky)
+        STYLES.iter().find(|(_, k, _)| *k == key).map(|(s, _, _)| *s).unwrap_or(Style::GnomeBox)
     }
 
     pub fn index(self) -> usize {
@@ -68,7 +67,7 @@ impl Style {
             Style::Classic => (23.0, 6.0),
             Style::MacOs => (20.0, 10.0),
             Style::Gnome => (34.0, 4.0),
-            Style::GnomeSky => (30.0, 2.0),
+            Style::GnomeBox => (30.0, 2.0),
             Style::Kde => (28.0, 4.0),
             Style::Cid => (34.0, 4.0),
             Style::WinXp => (24.0, 6.0),
@@ -152,7 +151,7 @@ fn draw(p: &Painter, style: Style, t: &Theme, rect: Rect, b: Btn, hover: bool, g
             p.circle_filled(c, 12.0, alpha(t.fg, if hover { 56.0 / 255.0 } else { 28.0 / 255.0 }));
             gnome_sign(p, c, b, maximized, t.fg);
         }
-        Style::GnomeSky => draw_gnome_sky(p, t, rect, b, hover, maximized),
+        Style::GnomeBox => draw_gnome_box(p, t, rect, b, hover, maximized),
         Style::Kde => draw_kde(p, t, rect, b, hover, maximized),
         Style::Cid => {
             // Un fondo redondeado al pasar, rojo en cerrar.
@@ -392,11 +391,11 @@ fn gnome_sign(p: &Painter, c: Pos2, b: Btn, maximized: bool, color: Color32) {
     }
 }
 
-/// GNOME SkyTermX: los signos de GNOME solos y, con el ratón encima, en una
+/// GNOME en caja: los signos de GNOME solos y, con el ratón encima, en una
 /// caja cuadrada de esquinas redondeadas: la de cerrar roja, la de maximizar
 /// amarilla, la de restaurar naranja (entre su rojo y su amarillo) y la de
 /// minimizar celeste (su cian brillante). El signo, en lo que se lee sobre ella.
-fn draw_gnome_sky(p: &Painter, t: &Theme, rect: Rect, b: Btn, hover: bool, maximized: bool) {
+fn draw_gnome_box(p: &Painter, t: &Theme, rect: Rect, b: Btn, hover: bool, maximized: bool) {
     let c = rect.center();
     let mut sign = t.fg;
     if hover {
@@ -449,10 +448,10 @@ mod tests {
 
     #[test]
     fn estilos() {
-        // Las claves de SkyTermX; una desconocida, el de serie.
+        // Las claves; una desconocida, el de serie.
         assert_eq!(Style::from_key("classic"), Style::Classic);
-        assert_eq!(Style::from_key("gnome_skytermx"), Style::GnomeSky);
-        assert_eq!(Style::from_key("otra"), Style::GnomeSky);
+        assert_eq!(Style::from_key("gnome_caja"), Style::GnomeBox);
+        assert_eq!(Style::from_key("otra"), Style::GnomeBox);
         for (s, key, _) in STYLES {
             assert_eq!(Style::from_key(key), s);
             assert_eq!(STYLES[s.index()].1, key);
@@ -461,7 +460,7 @@ mod tests {
         assert_eq!(from_old_key("win11"), "windows");
         assert_eq!(from_old_key("winxp"), "winxp");
         assert_eq!(from_old_key("omarchy"), "omarchy");
-        assert_eq!(from_old_key("rara"), "gnome_skytermx");
+        assert_eq!(from_old_key("rara"), "gnome_caja");
         // macOS: cerrar, minimizar, maximizar.
         assert_eq!(Style::MacOs.order(), [Btn::Close, Btn::Minimize, Btn::Maximize]);
         assert_eq!(Style::Windows.width(), 120.0);

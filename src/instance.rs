@@ -1,4 +1,4 @@
-//! Un solo Cid, como SkyTermX: lanzarlo otra vez no arranca otro programa,
+//! Un solo Cid: lanzarlo otra vez no arranca otro programa,
 //! sino que le pide al que ya está abierto una ventana (o una pestaña) con lo
 //! que se le pasa. El que está abierto escucha en un puerto de esta máquina
 //! (127.0.0.1) y deja el puerto y una clave en `instance.json`, en la carpeta

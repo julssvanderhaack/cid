@@ -1,4 +1,4 @@
-//! Los temas: los mismos tokens de color que SkyTermX (core/theme.c), de los
+//! Los temas: unos tokens de color, de los
 //! que salen la interfaz, el coloreado de sintaxis y los colores ANSI de la
 //! terminal.
 
@@ -134,7 +134,7 @@ fn tokens(name: &'static str, light: bool, t: [u32; 14], ansi: Option<[u32; 16]>
     th
 }
 
-/// Un tema a partir de una paleta de terminal (seed_theme de SkyTermX).
+/// Un tema a partir de una paleta de terminal.
 fn seed(name: &'static str, light: bool, background: u32, foreground: u32, accent: u32, ansi: [u32; 16]) -> Theme {
     let (bgc, fgc) = (rgb(background), rgb(foreground));
     let a = ansi.map(rgb);
@@ -160,8 +160,8 @@ fn seed(name: &'static str, light: bool, background: u32, foreground: u32, accen
     }
 }
 
-/// Los temas de SkyTermX (core/theme.c), en su orden: los de su
-/// especificación, los dos de Indra y CWP con todos sus tokens, y detrás los
+/// Los temas de serie, en su orden: los que tienen todos sus tokens
+/// (Tokyo Night, Catppuccin, los dos de Indra, CWP…), y detrás los
 /// que salen de una paleta de terminal (Cobalt2 y los de Omarchy).
 pub fn builtin() -> Vec<Theme> {
     let mut v = vec![
@@ -237,8 +237,8 @@ pub fn builtin() -> Vec<Theme> {
     v
 }
 
-/// Las paletas de terminal de SkyTermX (nombre, si es claro, fondo, texto,
-/// acento y los 16 ANSI); de dónde viene cada una, en su core/theme.c.
+/// Las paletas de terminal (nombre, si es claro, fondo, texto, acento y los
+/// 16 ANSI).
 #[rustfmt::skip]
 const SEEDS: &[(&str, bool, u32, u32, u32, [u32; 16])] = &[
     ("Amber Console", false, 0x100600, 0xff6b08, 0xffa86d,

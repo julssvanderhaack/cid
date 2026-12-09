@@ -1,4 +1,4 @@
-//! El dibujo de la ventana, con el aspecto de SkyTermX: la barra de arriba a
+//! El dibujo de la ventana: la barra de arriba a
 //! todo lo ancho (el logo con su menú, guardar/deshacer/rehacer, F11 y
 //! minimizar/maximizar/cerrar), la fila de pestañas, el riel y la barra
 //! lateral (explorador, pestañas, navegar, esqueletos y Buscar), el editor o
@@ -409,7 +409,7 @@ impl App {
             self.menu = Some(self.logo_menu(pos2(logo.left(), bar.bottom() + 2.0)));
         }
 
-        // A la derecha: minimizar, maximizar y cerrar, en el estilo elegido (como SkyTermX).
+        // A la derecha: minimizar, maximizar y cerrar, en el estilo elegido.
         let style = crate::winbtn::Style::from_key(&self.settings.window_buttons);
         let (left, pressed) = crate::winbtn::window_buttons(ui, bar, style, t, maximized);
         match pressed {
@@ -1828,7 +1828,7 @@ impl App {
         // El estado primero; la orden, cortada antes del botón.
         let tp = ui.painter_at(Rect::from_min_max(bar.min, pos2(br.left() - 10.0, bar.bottom())));
         let r = tp.text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &state, ui_font(s * 0.92), color);
-        tp.text(pos2(r.right() + 14.0, bar.center().y), Align2::LEFT_CENTER, self.output.cmd.replace('\n', " "), ui_font(s * 0.92), t.muted);
+        tp.text(pos2(r.right() + 14.0, bar.center().y), Align2::LEFT_CENTER, short_cmd(&self.output.cmd), ui_font(s * 0.92), t.muted);
         if self.output.running {
             if outline_button(ui, br, Id::unique("task-stop"), "Detener", lk, true).clicked() {
                 self.stop_task();
@@ -2223,6 +2223,15 @@ impl App {
         };
         let text = elide(&p, &text, ui_font(s), avail);
         p.text(pos2(x, y), Align2::LEFT_CENTER, text, ui_font(s), color);
+    }
+}
+
+/// Una orden en una línea, con ~ en lugar de la carpeta personal.
+fn short_cmd(cmd: &str) -> String {
+    let one = cmd.replace('\n', " ");
+    match crate::fsutil::home_var() {
+        Ok(home) if home.len() > 1 => one.replace(&format!("'{home}/"), "'~/").replace(&format!("'{home}'"), "'~'").replace(&format!(" {home}/"), " ~/"),
+        _ => one,
     }
 }
 

@@ -144,6 +144,9 @@ pub struct AgentState {
     tz: Option<i64>,
     /// Ficheros soltados en el panel: van con el próximo mensaje.
     pub attached: Vec<PathBuf>,
+    /// Imágenes pegadas del portapapeles: (nombre, tipo, bytes); van con el próximo mensaje.
+    pub pasted: Vec<(String, String, Vec<u8>)>,
+    pasted_n: usize,
     /// Lo que mide de alto el texto que se está escribiendo (la caja crece
     /// con él hasta un tope y, a partir de ahí, se desplaza por dentro).
     input_h: f32,
@@ -446,6 +449,19 @@ fn load_models() -> Vec<(String, String, String)> {
         for (id, n) in [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")] {
             out.push((id.into(), n.into(), String::new()));
         }
+    }
+    out
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
 }
@@ -863,6 +879,32 @@ impl App {
         a.focus_input = true;
     }
 
+    /// Si el portapapeles trae una imagen (y no texto), se adjunta al mensaje.
+    /// Devuelve true si la ha cogido.
+    fn paste_image_to_agent(&mut self, from_event: bool) -> bool {
+        let types = crate::sys::clip_types();
+        let has_text = types.iter().any(|t| t.starts_with("text/plain") || t == "UTF8_STRING" || t == "STRING");
+        let Some(mime) = types.iter().find(|t| matches!(t.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")).cloned() else { return false };
+        if has_text && !from_event {
+            return false;
+        }
+        let Some(bytes) = crate::sys::clip(&mime) else { return false };
+        if bytes.len() > 20 * 1024 * 1024 {
+            return false;
+        }
+        let ext = match mime.as_str() {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let a = &mut self.agent;
+        a.pasted_n += 1;
+        a.pasted.push((format!("imagen-{}.{ext}", a.pasted_n), mime, bytes));
+        a.focus_input = true;
+        true
+    }
+
     /// Lanza la CLI, que se queda leyendo mensajes por su entrada.
     fn start_agent(&mut self, key: &(String, String, String), ctx: &egui::Context) -> bool {
         let Some(cli) = find_cli(&key.2) else {
@@ -931,13 +973,14 @@ impl App {
     /// que contesta.
     pub fn send_to_agent(&mut self, ctx: &egui::Context) {
         let mut text = self.agent.input.trim().to_string();
-        if (text.is_empty() && self.agent.attached.is_empty()) || self.agent.running {
+        if (text.is_empty() && self.agent.attached.is_empty() && self.agent.pasted.is_empty()) || self.agent.running {
             return;
         }
         self.agent.input.clear();
         let attached = std::mem::take(&mut self.agent.attached);
+        let pasted = std::mem::take(&mut self.agent.pasted);
         if text.is_empty() {
-            text = tr("Mira estos ficheros.").into_owned();
+            text = if attached.is_empty() { tr("Mira esta imagen.").into_owned() } else { tr("Mira estos ficheros.").into_owned() };
         }
         // El contexto: el fichero activo y lo elegido, y los ficheros adjuntos.
         // Va todo en el primer párrafo (ver `strip_context`).
@@ -961,6 +1004,10 @@ impl App {
             let names: Vec<String> = attached.iter().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).collect();
             shown = format!("{text}\n[{}]", names.join(", "));
         }
+        if !pasted.is_empty() {
+            let names: Vec<&str> = pasted.iter().map(|p| p.0.as_str()).collect();
+            shown = format!("{shown}\n[{}]", names.join(", "));
+        }
         let prompt = if context.is_empty() { text.clone() } else { format!("[Cid] {}\n\n{text}", context.join("\n")) };
         self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
         // La CLI sigue viva de un mensaje al siguiente; si han cambiado el
@@ -974,7 +1021,14 @@ impl App {
             return;
         }
         let a = &mut self.agent;
-        if !a.write_line(&json!({"type": "user", "message": {"role": "user", "content": prompt}})) {
+        let content = if pasted.is_empty() {
+            json!(prompt)
+        } else {
+            let mut blocks: Vec<Value> = pasted.iter().map(|(_, mime, bytes)| json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64(bytes)}})).collect();
+            blocks.push(json!({"type": "text", "text": prompt}));
+            Value::Array(blocks)
+        };
+        if !a.write_line(&json!({"type": "user", "message": {"role": "user", "content": content}})) {
             a.kill();
             a.msgs.push(Msg { role: Role::Error, text: tr("No se pudo hablar con Claude Code").into_owned(), streaming: false });
             return;
@@ -1049,7 +1103,7 @@ impl App {
         let input_h = (self.agent.input_h + pad * 2.0).clamp(min_h, max_h).min((body.height() - 34.0 - 80.0).max(s * 3.0)).round();
         let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - 34.0), pos2(body.right() - 10.0, body.bottom() - 34.0));
         // Encima, los ficheros adjuntos (soltados en el panel).
-        let chips_h = if self.agent.attached.is_empty() { 0.0 } else { (s * 2.1).round() };
+        let chips_h = if self.agent.attached.is_empty() && self.agent.pasted.is_empty() { 0.0 } else { (s * 2.1).round() };
         let chips = Rect::from_min_max(pos2(input.left(), input.top() - chips_h), pos2(input.right(), input.top() - 4.0));
         let list = Rect::from_min_max(body.min, pos2(body.right(), chips.top() - 8.0));
         self.agent_messages(ui, list, lk);
@@ -1075,6 +1129,17 @@ impl App {
         v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.border);
         v.widgets.active.bg_stroke = egui::Stroke::new(1.0, t.accent);
         v.selection.stroke = egui::Stroke::new(1.0, t.accent);
+        if has_focus {
+            let (img_ev, paste_key) = child.input(|i| {
+                (
+                    i.events.iter().any(|e| matches!(e, egui::Event::PasteImage(_))),
+                    i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command)),
+                )
+            });
+            if (img_ev || paste_key) && self.paste_image_to_agent(img_ev) {
+                child.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::PasteImage(_))));
+            }
+        }
         let send = has_focus && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let hint = if self.agent.running { tr("Claude está trabajando…") } else { tr("Pregunta o pide algo a Claude (Enter envía, Shift+Enter: otra línea)") };
         let text = &mut self.agent.input;
@@ -1111,6 +1176,11 @@ impl App {
             Some(n) => format!("{} {n}", tr("Con")),
             None => tr("Sin fichero").into_owned(),
         };
+        // El nombre largo se acorta para no quedar debajo de Enviar (y del coste).
+        let cost_w = if self.agent.cost > 0.0 { 70.0 } else { 0.0 };
+        let side = (s * 1.15).round() + 8.0;
+        let ctx_room = (row.width() - 90.0 - cost_w - 12.0 - side).max(40.0);
+        let ctx_label = crate::widgets::elide(&p, &ctx_label, ui_font(s), ctx_room);
         if checkbox(ui, row.left_top(), row.height(), Id::unique("agent-ctx"), &ctx_label, &mut ctxv, lk).0 {
             self.settings.agent_context = ctxv;
             self.settings.save();
@@ -1120,7 +1190,7 @@ impl App {
             if outline_button(ui, br, Id::unique("agent-stop"), "Parar", lk, false).clicked() {
                 self.stop_agent();
             }
-        } else if outline_button(ui, br, Id::unique("agent-send"), "Enviar", lk, !self.agent.input.trim().is_empty() || !self.agent.attached.is_empty()).clicked() {
+        } else if outline_button(ui, br, Id::unique("agent-send"), "Enviar", lk, !self.agent.input.trim().is_empty() || !self.agent.attached.is_empty() || !self.agent.pasted.is_empty()).clicked() {
             let ctx = ui.ctx().clone();
             self.send_to_agent(&ctx);
         }
@@ -1137,9 +1207,16 @@ impl App {
         let font = ui_font(s * 0.9);
         let mut x = row.left();
         let mut remove = None;
-        let n = self.agent.attached.len();
-        for (i, path) in self.agent.attached.iter().enumerate() {
-            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let na = self.agent.attached.len();
+        let n = na + self.agent.pasted.len();
+        for i in 0..n {
+            let (name, full) = if i < na {
+                let path = &self.agent.attached[i];
+                (path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), path.to_string_lossy().into_owned())
+            } else {
+                let n = self.agent.pasted[i - na].0.clone();
+                (n.clone(), n)
+            };
             let name = crate::widgets::elide(&p, &name, font.clone(), 180.0);
             let w = text_w(&p, &name, font.clone()) + 34.0;
             // Los que no caben se cuentan al final.
@@ -1161,10 +1238,14 @@ impl App {
             if c.clicked() {
                 remove = Some(i);
             }
-            c.on_hover_text(path.to_string_lossy());
+            c.on_hover_text(full);
         }
         if let Some(i) = remove {
-            self.agent.attached.remove(i);
+            if i < na {
+                self.agent.attached.remove(i);
+            } else {
+                self.agent.pasted.remove(i - na);
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-//! El comparador de textos, al estilo del DiffCompare de SkyTermX: dos textos
+//! El comparador de textos: dos textos
 //! lado a lado (o unificados, como git), con lo borrado en rojo, lo añadido
 //! en verde y, en las líneas cambiadas, las palabras que cambian resaltadas;
 //! «solo cambios» esconde lo igual, las flechas saltan de cambio en cambio y

@@ -1,5 +1,5 @@
-//! Las piezas de la interfaz, dibujadas a mano con los colores del tema como
-//! hace SkyTermX: botones, cajas de texto, casillas e iconos de línea.
+//! Las piezas de la interfaz, dibujadas a mano con los colores del tema:
+//! botones, cajas de texto, casillas e iconos de línea.
 
 use crate::theme::{mix, Theme};
 use egui::{pos2, vec2, Align2, Color32, FontFamily, FontId, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui};

@@ -1,5 +1,4 @@
-//! Cid Text Editor: un editor de código ligero en Rust, con el aspecto de
-//! SkyTermX. `cid [carpeta o fichero]` abre esa carpeta como proyecto (o la
+//! Cid Text Editor: un editor de código ligero en Rust. `cid [carpeta o fichero]` abre esa carpeta como proyecto (o la
 //! actual) y, si es un fichero, lo abre. Si ya hay un Cid abierto, lo abre en
 //! él, en otra ventana (`cid --new` arranca uno aparte).
 
@@ -84,7 +83,7 @@ mod widgets;
 
 use std::time::{Duration, Instant};
 
-/// Las ventanas de Cid, como las de SkyTermX: todas en el mismo proceso,
+/// Las ventanas de Cid: todas en el mismo proceso,
 /// cada una con sus pestañas, su carpeta, su terminal y su panel de Claude.
 /// La primera es la ventana del programa; las demás son ventanas hijas de
 /// egui que se dibujan en el mismo fotograma. Las pestañas pasan de una a
@@ -411,8 +410,8 @@ impl Host {
     }
 }
 
-/// Las letras: Ubuntu en la interfaz y JetBrains Mono en el texto, como
-/// SkyTermX; detrás, las de egui (símbolos y emojis) y, si está instalada,
+/// Las letras: Ubuntu en la interfaz y JetBrains Mono en el texto;
+/// detrás, las de egui (símbolos y emojis) y, si está instalada,
 /// la JetBrains Mono Nerd Font para los iconos del prompt de la terminal.
 impl eframe::App for Host {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

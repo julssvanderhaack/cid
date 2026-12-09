@@ -1,5 +1,5 @@
 //! Un fichero abierto: su texto, de dónde vino, el cursor y la selección, y
-//! las órdenes de edición (como Xedit de SkyTermX).
+//! las órdenes de edición.
 
 use crate::buffer::Buffer;
 use crate::syntax::{DocSyntax, Syntaxes};

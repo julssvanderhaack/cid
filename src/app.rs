@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "Cid Text Editor";
 /// La fecha de esta versión (la 0.6).
-pub const RELEASE_DATE: &str = "8 de diciembre de 2026";
+pub const RELEASE_DATE: &str = "9 de diciembre de 2026";
 /// El aviso de la licencia, en «Acerca de».
 pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA; ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR.";
 pub const DEFAULT_FONT: f32 = 14.0;

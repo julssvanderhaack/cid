@@ -1467,7 +1467,11 @@ impl App {
         nv.layout(ui, area, &t, &mut fc);
 
         // El ratón.
-        let resp = ui.interact(area, Id::unique(("note-area", nv.path.as_os_str())), if modal { Sense::hover() } else { Sense::CLICK | Sense::DRAG });
+        // Lo de la derecha es de la barra de desplazamiento, no del texto.
+        let sb = 12.0;
+        let has_bar = nv.content_h > area.height();
+        let text_area = if has_bar { Rect::from_min_max(area.min, pos2(area.right() - sb, area.bottom())) } else { area };
+        let resp = ui.interact(text_area, Id::unique(("note-area", nv.path.as_os_str())), if modal { Sense::hover() } else { Sense::CLICK | Sense::DRAG });
         let mut clicked = false;
         if !modal {
             if ui.rect_contains_pointer(area) && nv.pop.is_none() {
@@ -1744,6 +1748,35 @@ impl App {
         nv.reveal_caret(area);
         nv.layout(ui, area, &t, &mut fc);
         self.note_paint(ui, area, lk, nv, keys && !modal);
+        // La barra de desplazamiento: se arrastra, o un clic fuera de ella pasa una pantalla.
+        if has_bar {
+            let max = (nv.content_h - area.height()).max(1.0);
+            let track = Rect::from_min_max(pos2(area.right() - sb, area.top()), area.max);
+            let h = (area.height() * area.height() / nv.content_h).max(30.0);
+            let span = (area.height() - h).max(1.0);
+            let y = area.top() + span * (nv.scroll / max).clamp(0.0, 1.0);
+            let thumb = Rect::from_min_size(pos2(track.right() - 9.0, y), vec2(6.0, h));
+            let r = ui.interact(track, Id::unique(("note-sb", nv.path.as_os_str())), if modal { Sense::hover() } else { Sense::click_and_drag() });
+            let before = nv.scroll;
+            if r.dragged() {
+                nv.scroll = (nv.scroll + r.drag_delta().y * max / span).clamp(0.0, max);
+            } else if r.clicked() {
+                if let Some(m) = r.interact_pointer_pos() {
+                    let page = area.height() * 0.9;
+                    if m.y < thumb.top() {
+                        nv.scroll = (nv.scroll - page).max(0.0);
+                    } else if m.y > thumb.bottom() {
+                        nv.scroll = (nv.scroll + page).min(max);
+                    }
+                }
+            }
+            if nv.scroll != before {
+                ui.ctx().request_repaint();
+            }
+            let hot = r.hovered() || r.dragged();
+            let thumb = if hot { thumb.expand2(vec2(1.0, 0.0)) } else { thumb.shrink2(vec2(1.0, 0.0)) };
+            ui.painter().rect_filled(thumb, 3.0, if hot { alpha(t.muted, 0.75) } else { alpha(t.muted, 0.4) });
+        }
         self.note_popups(ui, lk, nv);
         clicked
     }
@@ -1909,13 +1942,6 @@ impl App {
                 }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
-        }
-        // La barra de desplazamiento.
-        if nv.content_h > area.height() {
-            let frac = area.height() / nv.content_h;
-            let h = (area.height() * frac).max(30.0);
-            let y = area.top() + (area.height() - h) * (nv.scroll / (nv.content_h - area.height()).max(1.0));
-            p.rect_filled(Rect::from_min_size(pos2(area.right() - 7.0, y), vec2(4.0, h)), 2.0, alpha(t.muted, 0.4));
         }
     }
 

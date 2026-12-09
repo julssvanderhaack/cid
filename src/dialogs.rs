@@ -1,4 +1,4 @@
-//! Los menús y los diálogos, dibujados con el tema como los de SkyTermX: el
+//! Los menús y los diálogos, dibujados con los colores del tema: el
 //! menú del logo y los del clic derecho, Ajustes, Acerca de, las preguntas,
 //! pedir un texto, elegir un fichero o una carpeta y elegir de una lista.
 
@@ -282,7 +282,7 @@ impl App {
                 let label = |ui: &Ui, y: f32, text: &str| {
                     ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
                 };
-                // Las páginas, como en SkyTermX: botones arriba.
+                // Las páginas: botones arriba.
                 let mut x = x_label;
                 for (k, name) in SETTINGS_PAGES.into_iter().enumerate() {
                     let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
@@ -375,7 +375,7 @@ impl App {
                     0 => {
                         // El tema, con una muestra de sus colores.
                         label(ui, y, "Tema");
-                        // Un desplegable, como en SkyTermX: cada tema con sus colores.
+                        // Un desplegable: cada tema con sus colores.
                         let cur = self.theme.clone();
                         let combo = Rect::from_min_size(pos2(x_ctl, y), vec2(300.0, bh));
                         let resp = ui.interact(combo, id.with("theme-combo"), Sense::click());

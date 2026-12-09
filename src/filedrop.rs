@@ -207,8 +207,14 @@ pub fn listen(display: &impl raw_window_handle::HasDisplayHandle) -> Option<(Rec
     std::thread::Builder::new()
         .name("cid-soltar".into())
         .spawn(move || {
-            let _keep = (seat, manager, device);
+            let keep = (seat, manager, device);
             while queue.blocking_dispatch(&mut state).is_ok() {}
+            // La conexión se ha cerrado (el programa se va): soltar los
+            // objetos ahora sería usar una conexión que ya no existe.
+            std::mem::forget((keep, queue, state));
+            loop {
+                std::thread::park();
+            }
         })
         .ok()?;
     Some((rx, slot))

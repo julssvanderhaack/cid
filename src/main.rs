@@ -549,7 +549,16 @@ fn main() -> eframe::Result {
         &event_loop,
     );
     let res = event_loop.run_app(&mut winit_app);
+    // Primero lo de las ventanas (los LSP y las terminales se cierran al
+    // soltarlos), con la conexión de Wayland aún abierta.
+    drop(winit_app);
     instance::forget();
-    res?;
-    Ok(())
+    if let Err(e) = res {
+        eprintln!("cid: {e}");
+        std::process::exit(1);
+    }
+    // Y se sale sin cerrar la conexión de Wayland: la comparte el hilo de
+    // soltar ficheros (filedrop.rs), y cerrarla con él vivo lo tumbaba
+    // (SIGSEGV al cerrar con Super+W).
+    std::process::exit(0);
 }

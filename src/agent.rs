@@ -150,6 +150,29 @@ pub struct AgentState {
     /// Las respuestas ya leídas como Markdown: (mensaje, largo del texto, bloques).
     md: Vec<(usize, usize, Vec<crate::preview::Block>)>,
     pictures: HashMap<String, Option<crate::media::Picture>>,
+    /// Lo elegido con el ratón en la conversación.
+    pub sel: crate::viewsel::TextSel,
+    /// Se ha pulsado en la conversación: Ctrl+C y Ctrl+A son suyos hasta
+    /// que se pulse en otro sitio o se teclee otra cosa.
+    pub keys: bool,
+    /// A dónde llevar la conversación (se arrastra eligiendo fuera de la vista).
+    scroll_to: Option<f32>,
+}
+
+/// Un texto de la conversación, como una etiqueta, que se puede elegir con
+/// el ratón: se apunta en `pieces` y se pinta lo elegido de él.
+fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces: &mut Vec<crate::viewsel::Piece>, sel: Option<(crate::viewsel::TPos, crate::viewsel::TPos)>, sel_col: Color32) {
+    let galley = ui.painter().layout(text.to_string(), font, color, ui.available_width());
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        crate::viewsel::paint_piece(ui.painter(), sel, pieces.len(), rect.min, &galley, sel_col);
+        ui.painter().galley(rect.min, galley.clone(), color);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    let sep = if pieces.is_empty() { "" } else { "\n\n" };
+    pieces.push(crate::viewsel::Piece { at: rect.min, galley, sep, lead: String::new() });
 }
 
 /// La carpeta donde Claude Code guarda las conversaciones de `root`.
@@ -800,6 +823,7 @@ impl App {
         self.stop_agent();
         let a = &mut self.agent;
         a.msgs.clear();
+        a.sel.clear();
         a.session = None;
         a.cost = 0.0;
         a.history_view = false;
@@ -811,6 +835,7 @@ impl App {
         let msgs = load_conversation(&self.root, &id);
         let a = &mut self.agent;
         a.msgs = msgs;
+        a.sel.clear();
         a.session = Some(id);
         a.cost = 0.0;
         a.history_view = false;
@@ -1010,6 +1035,7 @@ impl App {
         let body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom() + 1.0), rect.max);
 
         if self.agent.history_view {
+            self.agent.keys = false;
             self.agent_history(ui, body, lk);
             return;
         }
@@ -1147,7 +1173,11 @@ impl App {
         let s = lk.size;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(8.0, 6.0))));
         child.visuals_mut().override_text_color = Some(t.fg);
+        // Lo de la conversación se elige con el ratón aquí (de un mensaje a
+        // otro, con su menú), no con la selección de etiquetas de egui.
+        child.style_mut().interaction.selectable_labels = false;
         if self.agent.msgs.is_empty() {
+            self.agent.sel.clear();
             let c = list.center();
             let p = ui.painter_at(list);
             crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(c.x, c.y - 40.0), vec2(48.0, 48.0)), crate::widgets::Icon::Claude, CLAUDE, CLAUDE);
@@ -1176,7 +1206,16 @@ impl App {
         let mut clicked: Option<String> = None;
         let (msgs, md, pictures) = (&self.agent.msgs, &self.agent.md, &mut self.agent.pictures);
         let mut ask_act: Option<AskAct> = None;
-        egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]).show(&mut child, |ui| {
+        // Los textos de la conversación, en su orden, y lo elegido de ellos.
+        let mut pieces: Vec<crate::viewsel::Piece> = Vec::new();
+        let sel = self.agent.sel.range();
+        let sel_col = alpha(t.accent, 0.3);
+        let mut ask_rect: Option<Rect> = None;
+        let mut area = egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]);
+        if let Some(y) = self.agent.scroll_to.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let shown = area.show(&mut child, |ui| {
             ui.set_width(list.width() - 16.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             for (i, m) in msgs.iter().enumerate() {
@@ -1184,13 +1223,13 @@ impl App {
                     Role::User => {
                         egui::Frame::new().fill(t.raised).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.fg));
+                            sel_label(ui, &m.text, prop.clone(), t.fg, &mut pieces, sel, sel_col);
                         });
                     }
                     Role::Assistant => {
                         // Con su formato: títulos, listas, tablas, código y enlaces.
                         if let Some((_, _, blocks)) = md.iter().find(|(k, _, _)| *k == i) {
-                            if let Some(url) = crate::preview::draw_compact(ui, blocks, lk, s, &base, pictures) {
+                            if let Some(url) = crate::preview::draw_compact(ui, blocks, lk, s, &base, pictures, &mut pieces, sel) {
                                 clicked = Some(url);
                             }
                         }
@@ -1199,20 +1238,16 @@ impl App {
                         }
                     }
                     Role::Tool => {
-                        ui.label(egui::RichText::new(format!("›  {}", m.text)).font(egui::FontId::new(s * 0.88, egui::FontFamily::Monospace)).color(t.muted));
+                        sel_label(ui, &format!("›  {}", m.text), egui::FontId::new(s * 0.88, egui::FontFamily::Monospace), t.muted, &mut pieces, sel, sel_col);
                     }
-                    Role::Info => {
-                        ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.muted));
-                    }
-                    Role::Error => {
-                        ui.label(egui::RichText::new(&m.text).font(prop.clone()).color(t.red));
-                    }
+                    Role::Info => sel_label(ui, &m.text, prop.clone(), t.muted, &mut pieces, sel, sel_col),
+                    Role::Error => sel_label(ui, &m.text, prop.clone(), t.red, &mut pieces, sel, sel_col),
                 }
             }
             // Lo que Claude pide antes de seguir, al final de la conversación.
             if let Some(ask) = &self.agent.ask {
                 let btn = |ui: &mut Ui, label: &str, fill: Color32, fg: Color32| ui.add(egui::Button::new(egui::RichText::new(tr(label)).font(prop.clone()).color(fg)).fill(fill).corner_radius(6.0)).clicked();
-                egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, CLAUDE)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                let asked = egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, CLAUDE)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if ask.questions.is_empty() {
@@ -1255,10 +1290,31 @@ impl App {
                         }
                     }
                 });
+                ask_rect = Some(asked.response.rect);
             } else if running && !msgs.last().is_some_and(|m| m.streaming) {
                 ui.label(egui::RichText::new(tr("Pensando…")).italics().color(CLAUDE));
             }
         });
+        // Elegir texto con el ratón: en toda la conversación, salvo en la
+        // barra de desplazamiento y en los botones de lo que Claude pregunta.
+        let area = Rect::from_min_max(list.min, pos2(list.right() - 14.0, list.bottom()));
+        let modal = self.menu.is_some() || self.dialog.is_some();
+        let (mouse, pressed) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_pressed()));
+        let hot = !modal && ui.rect_contains_pointer(area) && !mouse.is_some_and(|m| ask_rect.is_some_and(|r| r.contains(m)));
+        let out = self.agent.sel.interact(ui, area, hot, &pieces);
+        if out.scroll != 0.0 {
+            self.agent.scroll_to = Some((shown.state.clamped_offset().y + out.scroll).max(0.0));
+        }
+        if out.started {
+            // Ctrl+C y Ctrl+A pasan a ser de la conversación.
+            self.agent.keys = true;
+            self.split.keys = false;
+        } else if pressed {
+            self.agent.keys = false;
+        }
+        if let Some(at) = out.menu {
+            self.view_menu(crate::viewsel::ViewMenu { at, copy: out.chosen, ..Default::default() }, crate::viewsel::Target::Agent);
+        }
         if let Some(url) = clicked {
             // Claude habla con rutas de la carpeta del proyecto, no de la del fichero abierto.
             let url = if url.contains("://") || url.starts_with("mailto:") || url.starts_with('#') || Path::new(&url).is_absolute() {
@@ -1479,6 +1535,66 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lo elegido en la conversación va de un mensaje a otro: la pregunta
+    /// (una etiqueta) y la respuesta (Markdown ya leído).
+    #[test]
+    fn select_across_messages() {
+        use crate::viewsel::{Piece, TextSel};
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 600.0));
+        let blocks = crate::preview::markdown_blocks("Una **respuesta**.
+
+- uno
+- dos
+");
+        let mut pictures = HashMap::new();
+        let mut sel = TextSel::default();
+        let mut t = 0.0;
+        // Un fotograma sin ventana: devuelve lo copiado y lo que hay elegido.
+        let mut run = |sel: &mut TextSel, events: Vec<Event>| {
+            t += 0.2;
+            let mut chosen = None;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(t), events, ..Default::default() }, |ui| {
+                let mut pieces: Vec<Piece> = Vec::new();
+                let range = sel.range();
+                sel_label(ui, "¿Una pregunta?", egui::FontId::proportional(14.0), lk.t.fg, &mut pieces, range, lk.t.accent);
+                crate::preview::draw_compact(ui, &blocks, &lk, 14.0, Path::new("."), &mut pictures, &mut pieces, range);
+                assert_eq!(pieces.len(), 4);
+                chosen = sel.interact(ui, rect, true, &pieces).chosen;
+            });
+            out.textures_delta.clear();
+            let copied = out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            });
+            (copied, chosen)
+        };
+        let all = "¿Una pregunta?
+
+Una respuesta.
+
+• uno
+• dos";
+        // «Seleccionar todo» y copiar, como los piden el menú y el teclado.
+        sel.want_all = true;
+        run(&mut sel, vec![]);
+        sel.want_copy = true;
+        assert_eq!(run(&mut sel, vec![]).0.as_deref(), Some(all));
+        // Arrastrar de arriba abajo: lo mismo. Un clic lo suelta.
+        let (top, bottom) = (pos2(2.0, 1.0), pos2(390.0, 590.0));
+        let button = |pos: egui::Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        run(&mut sel, vec![Event::PointerMoved(top)]);
+        run(&mut sel, vec![button(top, true)]);
+        run(&mut sel, vec![button(top, false)]);
+        assert!(!sel.has());
+        run(&mut sel, vec![button(top, true)]);
+        run(&mut sel, vec![Event::PointerMoved(bottom)]);
+        assert_eq!(run(&mut sel, vec![button(bottom, false)]).1.as_deref(), Some(all));
+    }
 
     #[test]
     fn stream_events() {

@@ -1290,6 +1290,11 @@ impl App {
         let term_rect = Rect::from_min_max(pos2(main.left(), main.bottom() - term_h), main.max);
         let ed_full = Rect::from_min_max(main.min, pos2(main.right(), term_rect.top()));
         let modal = self.menu.is_some() || self.dialog.is_some();
+        // Con la vista previa de al lado o la conversación con Claude en uso,
+        // copiar y seleccionar todo son suyos.
+        if (self.split.keys || self.agent.keys) && self.own_keys && !modal {
+            self.view_keys(&ctx);
+        }
         let (mut ed, other) = { let _t = crate::prof::t("split_rects"); self.split_rects(ui, ed_full, lk) };
         // La ruta sobre el editor.
         if self.settings.breadcrumbs && self.docs.get(self.active).is_some_and(|d| !d.is_media() && d.preview.is_none() && d.diff.is_none()) {
@@ -1346,38 +1351,45 @@ impl App {
                     None => 1.0,
                 };
                 let fs = self.settings.font_size;
+                // El menú del botón derecho del visor (copiar, seleccionar todo).
+                let mut vmenu = None;
                 if let Some(dv) = doc.diff.as_mut() {
                     let (c, act) = dv.ui(ui, ed, lk, fs, !modal, editor_keys);
                     clicked = c;
+                    vmenu = dv.context.take();
                     if let Some(a) = act {
                         self.actions.push(a);
                     }
                 } else if let Some(img) = doc.image.as_mut() {
                     clicked = img.ui(ui, ed, lk, !modal, pinch);
+                    vmenu = img.context.take();
+                    // Ctrl+C: la imagen, al portapapeles.
+                    if editor_keys && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+                        if let Some(p) = doc.path.clone() {
+                            self.actions.push(Action::CopyImage(p));
+                        }
+                    }
                 } else if let Some(pdf) = doc.pdf.as_mut() {
                     if (pinch - 1.0).abs() > 0.0005 {
                         pdf.set_zoom(pdf.zoom * pinch);
                     }
                     clicked = pdf.ui(ui, ed, lk, !modal, editor_keys);
+                    vmenu = pdf.context.take();
                 } else if doc.preview.is_some() {
-                    // Los atajos del editor también valen aquí: deshacer, rehacer, seleccionar todo, copiar.
+                    // Deshacer y rehacer también valen aquí; copiar (Ctrl+C) y
+                    // seleccionar todo (Ctrl+A) son de lo que se ve: los lleva la vista.
                     if editor_keys {
                         let events = ctx.input(|i| i.events.clone());
                         for ev in &events {
-                            match ev {
-                                egui::Event::Key { key, pressed: true, modifiers: m, .. } if m.ctrl || m.command => match key {
-                                    Key::Z if m.shift => doc.redo(),
-                                    Key::Z => doc.undo(),
-                                    Key::Y => doc.redo(),
-                                    Key::A => doc.select_all(),
-                                    _ => {}
-                                },
-                                egui::Event::Copy | egui::Event::Cut => {
-                                    // Lo seleccionado; si no hay nada, todo el texto.
-                                    let text = doc.selected_text().unwrap_or_else(|| doc.buf.text());
-                                    ctx.copy_text(text);
+                            if let egui::Event::Key { key, pressed: true, modifiers: m, .. } = ev {
+                                if m.ctrl || m.command {
+                                    match key {
+                                        Key::Z if m.shift => doc.redo(),
+                                        Key::Z => doc.undo(),
+                                        Key::Y => doc.redo(),
+                                        _ => {}
+                                    }
                                 }
-                                _ => {}
                             }
                         }
                     }
@@ -1392,6 +1404,10 @@ impl App {
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
                     (clicked, link) = pv.ui(ui, ed, buf.version(), || buf.text(), &base, lk, !modal, editor_keys);
+                    vmenu = pv.context.take();
+                }
+                if let Some(m) = vmenu {
+                    self.view_menu(m, crate::viewsel::Target::Doc);
                 }
                 if clicked {
                     self.focus = Focus::Editor;
@@ -1540,6 +1556,8 @@ impl App {
             if out.clicked {
                 self.focus = Focus::Editor;
                 self.popup = None;
+                self.split.keys = false;
+                self.agent.keys = false;
                 release_focus(&ctx);
             }
             if out.ctrl_click {

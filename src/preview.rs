@@ -7,6 +7,7 @@
 use crate::i18n::tr;
 use crate::media::Picture;
 use crate::theme::{alpha, mix};
+use crate::viewsel::{Piece, TPos, TextSel};
 use crate::widgets::{mono, ui_bold, ui_font, Look};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, Ui};
@@ -395,7 +396,7 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
 
 // ---- HTML ---------------------------------------------------------------------
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -636,20 +637,29 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
 
 /// Dibuja unos bloques ya leídos donde va el siguiente elemento de `ui`, a
 /// todo su ancho y apretados (para el panel de Claude). Devuelve el enlace
-/// pulsado, si lo hay.
-pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &Path, pictures: &mut HashMap<String, Option<Picture>>) -> Option<String> {
+/// pulsado, si lo hay. Sus textos se añaden a `pieces` (los de toda la
+/// conversación, para elegirlos con el ratón) y `sel` es lo elegido de ellos.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &Path, pictures: &mut HashMap<String, Option<Picture>>, pieces: &mut Vec<Piece>, sel: Option<(TPos, TPos)>) -> Option<String> {
     let w = ui.available_width();
     let at = ui.cursor().min;
     let clip = ui.clip_rect();
     let p = ui.painter().with_clip_rect(clip);
-    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, heads: vec![] };
+    let first = pieces.len();
+    let sep = if first == 0 { "" } else { "\n\n" };
+    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, heads: vec![], pieces: std::mem::take(pieces), sel, sep, lead: String::new(), nest: 0 };
     let end = cx.blocks(blocks, at.x, w, at.y, false);
     let links = std::mem::take(&mut cx.links);
+    *pieces = std::mem::take(&mut cx.pieces);
     // El último bloque deja aire debajo: aquí sobra.
     let h = (end - at.y - size * 0.6).max(0.0);
     let (_, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let mut clicked = None;
     if let Some(mouse) = resp.hover_pos() {
+        // Sobre un texto, el cursor de elegirlo.
+        if pieces[first..].iter().any(|pc| Rect::from_min_size(pc.at, pc.galley.size()).contains(mouse)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
         for (pos, galley, ranges) in &links {
             if Rect::from_min_size(*pos, galley.size()).contains(mouse) {
                 let idx = galley.cursor_from_pos(mouse - *pos).index.0;
@@ -692,6 +702,10 @@ pub struct PreviewState {
     src_heads: Vec<usize>,
     src_lines: usize,
     heads: Vec<f32>,
+    /// Lo elegido con el ratón.
+    pub sel: TextSel,
+    /// Se ha pulsado con el botón derecho: el menú que toca.
+    pub context: Option<crate::viewsel::ViewMenu>,
 }
 
 /// Las líneas de los títulos de Markdown (`# …`), sin contar los bloques de código.
@@ -835,9 +849,26 @@ struct Cx<'a> {
     cur: Option<f32>,
     /// Dónde ha quedado cada título.
     heads: Vec<f32>,
+    /// Los textos, en su orden, según se colocan; y lo elegido de ellos.
+    pieces: Vec<Piece>,
+    sel: Option<(TPos, TPos)>,
+    /// Lo que separa el texto siguiente del anterior, y la marca que lleva delante.
+    sep: &'static str,
+    lead: String,
+    /// Cuántas listas hay abiertas.
+    nest: u32,
 }
 
 impl Cx<'_> {
+    /// Apunta un texto colocado (para elegirlo con el ratón) y pinta lo que
+    /// esté elegido de él. Va antes de dibujar el texto.
+    fn piece(&mut self, p: &Painter, at: Pos2, galley: &Arc<Galley>, visible: bool) {
+        if visible {
+            crate::viewsel::paint_piece(p, self.sel, self.pieces.len(), at, galley, alpha(self.lk.t.accent, 0.3));
+        }
+        self.pieces.push(Piece { at, galley: galley.clone(), sep: std::mem::replace(&mut self.sep, "\n\n"), lead: std::mem::take(&mut self.lead) });
+    }
+
     fn job(&self, runs: &[Run], size: f32, heading: bool, color: egui::Color32, width: f32) -> (LayoutJob, Vec<(usize, usize, String)>) {
         let t = &self.lk.t;
         let mut job = LayoutJob::default();
@@ -892,7 +923,10 @@ impl Cx<'_> {
         self.mark(&mut job, y);
         let galley = self.p.layout_job(job);
         let h = galley.size().y;
-        if y + h >= self.clip.top() && y <= self.clip.bottom() {
+        let visible = y + h >= self.clip.top() && y <= self.clip.bottom();
+        let p = self.p.clone();
+        self.piece(&p, pos2(x, y), &galley, visible);
+        if visible {
             self.p.galley(pos2(x, y), galley.clone(), color);
             if !links.is_empty() {
                 self.links.push((pos2(x, y), galley, links));
@@ -942,23 +976,38 @@ impl Cx<'_> {
                     let galley = self.p.layout_job(job);
                     let h = galley.size().y + size * 1.4;
                     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-                    if r.intersects(self.clip) {
+                    let visible = r.intersects(self.clip);
+                    if visible {
                         self.p.rect_filled(r, self.lk.radius, mix(t.surface, t.raised, 0.8));
-                        self.p.with_clip_rect(r.shrink(4.0)).galley(pos2(x + size * 0.9, y + size * 0.7), galley, t.fg);
+                    }
+                    let cp = self.p.with_clip_rect(r.shrink(4.0));
+                    let at = pos2(x + size * 0.9, y + size * 0.7);
+                    self.piece(&cp, at, &galley, visible);
+                    if visible {
+                        cp.galley(at, galley, t.fg);
                     }
                     y += h + size * 0.9;
                 }
                 Block::List { ordered, start, items } => {
                     let pad = size * 1.9;
+                    self.nest += 1;
                     for (i, item) in items.iter().enumerate() {
                         let mark = if *ordered { format!("{}.", start + i as u64) } else { "•".to_string() };
+                        // Al copiar: cada elemento en su línea, con su marca.
+                        if i > 0 || self.nest > 1 {
+                            self.sep = "\n";
+                        }
+                        self.lead = format!("{}{mark} ", "  ".repeat(self.nest as usize - 1));
                         if y + size * 2.0 >= self.clip.top() && y <= self.clip.bottom() {
                             self.p.text(pos2(x + pad - size * 0.55, y), Align2::RIGHT_TOP, mark, ui_font(size), t.muted);
                         }
                         let end = self.blocks(item, x + pad, w - pad, y, muted);
+                        self.lead.clear();
                         // Dentro de una lista, los párrafos van más juntos.
                         y = (end - size * 0.5).max(y + size * 1.3);
                     }
+                    self.nest -= 1;
+                    self.sep = if self.nest > 0 { "\n" } else { "\n\n" };
                     y += size * 0.5;
                 }
                 Block::Quote(inner) => {
@@ -992,12 +1041,21 @@ impl Cx<'_> {
                             .collect();
                         let h = galleys.iter().map(|g| g.0.size().y).fold(size * 1.2, f32::max) + pad * 2.0;
                         let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-                        if r.intersects(self.clip) {
-                            if head {
-                                self.p.rect_filled(r, 0.0, mix(t.surface, t.raised, 0.8));
+                        let visible = r.intersects(self.clip);
+                        if visible && head {
+                            self.p.rect_filled(r, 0.0, mix(t.surface, t.raised, 0.8));
+                        }
+                        for (ci, (g, links)) in galleys.into_iter().enumerate() {
+                            let at = pos2(x + ci as f32 * cw + pad, y + pad);
+                            // Al copiar: las celdas, con tabuladores; las filas, cada una en su línea.
+                            if ci > 0 {
+                                self.sep = "\t";
+                            } else if ri > 0 {
+                                self.sep = "\n";
                             }
-                            for (ci, (g, links)) in galleys.into_iter().enumerate() {
-                                let at = pos2(x + ci as f32 * cw + pad, y + pad);
+                            let p = self.p.clone();
+                            self.piece(&p, at, &g, visible);
+                            if visible {
                                 self.p.galley(at, g.clone(), color);
                                 if !links.is_empty() {
                                     self.links.push((at, g, links));
@@ -1068,6 +1126,8 @@ impl PreviewState {
             src_heads: vec![],
             src_lines: 0,
             heads: vec![],
+            sel: TextSel::default(),
+            context: None,
         }
     }
 
@@ -1090,10 +1150,14 @@ impl PreviewState {
             self.blocks = if self.html { html_blocks(&src) } else { markdown_blocks(&src) };
             self.src_heads = if self.html { vec![] } else { heading_lines(&src) };
             self.src_lines = src.lines().count().max(1);
+            // Lo elegido era de otro texto.
+            if self.version.is_some() {
+                self.sel.clear();
+            }
             self.version = Some(version);
         }
         let t = &lk.t;
-        let resp = ui.interact(rect, ui.scope_id().with("preview"), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with("preview"), Sense::click_and_drag());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.surface);
         let size = lk.size * 1.08 * self.zoom;
@@ -1107,7 +1171,14 @@ impl PreviewState {
             let page = rect.height() * 0.9;
             ui.input(|i| {
                 for ev in &i.events {
+                    // Ctrl+C y Ctrl+A: copiar lo elegido y elegirlo todo.
+                    if matches!(ev, egui::Event::Copy | egui::Event::Cut) {
+                        self.sel.want_copy = true;
+                    }
                     if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                        if *key == Key::A && modifiers.command && !modifiers.shift && !modifiers.alt {
+                            self.sel.want_all = true;
+                        }
                         if modifiers.ctrl || modifiers.alt {
                             continue;
                         }
@@ -1128,9 +1199,11 @@ impl PreviewState {
         let blocks = std::mem::take(&mut self.blocks);
         let top = rect.top() + 22.0 - self.scroll;
         let find = (!self.find.is_empty()).then(|| (self.find.clone(), self.find_ignore_case));
-        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, heads: vec![] };
+        let sel = self.sel.range();
+        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, heads: vec![], pieces: vec![], sel, sep: "", lead: String::new(), nest: 0 };
         let end = cx.blocks(&blocks, x, w, top, false);
         let links = std::mem::take(&mut cx.links);
+        let pieces = std::mem::take(&mut cx.pieces);
         self.anchors = std::mem::take(&mut cx.anchors);
         self.hits = std::mem::take(&mut cx.hits);
         self.heads = std::mem::take(&mut cx.heads);
@@ -1186,14 +1259,22 @@ impl PreviewState {
         }
         // Los enlaces: la mano al pasar y abrirlos al pulsar.
         let mut clicked_link = None;
+        let mut over_link = None;
         if interactive {
             if let Some(mouse) = resp.hover_pos() {
+                // Sobre un texto, el cursor de elegirlo.
+                if !self.sel.dragging() && pieces.iter().any(|pc| Rect::from_min_size(pc.at, pc.galley.size()).contains(mouse)) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                }
                 for (at, galley, ranges) in &links {
                     let r = Rect::from_min_size(*at, galley.size());
                     if r.contains(mouse) {
                         let idx = galley.cursor_from_pos(mouse - *at).index.0;
                         if let Some((_, _, url)) = ranges.iter().find(|(a, b, _)| idx >= *a && idx < *b) {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if !self.sel.dragging() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            over_link = Some(url.clone());
                             if resp.clicked() {
                                 clicked_link = Some(url.clone());
                             }
@@ -1201,6 +1282,14 @@ impl PreviewState {
                     }
                 }
             }
+        }
+        // Elegir texto con el ratón (no en la barra de desplazamiento).
+        let area = Rect::from_min_max(rect.min, pos2(rect.right() - sb, rect.bottom()));
+        let out = self.sel.interact(ui, area, interactive && resp.contains_pointer(), &pieces);
+        self.scroll += out.scroll;
+        let started = out.started;
+        if let Some(at) = out.menu {
+            self.context = Some(crate::viewsel::ViewMenu { at, copy: out.chosen, link: over_link, image: None });
         }
         // La barra de desplazamiento.
         if max_scroll > 0.0 {
@@ -1225,7 +1314,7 @@ impl PreviewState {
                 None => {} // se queda: lo avisa quien lo recibe
             }
         }
-        (resp.clicked(), clicked_link)
+        (resp.clicked() || started, clicked_link)
     }
 }
 
@@ -1245,6 +1334,89 @@ mod tests {
         // `{#id}` en Markdown y `id` en HTML son destinos.
         assert!(markdown_blocks("## Hola {#saludo}\n").iter().any(|b| matches!(b, Block::Anchor(a) if a == "saludo")));
         assert!(html_blocks("<h2 id=\"uno\">Uno</h2><p>a <a name=\"dos\"></a>b</p>").iter().filter(|b| matches!(b, Block::Anchor(_))).count() == 2);
+    }
+
+    /// Un fotograma sin ventana, con esos eventos del ratón y del teclado:
+    /// devuelve lo que se haya mandado al portapapeles.
+    fn frame(ctx: &egui::Context, pv: &mut PreviewState, src: &str, time: f64, events: Vec<egui::Event>) -> Option<String> {
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(rect), time: Some(time), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            pv.ui(ui, rect, 1, || src.to_string(), Path::new("."), &lk, true, true);
+        });
+        out.textures_delta.clear();
+        out.platform_output.commands.into_iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn select_and_copy() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let src = "# Título\n\nUn **texto** con [enlace](http://x.y).\n\n- uno\n- dos\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+        let all = "Título\n\nUn texto con enlace.\n\n• uno\n• dos\n\na\tb\n1\t2";
+        let mut pv = PreviewState::new(false);
+        let button = |pos: Pos2, button: PointerButton, pressed: bool| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        let ctrl_a = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers { ctrl: true, command: true, ..Default::default() } };
+        let mut t = 0.0;
+        let mut run = |pv: &mut PreviewState, events: Vec<Event>| {
+            t += 0.2;
+            frame(&ctx, pv, src, t, events)
+        };
+        // Sin nada elegido, Ctrl+C no copia nada.
+        assert_eq!(run(&mut pv, vec![Event::Copy]), None);
+        // Ctrl+A y Ctrl+C: todo lo que se ve, no el Markdown.
+        run(&mut pv, vec![ctrl_a]);
+        assert_eq!(run(&mut pv, vec![Event::Copy]).as_deref(), Some(all));
+        // Un clic lo suelta.
+        let (top, bottom) = (pos2(40.0, 4.0), pos2(700.0, 590.0));
+        run(&mut pv, vec![Event::PointerMoved(top)]);
+        run(&mut pv, vec![button(top, PointerButton::Primary, true)]);
+        run(&mut pv, vec![button(top, PointerButton::Primary, false)]);
+        assert_eq!(run(&mut pv, vec![Event::Copy]), None);
+        // Arrastrar de arriba abajo lo elige todo.
+        run(&mut pv, vec![button(top, PointerButton::Primary, true)]);
+        run(&mut pv, vec![Event::PointerMoved(pos2(300.0, 300.0))]);
+        run(&mut pv, vec![Event::PointerMoved(bottom)]);
+        run(&mut pv, vec![button(bottom, PointerButton::Primary, false)]);
+        assert_eq!(run(&mut pv, vec![Event::Copy]).as_deref(), Some(all));
+        // El botón derecho: el menú, con lo elegido para copiar.
+        let mid = pos2(300.0, 300.0);
+        run(&mut pv, vec![Event::PointerMoved(mid)]);
+        run(&mut pv, vec![button(mid, PointerButton::Secondary, true)]);
+        run(&mut pv, vec![button(mid, PointerButton::Secondary, false)]);
+        let menu = pv.context.take().expect("el menú");
+        assert_eq!((menu.copy.as_deref(), menu.at), (Some(all), mid));
+        // Si el texto cambia, lo elegido se suelta.
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            pv.ui(ui, rect, 2, || "otro".to_string(), Path::new("."), &lk, true, true);
+        });
+        out.textures_delta.clear();
+        assert!(!pv.sel.has());
+    }
+
+    #[test]
+    fn double_click_selects_the_word() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let src = "Una frase cualquiera\n";
+        let mut pv = PreviewState::new(false);
+        // El párrafo empieza en (32, 22): la primera palabra está ahí mismo.
+        let at = pos2(40.0, 30.0);
+        let click = |pressed: bool| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut t = 0.0;
+        for events in [vec![Event::PointerMoved(at)], vec![click(true)], vec![click(false)], vec![click(true)], vec![click(false)]] {
+            t += 0.05;
+            frame(&ctx, &mut pv, src, t, events);
+        }
+        assert_eq!(frame(&ctx, &mut pv, src, 1.0, vec![Event::Copy]).as_deref(), Some("Una"));
     }
 
     fn plain(runs: &[Run]) -> String {

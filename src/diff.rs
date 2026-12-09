@@ -10,8 +10,8 @@ use crate::app::{Action, App, Focus};
 use crate::dialogs::Dialog;
 use crate::theme::{alpha, mix};
 use crate::widgets::{button, checkbox, draw_icon, mono, text_w, ui_bold, ui_font, Icon, Look};
-use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, vec2, Align2, Color32, Key, Rect, Sense, Ui};
+use egui::text::{CCursor, LayoutJob, TextFormat};
+use egui::{pos2, vec2, Align2, Color32, FontId, Galley, Key, Painter, Rect, Sense, Ui};
 use similar::{ChangeTag, DiffOp, TextDiff};
 use std::time::Duration;
 
@@ -59,7 +59,19 @@ pub struct DiffView {
     /// Los colores de la sintaxis de cada línea de cada lado (como en el editor).
     lcol: Vec<Vec<crate::syntax::Span>>,
     rcol: Vec<Vec<crate::syntax::Span>>,
+    /// Lo elegido con el ratón, en un lado (0: el de la izquierda, 1: el de
+    /// la derecha): de dónde a dónde (fila de las que se ven, letra).
+    sel: Option<(DPos, DPos)>,
+    sel_side: usize,
+    dragging: bool,
+    /// Elegir todo en cuanto se dibuje (lo pide el menú).
+    pub want_all: bool,
+    /// Se ha pulsado con el botón derecho: el menú que toca.
+    pub context: Option<crate::viewsel::ViewMenu>,
 }
+
+/// Un sitio del texto que se ve: la fila (de `disp`) y la letra.
+type DPos = (usize, usize);
 
 /// Los colores de cada línea de un texto (ya con los tabuladores como espacios).
 fn colors(syn: &crate::syntax::Syntaxes, syntax: usize, text: &str) -> Vec<Vec<crate::syntax::Span>> {
@@ -205,6 +217,11 @@ impl DiffView {
             jump: false,
             lcol: vec![],
             rcol: vec![],
+            sel: None,
+            sel_side: 1,
+            dragging: false,
+            want_all: false,
+            context: None,
         };
         v.layout();
         v
@@ -229,6 +246,9 @@ impl DiffView {
         const CONTEXT: usize = 3;
         self.disp.clear();
         self.blocks.clear();
+        // Lo elegido era de otras filas.
+        self.sel = None;
+        self.sel_side = if self.unified { 0 } else { 1 };
         let n = self.rows.len();
         let mut i = 0;
         while i < n {
@@ -274,6 +294,49 @@ impl DiffView {
         self.current = self.current.min(self.blocks.len().saturating_sub(1));
     }
 
+    /// El texto de la fila `k` (de las que se ven) en ese lado; nada si ahí no hay línea.
+    fn line(&self, k: usize, side: usize) -> Option<&str> {
+        let Disp::Row(idx) = self.disp.get(k)? else { return None };
+        let row = &self.rows[idx & !NEW_SIDE];
+        if self.unified {
+            Some(match (row.kind, idx & NEW_SIDE != 0) {
+                (Kind::Add, _) | (Kind::Mod, true) => &row.r,
+                _ => &row.l,
+            })
+        } else if side == 0 {
+            (row.kind != Kind::Add).then_some(&row.l[..])
+        } else {
+            (row.kind != Kind::Del).then_some(&row.r[..])
+        }
+    }
+
+    /// La letra de la fila `k` que cae en `x` (medido desde donde empieza su texto).
+    fn col_at(&self, k: usize, side: usize, x: f32, p: &Painter, font: &FontId) -> usize {
+        match self.line(k, side) {
+            Some(text) => p.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).cursor_from_pos(vec2(x, 0.0)).index.0,
+            None => 0,
+        }
+    }
+
+    /// Lo elegido, de menor a mayor; nada si está vacío.
+    fn selection(&self) -> Option<(DPos, DPos)> {
+        self.sel.filter(|(a, b)| a != b).map(|(a, b)| (a.min(b), a.max(b)))
+    }
+
+    /// El texto de lo elegido: las líneas de ese lado, sin las que no tiene.
+    fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection()?;
+        let mut lines = Vec::new();
+        for k in a.0..=b.0 {
+            let Some(text) = self.line(k, self.sel_side) else { continue };
+            let s = if k == a.0 { a.1 } else { 0 };
+            let e = if k == b.0 { b.1 } else { usize::MAX };
+            lines.push(crate::viewsel::chars(text, s, e));
+        }
+        let out = lines.join("\n");
+        (!out.is_empty()).then_some(out)
+    }
+
     fn step(&mut self, delta: isize) {
         if self.blocks.is_empty() {
             return;
@@ -290,7 +353,7 @@ impl DiffView {
         let mut action = None;
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.surface);
-        let resp = ui.interact(rect, ui.scope_id().with("diff"), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with("diff"), Sense::click_and_drag());
 
         // ---- la barra ----
         let bar_h = (s * 2.9).round();
@@ -385,10 +448,18 @@ impl DiffView {
             self.scroll -= d.y;
             self.left -= d.x;
         }
+        let mut want_copy = false;
         if keys {
             ui.input(|i| {
                 for ev in &i.events {
+                    // Ctrl+C y Ctrl+A: copiar lo elegido y elegirlo todo.
+                    if matches!(ev, egui::Event::Copy | egui::Event::Cut) {
+                        want_copy = true;
+                    }
                     if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                        if *key == Key::A && modifiers.command && !modifiers.shift && !modifiers.alt {
+                            self.want_all = true;
+                        }
                         if modifiers.ctrl || modifiers.alt {
                             continue;
                         }
@@ -417,6 +488,92 @@ impl DiffView {
         self.scroll = self.scroll.clamp(0.0, max_scroll).round();
         let text_w_col = cols[0].width() - num_w * if self.unified { 2.0 } else { 1.0 } - cw * 2.0;
         self.left = self.left.clamp(0.0, (self.max_w + cw * 4.0 - text_w_col).max(0.0)).round();
+
+        // ---- elegir texto con el ratón ----
+        // Arrastrar, doble clic (la palabra), triple (la línea) y Mayús+clic
+        // (hasta ahí); en la vista lado a lado, cada lado por separado.
+        let unified = self.unified;
+        let side_x = cols.get(1).map(|c| c.left());
+        let side_of = |x: f32| usize::from(side_x.is_some_and(|sx| x >= sx));
+        let text_x = |side: usize| if unified { cols[0].left() + num_w * 2.0 + cw * 1.5 } else { cols[side].left() + num_w + cw };
+        let (scroll, left) = (self.scroll, self.left);
+        let row_of = |y: f32| (((y.clamp(body.top(), body.bottom() - 1.0) - body.top() + scroll) / lh).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        let (pressed, down, shift, mouse) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.latest_pos()));
+        let mut started = false;
+        if let Some(m) = mouse.filter(|_| interactive && n > 0) {
+            let in_text = body.contains(m) && m.x < body.right() - sb;
+            if pressed && resp.contains_pointer() && in_text {
+                started = true;
+                let side = side_of(m.x);
+                let k = row_of(m.y);
+                let at = (k, self.col_at(k, side, m.x - text_x(side) + left, &p, &font));
+                self.sel = Some((self.sel.filter(|_| shift && side == self.sel_side).map_or(at, |s| s.0), at));
+                self.sel_side = side;
+                self.dragging = true;
+            } else if self.dragging && down {
+                let side = self.sel_side;
+                let k = row_of(m.y);
+                let at = (k, self.col_at(k, side, m.x - text_x(side) + left, &p, &font));
+                if let Some(sel) = self.sel.as_mut() {
+                    sel.1 = at;
+                }
+                // Arrastrar fuera de la vista la desplaza.
+                if m.y < body.top() {
+                    self.scroll = (self.scroll - lh).max(0.0);
+                } else if m.y > body.bottom() {
+                    self.scroll = (self.scroll + lh).min(max_scroll);
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                ui.ctx().request_repaint();
+            } else if !down && in_text && resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+            if (resp.double_clicked() || resp.triple_clicked()) && in_text {
+                let side = side_of(m.x);
+                let k = row_of(m.y);
+                if let Some(text) = self.line(k, side) {
+                    let c = self.col_at(k, side, m.x - text_x(side) + left, &p, &font);
+                    let (a, b) = if resp.triple_clicked() { (0, text.chars().count()) } else { crate::viewsel::word_range(text, c) };
+                    self.sel = Some(((k, a), (k, b)));
+                    self.sel_side = side;
+                }
+            }
+            if resp.secondary_clicked() && in_text {
+                started = true;
+                // Sin nada elegido, «Seleccionar todo» es del lado en que se pulsa.
+                if self.selection().is_none() {
+                    self.sel_side = side_of(m.x);
+                }
+                self.context = Some(crate::viewsel::ViewMenu { at: m, copy: self.selected_text(), ..Default::default() });
+            }
+        }
+        if !down {
+            self.dragging = false;
+        }
+        if std::mem::take(&mut self.want_all) && n > 0 {
+            let last = self.line(n - 1, self.sel_side).map_or(0, |l| l.chars().count());
+            self.sel = Some(((0, 0), (n - 1, last)));
+        }
+        if want_copy {
+            if let Some(text) = self.selected_text() {
+                ui.ctx().copy_text(text);
+            }
+        }
+        let (sel, sel_side) = (self.selection(), self.sel_side);
+        // Lo elegido de la fila `k` de ese lado: de qué letra a cuál, y si sigue en la de abajo.
+        let sel_of = |k: usize, side: usize| -> Option<(usize, usize, bool)> {
+            let (a, b) = sel.filter(|(a, b)| side == sel_side && k >= a.0 && k <= b.0)?;
+            Some((if k == a.0 { a.1 } else { 0 }, if k == b.0 { b.1 } else { usize::MAX }, k < b.0))
+        };
+        let sel_col = alpha(t.accent, 0.3);
+        let paint_sel = |cp: &Painter, g: &Galley, x0: f32, y: f32, (s, e, tail): (usize, usize, bool)| {
+            let end = g.end().index.0;
+            let xa = g.pos_from_cursor(CCursor::new(s.min(end))).left();
+            let xz = g.pos_from_cursor(CCursor::new(e.min(end))).left() + if tail { cw * 0.6 } else { 0.0 };
+            if xz > xa {
+                cp.rect_filled(Rect::from_min_max(pos2(x0 + xa, y), pos2(x0 + xz, y + lh)), 0.0, sel_col);
+            }
+        };
 
         // ---- las filas ----
         let del_bg = alpha(t.red, if t.light { 0.16 } else { 0.20 });
@@ -515,6 +672,9 @@ impl DiffView {
                         let g = cp.layout_job(job(text, spans, hi, t.fg, synl.map(|v| &v[..])));
                         max_w = max_w.max(g.size().x);
                         let tc = Rect::from_min_max(pos2(tx + cw * 1.5, c.top()), c.max).intersect(body);
+                        if let Some(part) = sel_of(k, 0) {
+                            paint_sel(&p.with_clip_rect(tc), &g, tx + cw * 1.5 - self.left, y, part);
+                        }
                         p.with_clip_rect(tc).galley(pos2(tx + cw * 1.5 - self.left, y + (lh - g.size().y) * 0.5), g, t.fg);
                     } else {
                         let sides = [
@@ -538,6 +698,9 @@ impl DiffView {
                             max_w = max_w.max(g.size().x);
                             let tx = c.left() + num_w + cw;
                             let tc = Rect::from_min_max(pos2(tx, c.top()), c.max).intersect(body);
+                            if let Some(part) = sel_of(k, side) {
+                                paint_sel(&p.with_clip_rect(tc), &g, tx - self.left, y, part);
+                            }
                             p.with_clip_rect(tc).galley(pos2(tx - self.left, y + (lh - g.size().y) * 0.5), g, t.fg);
                         }
                     }
@@ -581,7 +744,7 @@ impl DiffView {
             let thumb = Rect::from_min_size(pos2(track.left() + 1.0, track.top() + span * self.scroll / max_scroll), vec2(sb - 6.0, th));
             sp.rect_filled(thumb, 3.0, if r.hovered() || r.dragged() { t.muted } else { t.border });
         }
-        (resp.clicked(), action)
+        (resp.clicked() || started, action)
     }
 }
 
@@ -874,6 +1037,79 @@ mod tests {
         // CRLF y BOM a un lado, LF al otro: solo cuenta la línea que cambia.
         let v = DiffView::new("a", "\u{feff}uno\r\ndos\r\ntres\r\n", "b", "uno\ndos!\ntres\n");
         assert_eq!((v.added, v.deleted, v.changed), (0, 0, 1));
+    }
+
+    #[test]
+    fn selection_per_side() {
+        let mut v = DiffView::new("a", "uno\ndos\ntres\n", "b", "uno\ndos cambiado\ntres\ncuatro\n");
+        // Lado a lado: cada lado da sus líneas; la que solo está en el otro, no.
+        assert_eq!((v.line(1, 0), v.line(1, 1)), (Some("dos"), Some("dos cambiado")));
+        assert_eq!((v.line(3, 0), v.line(3, 1)), (None, Some("cuatro")));
+        v.sel_side = 1;
+        v.sel = Some(((3, 3), (1, 4)));
+        assert_eq!(v.selected_text().as_deref(), Some("cambiado\ntres\ncua"));
+        v.sel_side = 0;
+        v.sel = Some(((0, 0), (3, 0)));
+        assert_eq!(v.selected_text().as_deref(), Some("uno\ndos\ntres"));
+        // Unificado: lo viejo y lo nuevo, uno tras otro; y lo elegido se suelta al cambiar de vista.
+        v.unified = true;
+        v.layout();
+        assert!(v.sel.is_none() && v.sel_side == 0);
+        assert_eq!((v.line(1, 0), v.line(2, 0)), (Some("dos"), Some("dos cambiado")));
+    }
+
+    #[test]
+    fn select_with_the_mouse() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut v = DiffView::new("a", "uno
+dos
+tres
+", "b", "uno
+dos cambiado
+tres
+cuatro
+");
+        let mut t = 0.0;
+        // Un fotograma sin ventana: devuelve lo que se haya mandado al portapapeles.
+        let mut run = |v: &mut DiffView, events: Vec<Event>| {
+            t += 0.2;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(t), events, ..Default::default() }, |ui| {
+                v.ui(ui, rect, &lk, 13.0, true, true);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            })
+        };
+        let button = |pos: egui::Pos2, button: PointerButton, pressed: bool| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        let ctrl_a = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers { ctrl: true, command: true, ..Default::default() } };
+        assert_eq!(run(&mut v, vec![Event::Copy]), None);
+        // Ctrl+A y Ctrl+C: el lado nuevo entero.
+        run(&mut v, vec![ctrl_a]);
+        assert_eq!(run(&mut v, vec![Event::Copy]).as_deref(), Some("uno
+dos cambiado
+tres
+cuatro"));
+        // Arrastrar por el lado izquierdo, de la primera fila al final: solo sus líneas.
+        let (from, to) = (pos2(5.0, 75.0), pos2(200.0, 590.0));
+        run(&mut v, vec![Event::PointerMoved(from)]);
+        run(&mut v, vec![button(from, PointerButton::Primary, true)]);
+        run(&mut v, vec![Event::PointerMoved(to)]);
+        run(&mut v, vec![button(to, PointerButton::Primary, false)]);
+        assert_eq!(run(&mut v, vec![Event::Copy]).as_deref(), Some("uno
+dos
+tres"));
+        // El botón derecho: el menú, con lo elegido para copiar.
+        run(&mut v, vec![button(to, PointerButton::Secondary, true)]);
+        run(&mut v, vec![button(to, PointerButton::Secondary, false)]);
+        assert_eq!(v.context.take().and_then(|m| m.copy).as_deref(), Some("uno
+dos
+tres"));
     }
 
     #[test]

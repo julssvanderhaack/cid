@@ -130,12 +130,26 @@ ruta en `CID_JS_DEBUG`).
   GitHub, `{#id}` o un `id` de HTML) llevan a ella, y `otro.md#sección` abre
   ese fichero por esa sección. Los atajos siguen valiendo: `Ctrl+F` marca lo
   buscado en lo que se ve y `F3` / `Shift+F3` van de uno a otro; `Ctrl+Z` /
-  `Ctrl+Y`, `Ctrl+A` y `Ctrl+C` (lo seleccionado o todo); `Ctrl++` / `Ctrl+-`
-  / `Ctrl+0` y `Ctrl+rueda` cambian el tamaño de la letra.
+  `Ctrl+Y`; `Ctrl++` / `Ctrl+-` / `Ctrl+0` y `Ctrl+rueda` cambian el tamaño
+  de la letra.
 - **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
   acerca, arrastrar mueve, doble clic ajusta) y los PDF (hace falta
   `poppler`; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
   touchpad cambian el tamaño).
+- **Seleccionar y copiar en los visores** (la vista previa, la de al lado,
+  los PDF y el comparador): el texto que se ve se elige arrastrando con el
+  ratón (doble clic: la palabra; triple: el párrafo o la línea; `Mayús+clic`:
+  hasta ahí; arrastrar fuera de la vista la desplaza), `Ctrl+A` lo selecciona
+  todo y `Ctrl+C` lo copia. El botón derecho abre un menú con «Copiar» y
+  «Seleccionar todo» (y, sobre un enlace, abrirlo o copiarlo). De la vista
+  previa se copia lo que se lee, no el Markdown: las listas con sus marcas y
+  las tablas con tabuladores. En el comparador se elige en un lado cada vez.
+  En los PDF se elige por palabras (el texto lo da `pdftotext` de poppler; en
+  una página sin texto, o con el botón del medio, arrastrar la mueve). En una
+  imagen, `Ctrl+C` y el botón derecho copian la imagen. Lo mismo en la
+  **conversación con Claude**: se elige de un mensaje a otro (preguntas,
+  respuestas y lo que va haciendo) y, tras pulsar en ella, `Ctrl+C` y
+  `Ctrl+A` son suyos hasta que se pulse o se teclee en otro sitio.
 - **Tipografías**: las del editor y de la interfaz se eligen en Ajustes entre
   las instaladas en el sistema (para el editor, las monoespaciadas).
 - **Vista partida** (`Ctrl+\` o su botón): otro fichero al lado, o la vista

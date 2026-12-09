@@ -22,6 +22,9 @@ pub struct SplitState {
     pub right: bool,
     pub ratio: f32,
     pub preview: Option<(u64, Box<crate::preview::PreviewState>)>,
+    /// La vista previa de al lado está en uso (se ha pulsado en ella):
+    /// Ctrl+C y Ctrl+A son suyos hasta que se vuelva al editor.
+    pub keys: bool,
     cur: u64,
     prev: u64,
 }
@@ -152,6 +155,9 @@ impl App {
         let mut link = None;
         let mut action = None;
         let mut swap = None;
+        // El menú del botón derecho del visor, y si es el de la vista previa de al lado.
+        let mut vmenu = None;
+        let mut side_used = false;
         ui.push_id("other-pane", |ui| match view {
             Split::Preview => {
                 let Some(doc) = self.docs.get(self.active) else { return };
@@ -168,7 +174,8 @@ impl App {
                 let caret_line = buf.line_of(doc.caret);
                 if let Some((_, pv)) = self.split.preview.as_mut() {
                     pv.follow = self.settings.preview_follow.then_some(caret_line);
-                    (_, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
+                    (side_used, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
+                    vmenu = pv.context.take();
                 }
             }
             Split::Doc(id) => {
@@ -177,14 +184,18 @@ impl App {
                 let doc = &mut self.docs[idx];
                 if let Some(dv) = doc.diff.as_mut() {
                     (clicked, action) = dv.ui(ui, rect, lk, fs, !modal, false);
+                    vmenu = dv.context.take();
                 } else if let Some(img) = doc.image.as_mut() {
                     clicked = img.ui(ui, rect, lk, !modal, 1.0);
+                    vmenu = img.context.take();
                 } else if let Some(pdf) = doc.pdf.as_mut() {
                     clicked = pdf.ui(ui, rect, lk, !modal, false);
+                    vmenu = pdf.context.take();
                 } else if let Some(pv) = doc.preview.as_mut() {
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
                     (clicked, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
+                    vmenu = pv.context.take();
                 } else {
                     let cx = EdCx {
                         spell: None,
@@ -225,6 +236,14 @@ impl App {
         }
         if let Some(url) = link {
             self.actions.push(Action::OpenLink(url));
+        }
+        if side_used {
+            self.split.keys = true;
+            self.agent.keys = false;
+        }
+        if let Some(m) = vmenu {
+            // Otro fichero pasa a ser el activo al pulsarlo: su menú es ya el del activo.
+            self.view_menu(m, if view == Split::Preview { crate::viewsel::Target::Side } else { crate::viewsel::Target::Doc });
         }
         if let Some(idx) = swap {
             // El teclado pasa a ese panel: los dos ficheros cambian de papel.

@@ -94,6 +94,10 @@ pub enum Action {
     ExDelete(PathBuf),
     ExDeleteNow(PathBuf),
     CopyText(String),
+    /// Seleccionar todo en un visor.
+    ViewSelectAll(crate::viewsel::Target),
+    /// La imagen del visor, al portapapeles.
+    CopyImage(PathBuf),
     Quit,
     ForceQuit,
     SaveAllAndQuit,
@@ -1223,6 +1227,8 @@ impl App {
                 self.explorer.refresh();
             }
             Action::CopyText(s) => ctx.copy_text(s),
+            Action::ViewSelectAll(target) => self.view_select_all(target),
+            Action::CopyImage(p) => self.copy_image(&p, ctx),
             Action::NewWindow => self.out.push(HostReq::NewWindow),
             Action::MoveTab(i, to) => {
                 if let Some(d) = self.docs.get(i) {

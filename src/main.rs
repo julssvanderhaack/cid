@@ -74,6 +74,7 @@ mod sys;
 mod tasks;
 mod templates;
 mod testrun;
+mod testpanel;
 mod terminal;
 mod theme;
 mod tools;

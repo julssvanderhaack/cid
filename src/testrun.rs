@@ -1,12 +1,14 @@
 //! Ejecutar las pruebas desde el editor: cada prueba del fichero lleva un ▶
 //! al final de su línea (Rust `#[test]`, pytest `def test_…`, Go
 //! `func TestX`, y `test(…)` / `it(…)` de JavaScript y TypeScript); al
-//! acabar, se queda con ✓ o ✗. También «las pruebas del fichero».
+//! acabar, se queda con ✓ o ✗. También «las pruebas del fichero», el panel
+//! de las del proyecto entero (testpanel.rs) y crear las pruebas de un fichero.
 
 use crate::app::App;
 use crate::i18n::tr;
 use crate::run::{q, CD};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Receiver};
 use std::path::{Path, PathBuf};
 
 /// Una prueba: su línea, el nombre con el que sale en la salida y la orden.
@@ -17,14 +19,128 @@ pub struct TestItem {
     pub cmd: String,
 }
 
+/// Las pruebas de un fichero del proyecto y la orden para todas ellas.
+#[derive(Clone, Debug)]
+pub struct FileTests {
+    pub path: PathBuf,
+    pub items: Vec<TestItem>,
+    pub all: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Tests {
     /// Las del documento activo: (doc, versión, pruebas, la orden de todo el fichero).
     cache: Option<(u64, u64, Vec<TestItem>, Option<String>)>,
     /// Lo que salió: (fichero, nombre) → bien o mal; `None` mientras corre.
     pub results: HashMap<(PathBuf, String), Option<bool>>,
-    /// Lo que se está probando (fichero, nombres), para leer la salida al acabar.
-    pub running: Option<(PathBuf, Vec<String>)>,
+    /// Lo que se está probando (fichero, nombre), para leer la salida al acabar.
+    pub running: Option<Vec<(PathBuf, String)>>,
+    /// Las de todo el proyecto (el panel Pruebas), de qué carpeta, y la búsqueda en marcha.
+    pub project: Vec<FileTests>,
+    pub scanned: Option<PathBuf>,
+    pub scan_rx: Option<Receiver<Vec<FileTests>>>,
+    /// Los ficheros plegados en el panel, y lo que se filtra.
+    pub collapsed: HashSet<PathBuf>,
+    pub filter: String,
+}
+
+/// ¿Puede tener pruebas? (Para no leer todo el proyecto.)
+fn may_have_tests(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "rs" | "py" => true,
+        "go" => name.ends_with("_test.go"),
+        "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "mts" => name.contains(".test.") || name.contains(".spec."),
+        _ => false,
+    }
+}
+
+/// Las pruebas de todo el proyecto, por fichero (ordenados por ruta).
+pub fn scan_project(root: &Path) -> Vec<FileTests> {
+    let mut files: Vec<PathBuf> = crate::index::project_files(root).into_iter().filter(|p| may_have_tests(p)).collect();
+    files.sort();
+    let mut out = Vec::new();
+    for path in files {
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let (items, all) = find(&path, &text, root);
+        if !items.is_empty() {
+            out.push(FileTests { path, items, all });
+        }
+    }
+    out
+}
+
+/// Varias órdenes, una tras otra pase lo que pase con la anterior; con `sh`,
+/// el resultado es un fallo si ha fallado cualquiera (con `cmd`, el de la última).
+fn chain(cmds: &[String]) -> String {
+    if cmds.len() == 1 {
+        cmds[0].clone()
+    } else if cfg!(windows) {
+        cmds.join(" & ")
+    } else {
+        format!("f=0; {}; exit $f", cmds.iter().map(|c| format!("{{ {c}; }} || f=1")).collect::<Vec<_>>().join("; "))
+    }
+}
+
+/// La orden para todas las pruebas: una vez `cargo test` por cada crate y,
+/// de lo demás, la de cada fichero.
+pub fn all_command(files: &[FileTests]) -> Option<String> {
+    let mut cmds: Vec<String> = Vec::new();
+    let mut crates: Vec<PathBuf> = Vec::new();
+    for f in files {
+        if f.path.extension().is_some_and(|e| e == "rs") {
+            if let Some(c) = f.path.ancestors().skip(1).find(|d| d.join("Cargo.toml").is_file()) {
+                if !crates.iter().any(|x| x == c) {
+                    crates.push(c.to_path_buf());
+                    cmds.push(format!("{CD} {} && cargo test", q(c)));
+                }
+            }
+        } else if let Some(all) = &f.all {
+            if !cmds.contains(all) {
+                cmds.push(all.clone());
+            }
+        }
+    }
+    (!cmds.is_empty()).then(|| chain(&cmds))
+}
+
+/// Las pruebas de un fichero nuevo para el de `path` (o, en Rust, lo que se
+/// añade al final del propio fichero): (fichero, texto). `None` si no se sabe.
+pub fn skeleton(path: &Path, text: &str) -> Option<(PathBuf, String)> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path.parent().unwrap_or(Path::new("."));
+    match ext.as_str() {
+        "rs" => Some((path.to_path_buf(), "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn funciona() {\n        $0assert_eq!(2 + 2, 4);\n    }\n}\n".into())),
+        "py" => {
+            let module = stem.trim_start_matches("test_").to_string();
+            Some((dir.join(format!("test_{module}.py")), format!("import pytest\n\nfrom {module} import *\n\n\ndef test_funciona():\n    assert 1 + 1 == 2\n")))
+        }
+        "go" => {
+            let package = text.lines().find_map(|l| l.trim().strip_prefix("package ").map(|p| p.trim().to_string())).unwrap_or_else(|| "main".into());
+            Some((dir.join(format!("{stem}_test.go")), format!("package {package}\n\nimport \"testing\"\n\nfunc TestFunciona(t *testing.T) {{\n\tif 1+1 != 2 {{\n\t\tt.Fatal(\"1 + 1 no da 2\")\n\t}}\n}}\n")))
+        }
+        "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "mts" => {
+            let pkg = path.ancestors().skip(1).find(|d| d.join("package.json").is_file()).and_then(|d| std::fs::read_to_string(d.join("package.json")).ok()).unwrap_or_default();
+            let module = ext != "cjs" && (ext != "js" || pkg.contains("\"module\""));
+            let import = format!("./{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            let body = if pkg.contains("\"vitest\"") {
+                format!("import {{ test, expect }} from 'vitest';\nimport * as m from '{import}';\n\ntest('funciona', () => {{\n  expect(1 + 1).toBe(2);\n}});\n")
+            } else if pkg.contains("\"jest\"") {
+                format!("const m = require('{import}');\n\ntest('funciona', () => {{\n  expect(1 + 1).toBe(2);\n}});\n")
+            } else if module {
+                format!("import {{ test }} from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as m from '{import}';\n\ntest('funciona', () => {{\n  assert.equal(1 + 1, 2);\n}});\n")
+            } else {
+                format!("const {{ test }} = require('node:test');\nconst assert = require('node:assert/strict');\nconst m = require('{import}');\n\ntest('funciona', () => {{\n  assert.equal(1 + 1, 2);\n}});\n")
+            };
+            Some((dir.join(format!("{stem}.test.{ext}")), body))
+        }
+        _ => None,
+    }
 }
 
 use crate::fsutil::have;
@@ -251,6 +367,11 @@ impl App {
         list
     }
 
+    /// La orden de todas las del documento activo (tras `doc_tests`).
+    pub fn tests_cache_all(&self) -> Option<String> {
+        self.tests.cache.as_ref().and_then(|c| c.3.clone())
+    }
+
     /// Para el editor: (línea, estado) de cada prueba; estado `None` si no se ha probado.
     pub fn test_marks(&mut self) -> Vec<(usize, Option<Option<bool>>)> {
         let list = self.doc_tests();
@@ -268,7 +389,7 @@ impl App {
             self.say(tr("No hay ninguna prueba aquí").into_owned(), true);
             return;
         };
-        self.start_tests(path, vec![t.name.clone()], format!("{} {}", tr("Prueba"), t.name), t.cmd, ctx);
+        self.start_tests(vec![(path, t.name.clone())], format!("{} {}", tr("Prueba"), t.name), t.cmd, ctx);
     }
 
     /// Todas las pruebas del fichero activo.
@@ -280,34 +401,134 @@ impl App {
             return;
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.start_tests(path, list.into_iter().map(|t| t.name).collect(), format!("{} {name}", tr("Pruebas de")), all, ctx);
+        self.start_tests(list.into_iter().map(|t| (path.clone(), t.name)).collect(), format!("{} {name}", tr("Pruebas de")), all, ctx);
     }
 
-    fn start_tests(&mut self, path: PathBuf, names: Vec<String>, title: String, cmd: String, ctx: &egui::Context) {
-        for n in &names {
-            self.tests.results.insert((path.clone(), n.clone()), None);
+    pub fn start_tests(&mut self, which: Vec<(PathBuf, String)>, title: String, cmd: String, ctx: &egui::Context) {
+        for k in &which {
+            self.tests.results.insert(k.clone(), None);
         }
         self.run_task(title, cmd, ctx);
-        self.tests.running = Some((path, names));
+        self.tests.running = Some(which);
     }
 
     /// Al acabar la tarea: lo que ha salido de cada prueba.
     pub fn tests_finished(&mut self, code: Option<i32>) {
-        let Some((path, names)) = self.tests.running.take() else { return };
+        let Some(which) = self.tests.running.take() else { return };
         let found = parse_results(&self.output.lines);
-        for n in &names {
-            let r = found.iter().find(|(f, _)| f == n || f.ends_with(&format!("::{n}"))).map(|x| x.1);
+        let single = which.len() == 1;
+        for (path, n) in which {
+            let r = found.iter().find(|(f, _)| *f == n || f.ends_with(&format!("::{n}"))).map(|x| x.1);
             // Sin línea propia en la salida: lo dice el código (si era solo una).
-            let r = r.or_else(|| (names.len() == 1).then_some(code == Some(0)));
+            let r = r.or_else(|| single.then_some(code == Some(0)));
             match r {
                 Some(ok) => {
-                    self.tests.results.insert((path.clone(), n.clone()), Some(ok));
+                    self.tests.results.insert((path, n), Some(ok));
                 }
                 None => {
-                    self.tests.results.remove(&(path.clone(), n.clone()));
+                    self.tests.results.remove(&(path, n));
                 }
             }
         }
+    }
+
+    /// Vuelve a buscar las pruebas del proyecto (en otro hilo).
+    pub fn rescan_tests(&mut self, ctx: &egui::Context) {
+        let root = self.root.clone();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(scan_project(&root));
+            ctx.request_repaint();
+        });
+        self.tests.scan_rx = Some(rx);
+        self.tests.scanned = Some(self.root.clone());
+    }
+
+    /// Todas las pruebas del proyecto.
+    pub fn run_all_tests(&mut self, ctx: &egui::Context) {
+        let Some(cmd) = all_command(&self.tests.project) else {
+            self.say(tr("No se han encontrado pruebas en el proyecto").into_owned(), true);
+            return;
+        };
+        let which = self.tests.project.iter().flat_map(|f| f.items.iter().map(|t| (f.path.clone(), t.name.clone()))).collect();
+        self.start_tests(which, tr("Todas las pruebas").into_owned(), cmd, ctx);
+    }
+
+    /// Otra vez las que fallaron la última vez.
+    pub fn run_failed_tests(&mut self, ctx: &egui::Context) {
+        let mut which = Vec::new();
+        let mut cmds: Vec<String> = Vec::new();
+        for f in &self.tests.project {
+            for t in &f.items {
+                if self.tests.results.get(&(f.path.clone(), t.name.clone())) == Some(&Some(false)) {
+                    which.push((f.path.clone(), t.name.clone()));
+                    cmds.push(t.cmd.clone());
+                }
+            }
+        }
+        if which.is_empty() {
+            self.say(tr("No ha fallado ninguna prueba").into_owned(), false);
+            return;
+        }
+        self.start_tests(which, tr("Las pruebas que fallaron").into_owned(), chain(&cmds), ctx);
+    }
+
+    /// Una prueba del panel (o todas las de un fichero, sin nombre).
+    pub fn run_test_in(&mut self, path: PathBuf, name: Option<String>, ctx: &egui::Context) {
+        let Some(f) = self.tests.project.iter().find(|f| f.path == path).cloned() else { return };
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match name {
+            Some(n) => {
+                if let Some(t) = f.items.iter().find(|t| t.name == n) {
+                    self.start_tests(vec![(path.clone(), n.clone())], format!("{} {n}", tr("Prueba")), t.cmd.clone(), ctx);
+                }
+            }
+            None => {
+                if let Some(all) = f.all.clone() {
+                    self.start_tests(f.items.iter().map(|t| (path.clone(), t.name.clone())).collect(), format!("{} {file}", tr("Pruebas de")), all, ctx);
+                }
+            }
+        }
+    }
+
+    /// Crea las pruebas del fichero activo: en Rust, un `mod tests` al final;
+    /// en los demás, el fichero de pruebas de al lado (si ya está, lo abre).
+    pub fn new_tests(&mut self) {
+        let Some(d) = self.doc() else { return };
+        let Some(path) = d.path.clone() else {
+            self.say(tr("Guarda antes el fichero").into_owned(), true);
+            return;
+        };
+        let text = d.buf.text();
+        let Some((file, body)) = skeleton(&path, &text) else {
+            self.say(tr("No sé crear pruebas para este lenguaje (sí para Rust, Python, Go, JavaScript y TypeScript)").into_owned(), true);
+            return;
+        };
+        if file == path {
+            if text.contains("#[cfg(test)]") {
+                if let Some(l) = text.lines().position(|l| l.contains("#[cfg(test)]")) {
+                    self.edit(|d| {
+                        d.goto_line(l);
+                        d.center = true;
+                    });
+                }
+                return;
+            }
+            self.edit(|d| {
+                let end = d.buf.len_chars();
+                d.set_caret(end, false);
+                d.insert_snippet(&body);
+                d.center = true;
+            });
+        } else {
+            if !file.exists() && std::fs::write(&file, body).is_err() {
+                self.say(format!("{} {}", tr("No se pudo crear"), file.display()), true);
+                return;
+            }
+            self.open_path(&file);
+        }
+        self.tests.scanned = None;
     }
 }
 
@@ -337,6 +558,39 @@ mod tests {
         assert!(r.contains(&("TestCosa::test_dos".into(), true)));
         assert!(r.contains(&("falla a propósito".into(), false)));
         assert!(r.contains(&("suma".into(), true)));
+    }
+
+    #[test]
+    fn esqueletos() {
+        let (f, b) = skeleton(Path::new("/p/src/calc.py"), "").unwrap();
+        assert_eq!(f, Path::new("/p/src/test_calc.py"));
+        assert!(b.contains("from calc import") && b.contains("def test_funciona"));
+        let (f, b) = skeleton(Path::new("/p/suma.go"), "// x\npackage cuentas\n").unwrap();
+        assert_eq!(f, Path::new("/p/suma_test.go"));
+        assert!(b.starts_with("package cuentas\n") && b.contains("func TestFunciona(t *testing.T)"));
+        let (f, b) = skeleton(Path::new("/p/a.mjs"), "").unwrap();
+        assert_eq!(f, Path::new("/p/a.test.mjs"));
+        assert!(b.contains("from 'node:test'"));
+        let (f, b) = skeleton(Path::new("/p/src/lib.rs"), "").unwrap();
+        assert_eq!(f, Path::new("/p/src/lib.rs"));
+        assert!(b.contains("mod tests") && b.contains("#[test]"));
+        assert!(skeleton(Path::new("/p/x.txt"), "").is_none());
+        // Todas: un cargo test por crate y la orden de cada fichero de lo demás.
+        let fs = vec![
+            FileTests { path: "/no/existe/a.py".into(), items: vec![], all: Some("A".into()) },
+            FileTests { path: "/no/existe/b.py".into(), items: vec![], all: Some("A".into()) },
+            FileTests { path: "/no/existe/c.go".into(), items: vec![], all: Some("C".into()) },
+        ];
+        assert_eq!(all_command(&fs).unwrap(), chain(&["A".into(), "C".into()]));
+        #[cfg(unix)]
+        {
+            // Si falla cualquiera, falla todo; y siguen las demás.
+            let run = |c: &str| std::process::Command::new("sh").arg("-c").arg(c).output().unwrap();
+            let o = run(&chain(&["false".into(), "echo sigue".into()]));
+            assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).contains("sigue"));
+            assert!(run(&chain(&["true".into(), "true".into()])).status.success());
+        }
+        assert!(all_command(&[]).is_none());
     }
 
     #[test]

@@ -150,10 +150,13 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Barra lateral** con su riel de iconos (su botón está abajo a la
   izquierda, en la línea de estado):
   - el **explorador** de la carpeta del proyecto (clic derecho: nuevo
-    archivo, nueva carpeta, renombrar, eliminar, copiar la ruta);
+    archivo, nueva carpeta, renombrar, eliminar, copiar la ruta); los
+    archivos ocultos (los que empiezan por punto) se ven o no según Ajustes
+    → Apariencia, o desde el menú de la carpeta junto a su título;
   - **Pestañas**: los ficheros abiertos en lista, con su carpeta;
   - **Navegar**: las funciones, tipos y títulos del fichero, con filtro; un
-    clic lleva a su línea y se marca dónde está el cursor;
+    clic lleva a su línea y se marca dónde está el cursor; con la vista
+    previa (en lugar del código o al lado), la lleva también a ese título;
   - **Esqueletos**: un `switch`, un bucle, una función… del lenguaje del
     fichero, que se insertan con la sangría de la línea;
   - **Buscar**, como el de Xedit: lo encontrado se ilumina en el texto y en
@@ -162,7 +165,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
     que escribe el nuevo como estaba el viejo (`PUERTO` → `PORT`). Con «En
     el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (con `rg`, o
     `grep`), por palabra completa o expresión regular, agrupado por fichero;
-  - **Git** (`Ctrl+Shift+G`): ver abajo.
+  - **Git** (`Ctrl+Shift+G`): ver abajo;
+  - **Pruebas**: las pruebas unitarias de todo el proyecto (ver abajo).
 
   Navegar y Esqueletos solo aparecen con un fichero de un lenguaje reconocido.
 - **Varios cursores**: `Alt+clic` pone otro, `Ctrl+Alt+↑/↓` (o
@@ -365,6 +369,16 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   pulsarlo se ejecuta esa sola en «Salida» y se queda con ✓ o ✗. En el menú
   del botón derecho, «Ejecutar esta prueba» y «Ejecutar las pruebas del
   fichero» (también en Ajustes → Atajos, sin atajo de fábrica).
+- **Panel de pruebas** (el matraz de la barra lateral): todas las pruebas del
+  proyecto, por fichero, con cómo salieron la última vez (sin probar, en
+  marcha, ✓ o ✗) y la cuenta de cada cosa. «Ejecutar todas» (un `cargo test`
+  por crate y la orden de cada fichero de lo demás), «Las que fallaron», y el
+  ▶ de cada fichero o de cada prueba; un clic en una lleva a ella. Se
+  actualiza al escribir en el fichero activo. **Crear pruebas** hace las del
+  fichero activo: en Rust, un `mod tests` al final; en Python
+  `test_<fichero>.py`, en Go `<fichero>_test.go` y en JavaScript /
+  TypeScript `<fichero>.test.<ext>` (con vitest, jest o `node:test`, el que
+  use el proyecto); si ya existe, lo abre.
 - **Lanzadores** de `.vscode/launch.json` (tipos `cppdbg`, `lldb`,
   `debugpy`/`python` y `node`/`pwa-node`, con `program`, `args`, `cwd`,
   `env`, `stopOnEntry` y `preLaunchTask`), en «Tareas…» y en el menú del
@@ -435,6 +449,10 @@ Cid: se guardan solas al dejar de escribir y las demás ventanas las recargan).
 Se ordenan en **carpetas** (crear, renombrar, papelera; una página se mueve
 arrastrándola a una carpeta) y se buscan por su texto. Las notas Markdown
 antiguas se convierten solas (el original queda en `.markdown/`).
+**Importar** (clic derecho en una carpeta, o en «Notas»): Markdown y HTML se
+convierten en páginas con su formato, tablas, tareas e imágenes (que se
+copian a `imagenes/`); de un PDF se saca el texto en párrafos (con
+`pdftotext`, de poppler) y el PDF queda adjunto, enlazado al principio.
 
 La **cinta** de arriba tiene dos pestañas:
 
@@ -608,7 +626,8 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/cliphist.rs` | El historial de lo copiado |
 | `src/print.rs` | Imprimir y exportar a HTML y PDF (y las notas, a Markdown) |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
-| `src/testrun.rs` | Las pruebas del fichero: encontrarlas, ejecutarlas y leer qué salió |
+| `src/testrun.rs` | Las pruebas: encontrarlas (en el fichero y en el proyecto), ejecutarlas, leer qué salió y crear las de un fichero |
+| `src/testpanel.rs` | El panel Pruebas de la barra lateral |
 | `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |

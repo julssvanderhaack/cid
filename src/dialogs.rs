@@ -55,6 +55,8 @@ pub enum FileMode {
     SaveAs,
     /// Una imagen para meter en la nota.
     Image,
+    /// Markdown, HTML o PDF que importar a una carpeta de notas.
+    ImportNotes,
     /// Dónde y con qué nombre exportar (PDF o HTML).
     Export(crate::print::Export),
 }
@@ -643,6 +645,7 @@ impl App {
                         label(ui, y, "Se ve en el editor");
                         let st = &mut self.settings;
                         changed |= check(ui, &mut y, "minimap", "Minimapa a la derecha del texto", &mut st.minimap);
+                        changed |= check(ui, &mut y, "hidden", "Archivos ocultos en el explorador", &mut st.show_hidden);
                         changed |= check(ui, &mut y, "guides", "Guías de sangría", &mut st.indent_guides);
                         changed |= check(ui, &mut y, "sticky", "Cabecera fija con el bloque donde estás", &mut st.sticky_header);
                         changed |= check(ui, &mut y, "crumbs", "Ruta y símbolos sobre el editor", &mut st.breadcrumbs);
@@ -1071,6 +1074,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Pantalla completa (F11)", "Con la barra del agente de IA"),
     (0, "Se ve en el editor", "Se ve en el editor"),
     (0, "Se ve en el editor", "Minimapa a la derecha del texto"),
+    (0, "Se ve en el editor", "Archivos ocultos en el explorador"),
     (0, "Se ve en el editor", "Guías de sangría"),
     (0, "Se ve en el editor", "Cabecera fija con el bloque donde estás"),
     (0, "Se ve en el editor", "Ruta y símbolos sobre el editor"),

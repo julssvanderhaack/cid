@@ -49,6 +49,8 @@ pub struct Settings {
     pub terminal_in_file_dir: bool,
     // Lo que se puede quitar si molesta.
     pub minimap: bool,
+    /// Ver en el explorador los ficheros y carpetas que empiezan por punto.
+    pub show_hidden: bool,
     pub indent_guides: bool,
     pub sticky_header: bool,
     pub breadcrumbs: bool,
@@ -141,6 +143,7 @@ impl Default for Settings {
             lang: "es".into(),
             terminal_in_file_dir: false,
             minimap: true,
+            show_hidden: true,
             indent_guides: true,
             sticky_header: true,
             breadcrumbs: true,

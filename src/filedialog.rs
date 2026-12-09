@@ -165,6 +165,7 @@ impl App {
             FileMode::Export(crate::print::Export::Markdown) => "Exportar a Markdown",
             FileMode::Export(_) => "Exportar a PDF",
             FileMode::Image => "Insertar una imagen",
+            FileMode::ImportNotes => "Importar a las notas (Markdown, HTML o PDF)",
         };
         let size = vec2(920.0f32.min(full.width() - 40.0), 640.0f32.min(full.height() - 40.0));
         let rect = dialog_frame(ui, full, size, lk, id, title);
@@ -198,7 +199,7 @@ impl App {
             let p = PathBuf::from(expand_home(fd.path_text.trim()));
             if p.is_dir() {
                 go = Some(p);
-            } else if p.is_file() && matches!(fd.mode, FileMode::OpenFile | FileMode::Image) {
+            } else if p.is_file() && matches!(fd.mode, FileMode::OpenFile | FileMode::Image | FileMode::ImportNotes) {
                 accept.push(p);
             } else if let (Some(parent), true) = (p.parent().filter(|d| d.is_dir()), fd.mode.saves()) {
                 // Una ruta entera al guardar: su carpeta y su nombre.
@@ -398,7 +399,7 @@ impl App {
                 fd.sel = Some(k);
                 open_sel = true;
             } else if resp.clicked() {
-                if ctrl && matches!(fd.mode, FileMode::OpenFile | FileMode::Image) && !e.dir {
+                if ctrl && matches!(fd.mode, FileMode::OpenFile | FileMode::Image | FileMode::ImportNotes) && !e.dir {
                     // Ctrl+clic: varios ficheros a la vez.
                     if let Some(prev) = fd.sel.take().and_then(|k| view.get(k)).map(|i| &fd.entries[*i]).filter(|e| !e.dir) {
                         fd.picked.insert(prev.name.clone());
@@ -433,6 +434,7 @@ impl App {
         fd.first = false;
         let ok_label = match fd.mode {
             FileMode::Image => "Insertar",
+            FileMode::ImportNotes => "Importar",
             FileMode::OpenFile if fd.picked.len() > 1 => "Abrir todos",
             FileMode::OpenFile => "Abrir",
             FileMode::OpenFolder => "Abrir esta carpeta",
@@ -471,7 +473,7 @@ impl App {
                     None if ok_clicked => accept.push(fd.dir.clone()),
                     None => {}
                 },
-                FileMode::OpenFile | FileMode::Image => {
+                FileMode::OpenFile | FileMode::Image | FileMode::ImportNotes => {
                     if !fd.picked.is_empty() {
                         accept.extend(fd.picked.iter().map(|n| fd.dir.join(n)));
                         if let Some((name, false)) = &chosen {
@@ -507,6 +509,7 @@ impl App {
                 }
             }
             FileMode::OpenFolder => self.actions.push(Action::OpenFolder(accept.remove(0))),
+            FileMode::ImportNotes => self.actions.push(Action::ImportNotes(accept)),
             FileMode::Image => {
                 for p in accept {
                     self.actions.push(Action::NoteCmd(crate::rich::Cmd::ImageFile(p)));

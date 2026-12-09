@@ -23,6 +23,8 @@ pub struct Explorer {
     cache: HashMap<PathBuf, Vec<Entry>>,
     pub scroll: f32,
     pub selected: Option<PathBuf>,
+    /// Ver los ocultos (los que empiezan por punto).
+    pub hidden: bool,
 }
 
 fn read_dir(dir: &Path) -> Vec<Entry> {
@@ -44,11 +46,13 @@ fn read_dir(dir: &Path) -> Vec<Entry> {
 
 impl Explorer {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, expanded: HashSet::new(), cache: HashMap::new(), scroll: 0.0, selected: None }
+        Self { root, expanded: HashSet::new(), cache: HashMap::new(), scroll: 0.0, selected: None, hidden: true }
     }
 
     pub fn set_root(&mut self, root: PathBuf) {
+        let hidden = self.hidden;
         *self = Self::new(root);
+        self.hidden = hidden;
     }
 
     /// Vuelve a leer las carpetas (tras crear, renombrar o borrar).
@@ -88,6 +92,9 @@ impl Explorer {
         }
         let entries = self.cache[dir].clone();
         for e in entries {
+            if !self.hidden && e.name.starts_with('.') {
+                continue;
+            }
             let open = e.dir && self.expanded.contains(&e.path);
             let path = e.path.clone();
             out.push(Row { entry: e, depth, open });

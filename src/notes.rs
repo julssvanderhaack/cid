@@ -33,6 +33,8 @@ pub struct Notes {
     pub collapsed: std::collections::HashSet<PathBuf>,
     /// La carpeta elegida: ahí van las páginas nuevas.
     pub folder: Option<PathBuf>,
+    /// Dónde van los ficheros que se están eligiendo para importar.
+    pub import_to: Option<PathBuf>,
     last_scan: Option<Instant>,
     pub filter: String,
     /// Por documento: (versión, desde cuándo) para guardarlas solas.
@@ -58,7 +60,7 @@ pub fn is_note(p: &Path) -> bool {
 }
 
 fn skip_dir(name: &str) -> bool {
-    name.starts_with('.') || name == "imagenes"
+    name.starts_with('.') || name == "imagenes" || name == "adjuntos"
 }
 
 fn walk(d: &Path, folders: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>) {
@@ -107,7 +109,7 @@ fn migrate() -> Vec<(String, String)> {
                 continue;
             }
             let Ok(md) = std::fs::read_to_string(&p) else { continue };
-            let html = crate::print::md_to_html(&md);
+            let html = md_note_html(&md);
             let mut frag = crate::rich::html::fragment_from_html(&html);
             // El primer título es el de la página.
             let title = match frag.first() {
@@ -135,6 +137,163 @@ fn migrate() -> Vec<(String, String)> {
         }
     }
     renamed
+}
+
+/// Un Markdown en HTML para hacer de él una nota: las tareas (`- [ ]`), con
+/// casillas de verdad en lugar de los ☐ ☑ de imprimir.
+fn md_note_html(md: &str) -> String {
+    let html = crate::print::md_to_html(md);
+    let re = Regex::new(r"<li>(\s*(?:<p>)?)([☐☑]) ").expect("regex");
+    re.replace_all(&html, |c: &regex::Captures| format!("<li>{}<input type=\"checkbox\"{}>", &c[1], if &c[2] == "☑" { " checked" } else { "" })).into_owned()
+}
+
+/// Un nombre de fichero libre en `dir` («nombre.ext», «nombre-2.ext»…).
+fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let stem: String = stem.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let stem = if stem.trim().is_empty() { "importada".to_string() } else { stem.trim().to_string() };
+    let mut p = dir.join(format!("{stem}.{ext}"));
+    let mut k = 2;
+    while p.exists() {
+        p = dir.join(format!("{stem}-{k}.{ext}"));
+        k += 1;
+    }
+    p
+}
+
+/// El texto de un PDF (con `pdftotext`) en párrafos: las líneas de un mismo
+/// párrafo se juntan, y las palabras partidas con guion al final de línea, también.
+/// Un párrafo acaba en una línea en blanco, en una línea corta (un título, el
+/// final de un párrafo) o en una que acaba en punto, dos puntos, ? o !.
+fn pdf_paragraphs(text: &str) -> Vec<String> {
+    let text = text.replace('\u{c}', "\n\n");
+    let width = text.lines().map(|l| l.trim().chars().count()).max().unwrap_or(0);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if cur.ends_with('-') && l.starts_with(|c: char| c.is_lowercase()) {
+            cur.pop();
+        } else if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(l);
+        let short = (l.chars().count() as f32) < width as f32 * 0.6;
+        if l.ends_with('-') {
+            continue;
+        }
+        if short || l.ends_with(['.', ':', '?', '!']) {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Convierte un Markdown, un HTML o un PDF en una página de notas de `folder`:
+/// devuelve la página nueva. Las imágenes del fichero (las que están en el
+/// disco) se copian a `imagenes/` de la carpeta, y el PDF, a `adjuntos/`.
+pub fn import_page(src: &Path, folder: &Path) -> Result<PathBuf, String> {
+    use crate::rich::model::{Block, Kind, Page};
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let from_dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+    let _ = std::fs::create_dir_all(folder);
+    let mut title = None;
+    let mut frag = match ext.as_str() {
+        "md" | "markdown" | "mdown" | "mkd" => {
+            let md = std::fs::read_to_string(src).map_err(|e| format!("{name}: {e}"))?;
+            crate::rich::html::fragment_from_html(&md_note_html(&md))
+        }
+        "html" | "htm" | "xhtml" => {
+            let bytes = std::fs::read(src).map_err(|e| format!("{name}: {e}"))?;
+            let html = String::from_utf8_lossy(&bytes);
+            title = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").ok().and_then(|re| re.captures(&html).map(|c| unescape(c[1].trim()))).filter(|t| !t.is_empty());
+            // Solo el cuerpo: lo de <head> (estilos, guiones) no es texto.
+            let body = Regex::new(r"(?is)<body[^>]*>(.*)</body>").ok().and_then(|re| re.captures(&html).map(|c| c[1].to_string()));
+            let body = body.unwrap_or_else(|| html.to_string());
+            let clean = Regex::new(r"(?is)<(script|style|noscript)[^>]*>.*?</(script|style|noscript)>").map(|re| re.replace_all(&body, "").into_owned()).unwrap_or(body);
+            crate::rich::html::fragment_from_html(&clean)
+        }
+        "pdf" => {
+            let out = crate::sys::command("pdftotext")
+                .args(["-enc", "UTF-8"])
+                .arg(src)
+                .arg("-")
+                .output()
+                .map_err(|_| tr("Para importar un PDF hace falta pdftotext (poppler)").into_owned())?;
+            if !out.status.success() {
+                return Err(format!("{name}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            // El PDF va también, adjunto, con un enlace al principio.
+            let att = folder.join("adjuntos");
+            let _ = std::fs::create_dir_all(&att);
+            let copy = free_name(&att, &stem, "pdf");
+            std::fs::copy(src, &copy).map_err(|e| format!("{name}: {e}"))?;
+            let rel = format!("adjuntos/{}", copy.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let mut html = format!("<p><a href=\"{}\">{} {}</a></p>", esc(&rel).replace('"', "&quot;"), esc(&tr("PDF original:")), esc(&name));
+            let mut paras = pdf_paragraphs(&text);
+            // La primera línea, si es corta y no acaba en punto, es el título.
+            if paras.first().is_some_and(|p| p.chars().count() <= 80 && !p.ends_with('.')) {
+                title = Some(paras.remove(0));
+            }
+            if paras.is_empty() {
+                html.push_str(&format!("<p><i>{}</i></p>", esc(&tr("El PDF no tiene texto (quizá es una imagen escaneada)."))));
+            }
+            for p in paras {
+                html.push_str(&format!("<p>{}</p>", esc(&p)));
+            }
+            crate::rich::html::fragment_from_html(&html)
+        }
+        _ => return Err(format!("{name}: {}", tr("solo se importan Markdown, HTML y PDF"))),
+    };
+    // El primer título es el de la página (si no lo había ya, o si es el mismo).
+    if let Some(Block::Text(t)) = frag.first() {
+        if matches!(t.kind, Kind::H1 | Kind::H2) && title.as_ref().is_none_or(|x| x.trim() == t.text().trim()) {
+            title = Some(t.text());
+            frag.remove(0);
+        }
+    }
+    // Las imágenes del disco, a imagenes/ de la carpeta de notas.
+    for b in frag.iter_mut() {
+        if let Block::Image(im) = b {
+            if im.src.contains("://") || im.src.starts_with("data:") {
+                continue;
+            }
+            let path = Path::new(&im.src);
+            let from = if path.is_absolute() { path.to_path_buf() } else { from_dir.join(path) };
+            if !from.is_file() {
+                continue;
+            }
+            let imgs = folder.join("imagenes");
+            let _ = std::fs::create_dir_all(&imgs);
+            let s = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let e = from.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "png".into());
+            let to = free_name(&imgs, &s, &e);
+            if std::fs::copy(&from, &to).is_ok() {
+                im.src = format!("imagenes/{}", to.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            }
+        }
+    }
+    let title = title.unwrap_or_else(|| stem.clone());
+    let created = std::fs::metadata(src).and_then(|m| m.modified()).ok().map(human_time).unwrap_or_default();
+    let mut page = Page::new(&title, &created);
+    page.blocks.truncate(1);
+    page.blocks.extend(frag);
+    page.fix();
+    let to = free_name(folder, &stem, "html");
+    std::fs::write(&to, crate::rich::html::page_html(&page)).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(to)
 }
 
 /// «2026-12-08 10:30» de una hora del sistema.
@@ -320,6 +479,35 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// Pide los ficheros que importar a la carpeta de notas `d`.
+    pub fn ask_import_notes(&mut self, d: PathBuf) {
+        self.notes.import_to = Some(d);
+        let dir = crate::sys::home().map(|h| if h.join("Documentos").is_dir() { h.join("Documentos") } else if h.join("Documents").is_dir() { h.join("Documents") } else { h }).unwrap_or_default();
+        self.dialog = Some(crate::dialogs::Dialog::file(crate::dialogs::FileMode::ImportNotes, dir, String::new()));
+    }
+
+    /// Importa los ficheros elegidos a la carpeta de notas pedida y abre la primera página.
+    pub fn import_notes(&mut self, files: Vec<PathBuf>) {
+        let d = self.notes.import_to.take().unwrap_or_else(dir);
+        let (mut made, mut errs) = (Vec::new(), Vec::new());
+        for f in &files {
+            match import_page(f, &d) {
+                Ok(p) => made.push(p),
+                Err(e) => errs.push(e),
+            }
+        }
+        self.notes.last_scan = None;
+        self.notes.folder = Some(d);
+        if let Some(e) = errs.first() {
+            self.say(format!("{} ({} {})", e, errs.len(), tr("sin importar")), true);
+        } else {
+            self.say(format!("{} {}", made.len(), tr(if made.len() == 1 { "página importada" } else { "páginas importadas" })), false);
+        }
+        if let Some(p) = made.into_iter().next() {
+            self.open_note(p);
+        }
     }
 
     pub fn new_note(&mut self) {
@@ -677,6 +865,7 @@ impl App {
                     vec![
                         crate::dialogs::MenuItem::new("Página nueva", "", Action::NewNoteIn(root.clone())),
                         crate::dialogs::MenuItem::new("Carpeta nueva…", "", Action::NewNoteFolder(root.clone())),
+                        crate::dialogs::MenuItem::new("Importar Markdown, HTML o PDF…", "", Action::AskImportNotes(root.clone())).sep(),
                     ],
                 ));
             }
@@ -734,6 +923,7 @@ impl App {
                             vec![
                                 crate::dialogs::MenuItem::new("Página nueva aquí", "", Action::NewNoteIn(path.clone())),
                                 crate::dialogs::MenuItem::new("Subcarpeta nueva…", "", Action::NewNoteFolder(path.clone())),
+                                crate::dialogs::MenuItem::new("Importar Markdown, HTML o PDF aquí…", "", Action::AskImportNotes(path.clone())),
                                 crate::dialogs::MenuItem::new("Cambiar el nombre…", "", Action::RenameNoteFolder(path.clone())).sep(),
                                 crate::dialogs::MenuItem::new("Mandar la carpeta a la papelera", "", Action::DeleteNoteFolder(path.clone())).sep(),
                             ],
@@ -820,6 +1010,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importar() {
+        // El PDF: líneas juntas en párrafos y palabras partidas con guion.
+        assert_eq!(pdf_paragraphs("Una línea larga que sigue\ny se par-\ntió.\n\nOtro\u{c}Página dos"), vec!["Una línea larga que sigue y se partió.", "Otro", "Página dos"]);
+        assert_eq!(
+            pdf_paragraphs("Título\nUn párrafo largo que ocupa toda la línea de\nlado a lado y acaba aquí.\nOtro que empieza en la misma\npágina."),
+            vec!["Título", "Un párrafo largo que ocupa toda la línea de lado a lado y acaba aquí.", "Otro que empieza en la misma página."]
+        );
+        let tmp = std::env::temp_dir().join(format!("cid-importar-{}", std::process::id()));
+        let (from, to) = (tmp.join("origen"), tmp.join("notas"));
+        std::fs::create_dir_all(from.join("img")).unwrap();
+        std::fs::write(from.join("img/gato.png"), b"png").unwrap();
+        // Markdown: el primer título es el de la página y la imagen va con ella.
+        std::fs::write(from.join("receta.md"), "# Tortilla\n\nCon **huevos**.\n\n- [ ] batir\n- [x] pelar\n\n![gato](img/gato.png)\n").unwrap();
+        let page = import_page(&from.join("receta.md"), &to).unwrap();
+        let html = std::fs::read_to_string(&page).unwrap();
+        assert!(html.contains("Tortilla") && html.contains("huevos") && html.contains("imagenes/gato.png"), "{html}");
+        assert!(to.join("imagenes/gato.png").is_file());
+        assert!(html.contains("<input type=\"checkbox\" disabled>batir") && html.contains("checked>pelar") && !html.contains('☐'), "{html}");
+        // HTML: el título de <title>, sin guiones ni estilos; otra vez, otro nombre.
+        std::fs::write(from.join("web.html"), "<html><head><title>La web</title><style>p{}</style></head><body><script>x()</script><p>Hola</p></body></html>").unwrap();
+        let a = import_page(&from.join("web.html"), &to).unwrap();
+        let b = import_page(&from.join("web.html"), &to).unwrap();
+        assert_ne!(a, b);
+        let html = std::fs::read_to_string(&a).unwrap();
+        assert!(html.contains("La web") && html.contains("Hola") && !html.contains("x()"), "{html}");
+        // Con el mismo título en <title> y en <h1>, una vez.
+        std::fs::write(from.join("dos.html"), "<title>Uno</title><h1>Uno</h1><p>texto</p>").unwrap();
+        let html = std::fs::read_to_string(import_page(&from.join("dos.html"), &to).unwrap()).unwrap();
+        assert_eq!(html.matches(">Uno</h1>").count(), 1, "{html}");
+        assert!(import_page(&from.join("img/gato.png"), &to).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn paste_conversions() {

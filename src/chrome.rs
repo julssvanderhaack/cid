@@ -104,6 +104,7 @@ impl App {
                 SideTab::Notes => self.notes_panel(ui, side, &lk),
                 SideTab::Search => self.search_panel(ui, side, &lk),
                 SideTab::Git => self.git_panel(ui, side, &lk),
+                SideTab::Tests => self.tests_panel(ui, side, &lk),
             }
             // El borde: se arrastra para cambiar el ancho.
             let grip = Rect::from_min_max(pos2(side.right() - 3.0, side.top()), pos2(side.right() + 3.0, side.bottom()));
@@ -738,6 +739,7 @@ impl App {
             (Icon::Snippet, SideTab::Snippets, "Esqueletos de código", code),
             (Icon::Search, SideTab::Search, "Buscar (Ctrl+F)", true),
             (Icon::Git, SideTab::Git, "Git (Ctrl+Shift+G)", true),
+            (Icon::Flask, SideTab::Tests, "Pruebas unitarias del proyecto", true),
             (Icon::Note, SideTab::Notes, "Notas (compartidas por todas las ventanas)", self.settings.notes),
         ];
         for (icon, tab, tip, there) in tabs {
@@ -1022,10 +1024,13 @@ impl App {
             if let Some(parent) = self.root.parent() {
                 items.push(MenuItem::new("Subir a la carpeta de arriba", "", Action::OpenFolder(parent.to_path_buf())).sep());
             }
+            let hidden = if self.settings.show_hidden { "Ocultar los archivos ocultos" } else { "Ver los archivos ocultos" };
+            items.push(MenuItem::new(hidden, "", Action::ToggleHidden).sep());
             self.menu = Some(Menu::new(fb.left_bottom() + vec2(0.0, 2.0), items));
         }
         fr.on_hover_text(tr("Cambiar de carpeta"));
         let list = Rect::from_min_max(pos2(rect.left(), top), rect.max);
+        self.explorer.hidden = self.settings.show_hidden;
         let rows = self.explorer.rows();
         let row_h = (s * 1.9).round();
         let modal = self.menu.is_some() || self.dialog.is_some();

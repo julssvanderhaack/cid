@@ -173,7 +173,9 @@ impl App {
                 let buf = &doc.buf;
                 let caret_line = buf.line_of(doc.caret);
                 if let Some((_, pv)) = self.split.preview.as_mut() {
-                    pv.follow = self.settings.preview_follow.then_some(caret_line);
+                    if self.settings.preview_follow {
+                        pv.follow = Some(caret_line);
+                    }
                     (side_used, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
                 }

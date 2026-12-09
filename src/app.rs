@@ -35,6 +35,7 @@ pub enum SideTab {
     Search,
     Git,
     Notes,
+    Tests,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,7 @@ pub enum Action {
     Activate(usize),
     TogglePreview,
     ToggleWrap,
+    ToggleHidden,
     InsertSnippet(String),
     GotoLineN(usize),
     OpenLink(String),
@@ -174,6 +176,13 @@ pub enum Action {
     /// Ejecutar la prueba de esa línea (o la del cursor) / las del fichero.
     RunTest(Option<usize>),
     RunFileTests,
+    /// El panel Pruebas: todas, las que fallaron, las de un fichero o una.
+    RunAllTests,
+    RunFailedTests,
+    RunTestIn(PathBuf, Option<String>),
+    RescanTests,
+    NewTests,
+    ToggleTestFile(PathBuf),
     /// El historial de lo copiado / pegar uno de él.
     PasteHistory,
     /// Una tarea de una nota, desde la agenda: marcar o desmarcar.
@@ -204,6 +213,9 @@ pub enum Action {
     PickCompare(crate::diff::Side),
     NoteCmd(crate::rich::Cmd),
     NewNoteFolder(PathBuf),
+    /// Elegir ficheros que importar a esa carpeta de notas, e importarlos.
+    AskImportNotes(PathBuf),
+    ImportNotes(Vec<PathBuf>),
     RenameNoteFolder(PathBuf),
     DeleteNoteFolder(PathBuf),
     MoveNote(PathBuf, PathBuf),
@@ -329,7 +341,7 @@ pub struct App {
     /// El selector de color abierto: (documento, desde, hasta, color, texto de antes, dónde).
     pub color_edit: Option<(u64, usize, usize, egui::Color32, String, egui::Pos2)>,
     pub outline_filter: String,
-    pub panel_scroll: [f32; 4], // pestañas, navegar, esqueletos
+    pub panel_scroll: [f32; 5], // pestañas, navegar, esqueletos
     pub fonts: Option<Vec<crate::fonts::Family>>,
     pub pinch: Option<crate::gestures::Pinch>,
     pub code: crate::code::CodeState,
@@ -464,7 +476,7 @@ impl App {
             agenda: Default::default(),
             color_edit: None,
             outline_filter: String::new(),
-            panel_scroll: [0.0; 4],
+            panel_scroll: [0.0; 5],
             fonts: None,
             pinch,
             code: Default::default(),
@@ -1345,6 +1357,10 @@ impl App {
                 }
                 self.popup = None;
             }
+            Action::ToggleHidden => {
+                self.settings.show_hidden = !self.settings.show_hidden;
+                self.settings.save();
+            }
             Action::ToggleWrap => {
                 self.settings.wrap = !self.settings.wrap;
                 self.settings.save();
@@ -1363,6 +1379,16 @@ impl App {
                     d.goto_line(line);
                     d.center = true;
                 });
+                // Con la vista previa (en lugar del código o al lado), que vaya ahí también.
+                let id = self.doc().map(|d| d.id);
+                if let Some(pv) = self.doc_mut().and_then(|d| d.preview.as_mut()) {
+                    pv.goto_line(line);
+                }
+                if let Some((pid, pv)) = self.split.preview.as_mut() {
+                    if Some(*pid) == id {
+                        pv.goto_line(line);
+                    }
+                }
                 self.focus = Focus::Editor;
                 release_focus(ctx);
             }
@@ -1575,6 +1601,12 @@ impl App {
             Action::DebugStart(line) => self.start_debug(line, ctx),
             Action::RunTest(line) => self.run_test_at(line, ctx),
             Action::RunFileTests => self.run_file_tests(ctx),
+            Action::RunAllTests => self.run_all_tests(ctx),
+            Action::RunFailedTests => self.run_failed_tests(ctx),
+            Action::RunTestIn(p, n) => self.run_test_in(p, n, ctx),
+            Action::RescanTests => self.rescan_tests(ctx),
+            Action::NewTests => self.new_tests(),
+            Action::ToggleTestFile(p) => self.toggle_test_file(p),
             Action::PasteHistory => self.paste_history(),
             Action::ToggleNoteTask(p, b) => self.toggle_note_task(p, b),
             Action::AgendaDay(d) => self.agenda_day(d),
@@ -1622,6 +1654,8 @@ impl App {
             Action::CompareSides(a, b) => self.compare_sides(a, b),
             Action::NoteCmd(c) => self.note_cmd(c),
             Action::NewNoteFolder(p) => self.ask_note_folder(p),
+            Action::AskImportNotes(d) => self.ask_import_notes(d),
+            Action::ImportNotes(files) => self.import_notes(files),
             Action::RenameNoteFolder(p) => self.ask_rename_note_folder(p),
             Action::DeleteNoteFolder(p) => self.delete_note_folder(p),
             Action::MoveNote(p, to) => self.move_note(p, to),

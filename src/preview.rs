@@ -698,6 +698,8 @@ pub struct PreviewState {
     /// La línea del cursor en el código, para ir a esa parte (vista al lado).
     pub follow: Option<usize>,
     followed: Option<usize>,
+    /// Lo de `follow` va arriba del todo (al ir a un título desde Navegar).
+    follow_top: bool,
     /// Las líneas de los títulos en el código, cuántas hay, y dónde ha quedado cada título.
     src_heads: Vec<usize>,
     src_lines: usize,
@@ -706,6 +708,15 @@ pub struct PreviewState {
     pub sel: TextSel,
     /// Se ha pulsado con el botón derecho: el menú que toca.
     pub context: Option<crate::viewsel::ViewMenu>,
+}
+
+impl PreviewState {
+    /// Ir a la parte de la línea `line` del código (desde el panel Navegar).
+    pub fn goto_line(&mut self, line: usize) {
+        self.follow = Some(line);
+        self.followed = None;
+        self.follow_top = true;
+    }
 }
 
 /// Las líneas de los títulos de Markdown (`# …`), sin contar los bloques de código.
@@ -1123,6 +1134,7 @@ impl PreviewState {
             zoom: 1.0,
             follow: None,
             followed: None,
+            follow_top: false,
             src_heads: vec![],
             src_lines: 0,
             heads: vec![],
@@ -1220,7 +1232,8 @@ impl PreviewState {
             } else {
                 height * l as f32 / self.src_lines.max(1) as f32
             };
-            self.scroll = (target - rect.height() * 0.3).max(0.0);
+            let above = if std::mem::take(&mut self.follow_top) { 8.0 } else { rect.height() * 0.3 };
+            self.scroll = (target - above).max(0.0);
             ui.ctx().request_repaint();
         }
         // F3: a la siguiente coincidencia (o la anterior), dando la vuelta.

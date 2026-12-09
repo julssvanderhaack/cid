@@ -67,6 +67,7 @@ pub enum Icon {
     Up,
     Down,
     Logo,
+    Flask,
     Save,
     Undo,
     Redo,
@@ -267,6 +268,12 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             line(at(-0.85, 0.6), at(-0.4, 0.6));
         }
         Icon::Logo => crate::logo::draw(p, rect),
+        Icon::Flask => {
+            // Un matraz: el cuello, el cuerpo y el líquido.
+            p.line(vec![at(-0.25, -0.85), at(-0.25, -0.2), at(-0.8, 0.75), at(0.8, 0.75), at(0.25, -0.2), at(0.25, -0.85)], s);
+            line(at(-0.45, -0.85), at(0.45, -0.85));
+            line(at(-0.5, 0.25), at(0.5, 0.25));
+        }
     }
 }
 

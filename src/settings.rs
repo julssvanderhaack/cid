@@ -12,7 +12,7 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 
 pub const RECENT_MAX: usize = 12;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
@@ -100,7 +100,10 @@ pub struct Settings {
     pub toolbar_style: String,
     /// El logo de arriba a la izquierda: "both", "icon" o "text".
     pub logo_style: String,
-    /// El aspecto de minimizar, maximizar y cerrar: cid, gnome, kde, win11, winxp u omarchy.
+    /// Los botones de la ventana, como en SkyTermX: "windows", "classic", "macos", "gnome", "gnome_skytermx" o "kde".
+    pub window_buttons: String,
+    /// El de la 0.6 (cid, gnome, kde, win11, winxp, omarchy): se pasa a `window_buttons` al leerlo.
+    #[serde(skip_serializing)]
     pub win_buttons: String,
     /// Qué pone F11 a pantalla completa: "window" (todo) o "editor" (solo el editor, la vista partida y la terminal).
     pub f11_mode: String,
@@ -171,7 +174,8 @@ impl Default for Settings {
             notes: true,
             toolbar_style: "icon".into(),
             logo_style: "both".into(),
-            win_buttons: "cid".into(),
+            window_buttons: "gnome_skytermx".into(),
+            win_buttons: String::new(),
             f11_mode: "window".into(),
             f11_agent: true,
             tab_colors: Default::default(),
@@ -183,10 +187,7 @@ impl Default for Settings {
 }
 
 fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("cid").join("settings.toml"))
+    Some(crate::sys::config_base()?.join("cid").join("settings.toml"))
 }
 
 impl Settings {
@@ -220,6 +221,10 @@ impl Settings {
 
     fn clamped(self) -> Self {
         let mut s = self;
+        if !s.win_buttons.is_empty() {
+            s.window_buttons = crate::winbtn::from_old_key(&s.win_buttons).to_string();
+            s.win_buttons.clear();
+        }
         crate::keys::set(&s.keys);
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.ui_font_size = s.ui_font_size.clamp(10.0, 24.0);

@@ -819,14 +819,7 @@ impl App {
                 self.open_file_dialog(crate::dialogs::FileMode::OpenFile);
             }
             Compare::Clipboard => {
-                let clip = ["wl-paste", "xclip", "xsel"].iter().find_map(|cmd| {
-                    let args: &[&str] = match *cmd {
-                        "wl-paste" => &["-n"],
-                        "xclip" => &["-o", "-selection", "clipboard"],
-                        _ => &["-ob"],
-                    };
-                    std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                });
+                let clip = crate::sys::clip_text();
                 match clip {
                     Some(c) if !c.is_empty() => self.open_diff(&name, &text, &tr("portapapeles"), &c),
                     _ => self.say("El portapapeles está vacío", true),

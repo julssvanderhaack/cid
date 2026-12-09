@@ -63,6 +63,55 @@ Node, js-debug (el `js-debug-dap-*.tar.gz` de
 descomprimido en `~/.local/share/cid/js-debug`; también vale el de Mason o la
 ruta en `CID_JS_DEBUG`).
 
+### Compilar para Linux, para Windows o para los dos
+
+El código es uno solo para todos los sistemas: lo que es de cada uno va
+apartado en `src/sys.rs` (y en algún `#[cfg(windows)]`), y lo que se puede
+poner o quitar al compilar son *características* de Cargo:
+
+| Característica | Qué hace | De serie |
+|---|---|---|
+| `una-instancia` | Un solo Cid: lanzarlo otra vez abre lo que se le pasa en el que ya está (`cid --new` arranca otro aparte) | sí |
+| `wayland` | Soltar ficheros y el pellizco del touchpad hablando con Wayland (solo Linux) | sí |
+
+`compilar.sh` elige las de cada sistema y deja los paquetes en `dist/`:
+
+```sh
+./compilar.sh            # Linux:   dist/cid-X-linux-x86_64.tar.gz
+./compilar.sh windows    # Windows: dist/cid-X-windows-x86_64.zip
+./compilar.sh todo       # los dos
+CID_LINUX="wayland" ./compilar.sh linux   # otras características (vacía: ninguna)
+```
+
+Para Windows compila en la propia máquina si están `rustup target add
+x86_64-pc-windows-msvc` y [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
+(o el destino `x86_64-pc-windows-gnu` con MinGW); si no, lo compila en GitHub
+Actions (lo que esté subido en la rama actual, con `gh`) y se baja el `.zip`.
+A mano: `cargo build --release --no-default-features --features "wayland"`.
+
+### En Windows
+
+Se compila igual, con el Rust de [rustup](https://rustup.rs) y las
+herramientas de C++ de Visual Studio: `cargo build --release` deja
+`target\release\cid.exe`. Lo que cambia respecto a Linux (está todo en
+`src/sys.rs`):
+
+- Los ajustes, los esqueletos, el diccionario y las notas van en
+  `%APPDATA%\cid\`; las sesiones y la copia de los ficheros remotos, en
+  `%LOCALAPPDATA%\cid\`.
+- Las tareas y «Ejecutar» usan `cmd`, y la terminal, PowerShell.
+- Las tipografías se leen de las carpetas de Windows; la fecha, los avisos
+  de la agenda y el portapapeles (HTML e imágenes) son los del sistema.
+- Buscar en el proyecto funciona sin `rg` ni `grep` (si están, se usan).
+- El PDF se hace con Edge (o Chrome); «Imprimir» se lo pide al programa que
+  tenga los PDF y, si no sabe, lo abre.
+- SSH: el `ssh` de Windows no tiene conexión maestra, así que listar, abrir
+  y guardar necesitan entrar con clave o con el agente (sin contraseña).
+- Claude: si no hay un `claude` en el `PATH`, se usa el que trae la
+  extensión de VS Code.
+- No hay pellizco del touchpad (`Ctrl+rueda` sí) y el visor de PDF sigue
+  necesitando `poppler` (`pdfinfo`, `pdftoppm`).
+
 ## Qué tiene
 
 - **Ventana propia**, sin la barra de título del sistema. Arriba, a todo lo
@@ -229,9 +278,13 @@ ruta en `CID_JS_DEBUG`).
   activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
   `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
   salida; `Ctrl+clic` los abre.
-- **Botones de la ventana** con el aspecto de GNOME, KDE, Windows 11,
-  Windows XP, Omarchy o el propio de Cid (Ajustes → Apariencia, un
-  desplegable con la muestra de cada uno).
+- **Botones de la ventana** como en SkyTermX: los de Windows 11, Windows
+  clásico, el semáforo de macOS, GNOME, GNOME SkyTermX (el de serie) o KDE
+  (Ajustes → Apariencia, con `‹` y `›` y una muestra del elegido).
+- **Un solo Cid**: lanzarlo otra vez (`cid carpeta`, `cid fichero`) abre lo
+  pedido en el que ya está abierto, en una ventana o en una pestaña; `cid
+  --new` arranca uno aparte. La ventana principal vuelve a nacer donde
+  estaba la última vez.
 - **Temas**: CWP, Roadster y Catppuccin Latte, con los mismos colores que en
   SkyTermX, y todos los de Omarchy (los de `~/.config/omarchy/themes` y los
   del sistema, de su `colors.toml`). Se eligen en un desplegable en Ajustes,
@@ -434,6 +487,14 @@ mensaje. La caja crece con lo que se escribe hasta casi media barra y, a
 partir de ahí, se desplaza por dentro. Las respuestas se ven con su formato
 (títulos, negritas, listas, tablas, citas y el código partido en líneas para
 que quepa) y sus enlaces se abren con un clic.
+
+Como en la extensión, la CLI sigue en marcha entre un mensaje y el siguiente,
+y lo que no esté permitido **se pregunta en la conversación**: qué herramienta
+quiere usar, con la orden o el cambio, y «Permitir», «Permitir siempre» o
+«Denegar». También ahí salen sus preguntas, con las opciones para elegir. Los
+permisos (Ajustes → Modelos de IA) son «Solo mirar», «Preguntar siempre»,
+«Puede editar» y «Todo, sin preguntar». Las conversaciones son las mismas que
+ve la extensión.
 
 ## Atajos
 

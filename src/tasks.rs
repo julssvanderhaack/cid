@@ -6,7 +6,7 @@ use crate::app::{Action, App};
 use crate::i18n::tr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -60,7 +60,8 @@ pub fn file_refs(line: &str) -> Vec<(usize, usize, String, usize, usize)> {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
-    let is_path = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '+');
+    // En Windows las rutas vienen con «\» (`src\main.rs:12:5`).
+    let is_path = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '+') || (cfg!(windows) && c == '\\');
     while i < chars.len() {
         if is_path(chars[i]) && (i == 0 || !is_path(chars[i - 1])) {
             let st = i;
@@ -198,15 +199,19 @@ pub fn duration(secs: f32) -> String {
     }
 }
 
-/// Un aviso del escritorio (notify-send; en macOS, osascript; en Windows, nada).
+/// Un aviso del escritorio (notify-send; en macOS, osascript; en Windows, el del sistema).
 fn notify(title: &str, body: &str) {
+    if cfg!(windows) {
+        crate::sys::notify(title, body);
+        return;
+    }
     let mut c = if cfg!(target_os = "macos") {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let mut c = Command::new("osascript");
+        let mut c = std::process::Command::new("osascript");
         c.arg("-e").arg(format!("display notification \"{}\" with title \"{}\"", esc(body), esc(title)));
         c
     } else if have("notify-send") {
-        let mut c = Command::new("notify-send");
+        let mut c = std::process::Command::new("notify-send");
         c.args(["-a", "Cid", "-i", "cid", title, body]);
         c
     } else {
@@ -240,7 +245,7 @@ fn formatter(path: &Path) -> Option<(String, Vec<String>)> {
 pub fn format_text(path: &Path, text: &str) -> Option<Result<String, String>> {
     let (tool, args) = formatter(path)?;
     let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let mut child = match Command::new(&tool).args(&args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+    let mut child = match crate::sys::command(&tool).args(&args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => return Some(Err(format!("{tool}: {e}"))),
     };

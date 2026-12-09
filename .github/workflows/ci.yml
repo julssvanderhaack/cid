@@ -5,7 +5,15 @@ on:
     branches: ["**"]
     tags: ["v*"]
   pull_request:
+  # A mano (o desde compilar.sh): para qué sistemas y con qué características.
   workflow_dispatch:
+    inputs:
+      sistemas:
+        description: "Para qué sistemas: todos, linux, windows o macos"
+        default: todos
+      features:
+        description: "Las características (separadas por espacios; «ninguna» para ninguna; vacío, las de serie)"
+        default: ""
 
 jobs:
   build:
@@ -14,7 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.sistemas == 'linux' && '["ubuntu-latest"]' || inputs.sistemas == 'windows' && '["windows-latest"]' || inputs.sistemas == 'macos' && '["macos-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    env:
+      CID_FEATURES: ${{ inputs.features }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -23,9 +33,19 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev
       - name: Compilar
-        run: cargo build --release --locked
+        shell: bash
+        run: |
+          flags=()
+          if [ "$CID_FEATURES" = ninguna ]; then flags=(--no-default-features)
+          elif [ -n "$CID_FEATURES" ]; then flags=(--no-default-features --features "$CID_FEATURES"); fi
+          cargo build --release --locked "${flags[@]}"
       - name: Pruebas
-        run: cargo test --release --locked
+        shell: bash
+        run: |
+          flags=()
+          if [ "$CID_FEATURES" = ninguna ]; then flags=(--no-default-features)
+          elif [ -n "$CID_FEATURES" ]; then flags=(--no-default-features --features "$CID_FEATURES"); fi
+          cargo test --release --locked "${flags[@]}"
       - name: Paquete
         shell: bash
         run: |

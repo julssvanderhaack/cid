@@ -297,7 +297,6 @@ pub struct App {
     pub settings_scroll: f32,
     pub settings_flash: Option<(String, std::time::Instant, bool)>,
     pub theme_drop: bool,
-    pub winbtn_drop: bool,
     /// F11 en «solo el editor».
     pub zen: bool,
     /// Lo elegido para comparar después con otro (pestaña o fichero).
@@ -308,6 +307,8 @@ pub struct App {
     pub tests: crate::testrun::Tests,
     /// Lo último copiado (Ctrl+Alt+V).
     pub clips: crate::cliphist::Clips,
+    /// El desplegable de los botones de la ventana, abierto (Ajustes).
+    pub winbtn_drop: bool,
     /// Lo copiado de una nota (texto, con su formato, y de qué carpeta).
     pub note_clip: Option<(String, Vec<crate::rich::model::Block>, PathBuf)>,
     /// Las tipografías del sistema cargadas para las notas, y si tienen cursiva propia.
@@ -394,7 +395,7 @@ impl App {
             Some(p) if p.is_dir() => p.clone(),
             _ => cwd,
         };
-        let root = root.canonicalize().unwrap_or(root);
+        let root = crate::sys::canon(&root);
         let mut app = Self {
             theme: theme::find(&settings.theme),
             themes: theme::all(),
@@ -441,12 +442,12 @@ impl App {
             settings_scroll: 0.0,
             settings_flash: None,
             theme_drop: false,
-            winbtn_drop: false,
             zen: false,
             compare_pick: None,
             after_task: None,
             tests: Default::default(),
             clips: Default::default(),
+            winbtn_drop: false,
             note_clip: None,
             note_fonts: vec![],
             note_font_italic: Default::default(),
@@ -494,18 +495,23 @@ impl App {
             app.restore_session();
         }
         if let Some(p) = arg {
-            if p.is_file() {
-                app.open_path(&p);
-            } else if !p.exists() && p.parent().is_some_and(|d| d.is_dir()) {
-                // Un fichero que aún no existe: se abre vacío con ese nombre.
-                app.new_doc();
-                let syn = &app.syn;
-                if let Some(d) = app.docs.last_mut() {
-                    d.set_path(p, syn);
-                }
-            }
+            app.open_arg(&p);
         }
         app
+    }
+
+    /// Abre lo que se pasó al lanzar Cid: un fichero, o uno que aún no existe.
+    pub fn open_arg(&mut self, p: &Path) {
+        if p.is_file() {
+            self.open_path(p);
+        } else if !p.exists() && p.parent().is_some_and(|d| d.is_dir()) {
+            // Un fichero que aún no existe: se abre vacío con ese nombre.
+            self.new_doc();
+            let syn = &self.syn;
+            if let Some(d) = self.docs.last_mut() {
+                d.set_path(p.to_path_buf(), syn);
+            }
+        }
     }
 
     pub fn look(&self) -> Look {
@@ -562,7 +568,7 @@ impl App {
     }
 
     pub fn open_path(&mut self, path: &Path) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = crate::sys::canon(path);
         if let Some((name, text)) = self.compare_pending.take() {
             // Se había pedido un fichero con el que comparar, no abrirlo.
             match std::fs::read(&path) {
@@ -631,7 +637,7 @@ impl App {
     }
 
     pub fn open_folder(&mut self, dir: &Path) {
-        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let dir = crate::sys::canon(dir);
         if !dir.is_dir() {
             self.say(format!("No es una carpeta: {}", dir.display()), true);
             return;

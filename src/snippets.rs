@@ -291,10 +291,7 @@ pub const TEMPLATE: &str = r##"# Tus esqueletos de código para Cid / Your own c
 "##;
 
 pub fn user_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| crate::fsutil::home().map(|h| std::path::PathBuf::from(h).join(".config")))?;
-    Some(base.join("cid").join("snippets.toml"))
+    Some(crate::sys::config_base()?.join("cid").join("snippets.toml"))
 }
 
 fn lang_matches(key: &str, lang: &str) -> bool {

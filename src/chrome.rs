@@ -408,26 +408,17 @@ impl App {
             self.menu = Some(self.logo_menu(pos2(logo.left(), bar.bottom() + 2.0)));
         }
 
-        // A la derecha: minimizar, maximizar y cerrar, con el estilo elegido.
-        use crate::winbtns::{self, Btn};
-        let wstyle = self.settings.win_buttons.clone();
-        let rects = winbtns::layout(&wstyle, bar, y, h);
-        let win_btn = |ui: &mut Ui, r: Rect, id: &str, b: Btn| -> bool {
-            let resp = ui.interact(r, Id::unique(id), Sense::click());
-            winbtns::draw(ui.painter(), &wstyle, b, r, resp.hovered(), resp.is_pointer_button_down_on(), t, s * 1.05, lk.radius);
-            resp.clicked()
-        };
-        if win_btn(ui, rects[0], "win-close", Btn::Close) {
+        // A la derecha: minimizar, maximizar y cerrar, en el estilo elegido (como SkyTermX).
+        let style = crate::winbtn::Style::from_key(&self.settings.window_buttons);
+        let (left, pressed) = crate::winbtn::window_buttons(ui, bar, style, t, maximized);
+        match pressed {
             // Con más ventanas abiertas cierra solo esta; si no, es salir.
-            self.actions.push(Action::CloseWindow);
+            Some(crate::winbtn::Btn::Close) => self.actions.push(Action::CloseWindow),
+            Some(crate::winbtn::Btn::Maximize) => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+            Some(crate::winbtn::Btn::Minimize) => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            None => {}
         }
-        if win_btn(ui, rects[1], "win-max", if maximized { Btn::Restore } else { Btn::Max }) {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        }
-        if win_btn(ui, rects[2], "win-min", Btn::Min) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-        }
-        let mut x = rects[2].left() - 2.0;
+        let mut x = left;
         x -= 8.0;
         // Junto al logo: Edición, guardar, deshacer y rehacer, y la vista.
         let (has, dirty, can_undo, can_redo, previewable, previewing, text) = match self.doc() {

@@ -91,7 +91,7 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
         "zsh" => script("zsh", format!("zsh {file}"), Some(("zsh -x".into(), format!("zsh -x {file}")))),
         "fish" => script("fish", format!("fish {file}"), None),
         "py" | "pyw" => {
-            let py = if have("python3") { "python3" } else { "python" };
+            let py = crate::sys::python();
             let mut p = script(py, format!("{py} {file}"), Some(("pdb".into(), format!("{py} -m pdb {file}"))))?;
             if crate::debug::debugpy().is_some() {
                 p.debug = Some(("debugpy".into(), String::new()));
@@ -120,6 +120,7 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
         // Una especificación de Ada no se ejecuta: solo se comprueba.
         "ads" => Some(Plan { dir: dir.clone(), script: false, tool: "gnatmake".into(), run: None, debug: None, dap: None, build: Some(format!("gnatmake -gnatc {file}")), binary: None }),
         "f" | "for" | "f90" | "f95" | "f03" | "f08" => compiled("gfortran", format!("gfortran -g -O0 -Wall -o {stem} {file}")),
+        "go" if cfg!(windows) => compiled("go", format!("go build -gcflags=all=\"-N -l\" -o {stem}.exe {file}")),
         "go" => compiled("go", format!("go build -gcflags=all='-N -l' -o {stem} {file}")),
         "zig" => compiled("zig", format!("zig build-exe -femit-bin={stem} {file}")),
         "pas" | "pp" => compiled("fpc", format!("fpc -g {file}")),
@@ -205,7 +206,8 @@ impl App {
         #[cfg(not(windows))]
         let shell = ("bash".to_string(), vec!["-c".to_string(), format!("{cmd}; c=$?; printf '\\n\\033[2m── {done} %s ──\\033[0m\\n' \"$c\"; exec \"${{SHELL:-bash}}\"")]);
         #[cfg(windows)]
-        let shell = ("cmd".to_string(), vec!["/K".to_string(), format!("{cmd} & echo. & echo ── {done} %errorlevel% ──")]);
+        // Con /V el código de salida se lee al acabar (`!errorlevel!`), no al leer la línea.
+        let shell = ("cmd".to_string(), vec!["/V:ON".to_string(), "/S".to_string(), "/K".to_string(),format!("\"chcp 65001 >nul & {cmd} & echo. & echo ── {done} !errorlevel! ──\"")]);
         match TermPane::with_command(ctx, dir, Some(shell)) {
             Ok(t) => {
                 self.terms.push(t);

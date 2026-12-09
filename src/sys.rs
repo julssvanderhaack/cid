@@ -1,0 +1,594 @@
+//! Lo que cambia de un sistema a otro: las carpetas del usuario, cómo se
+//! lanzan los programas, la fecha, los avisos y el portapapeles. En Linux
+//! todo sigue como estaba (XDG, `date`, `notify-send`, `wl-paste`); en
+//! Windows se usan `%APPDATA%` y `%LOCALAPPDATA%` y lo propio del sistema.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+fn var(k: &str) -> Option<PathBuf> {
+    std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// La carpeta del usuario: `$HOME` o, en Windows, `%USERPROFILE%`.
+pub fn home() -> Option<PathBuf> {
+    var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
+}
+
+fn base(xdg: &str, win: &str, unix: &str) -> Option<PathBuf> {
+    var(xdg).or_else(|| if cfg!(windows) { var(win) } else { None }).or_else(|| home().map(|h| h.join(unix)))
+}
+
+/// Donde van los ajustes (`~/.config`, `%APPDATA%`); dentro, `cid/…`.
+pub fn config_base() -> Option<PathBuf> {
+    base("XDG_CONFIG_HOME", "APPDATA", ".config")
+}
+
+/// Donde van los datos (`~/.local/share`, `%APPDATA%`).
+pub fn data_base() -> Option<PathBuf> {
+    base("XDG_DATA_HOME", "APPDATA", ".local/share")
+}
+
+/// Donde va el estado (`~/.local/state`, `%LOCALAPPDATA%`).
+pub fn state_base() -> Option<PathBuf> {
+    base("XDG_STATE_HOME", "LOCALAPPDATA", ".local/state")
+}
+
+/// Donde va lo que se puede volver a bajar (`~/.cache`, `%LOCALAPPDATA%`).
+pub fn cache_base() -> Option<PathBuf> {
+    base("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache")
+}
+
+/// La ruta real. En Windows, sin el prefijo `\\?\` de `canonicalize`, que
+/// ni `cmd` ni muchos programas entienden.
+pub fn canon(p: &Path) -> PathBuf {
+    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    plain(c)
+}
+
+#[cfg(not(windows))]
+fn plain(p: PathBuf) -> PathBuf {
+    p
+}
+
+#[cfg(windows)]
+fn plain(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy().into_owned();
+    if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{r}"));
+    }
+    if let Some(r) = s.strip_prefix(r"\\?\") {
+        if r.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(r);
+        }
+    }
+    p
+}
+
+/// `file:///…` de una ruta.
+pub fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+/// La ruta de un `file://…` (sin descodificar los `%xx`).
+pub fn path_of_url(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    Some(url_path(rest))
+}
+
+/// Lo que va después de `file://`, como ruta: en Windows `/C:/x` es `C:\x`.
+pub fn url_path(rest: &str) -> PathBuf {
+    let b = rest.as_bytes();
+    if cfg!(windows) && b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        let mut s = rest[1..].replace('/', "\\");
+        s[..1].make_ascii_uppercase();
+        return PathBuf::from(s);
+    }
+    PathBuf::from(rest)
+}
+
+#[cfg(windows)]
+fn candidates(p: &Path) -> Vec<PathBuf> {
+    // Primero con las extensiones de %PATHEXT% (`claude` → `claude.exe`,
+    // `claude.cmd`); tal cual solo si ya trae una de ellas.
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let exts: Vec<String> = exts.split(';').filter(|e| !e.is_empty()).map(|e| e.to_lowercase()).collect();
+    let own = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
+    let mut v = Vec::new();
+    if own.as_ref().is_some_and(|o| exts.contains(o)) {
+        v.push(p.to_path_buf());
+    }
+    for e in &exts {
+        let mut s = p.as_os_str().to_os_string();
+        s.push(e);
+        v.push(PathBuf::from(s));
+    }
+    v
+}
+
+#[cfg(not(windows))]
+fn candidates(p: &Path) -> Vec<PathBuf> {
+    vec![p.to_path_buf()]
+}
+
+fn is_program(p: &Path) -> bool {
+    // symlink_metadata: los alias de la Tienda de Windows no se dejan abrir.
+    std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir())
+}
+
+/// Dónde está un programa: en el `PATH` (en Windows, con sus extensiones) o,
+/// si trae carpeta, ahí.
+pub fn which(tool: &str) -> Option<PathBuf> {
+    let t = Path::new(tool);
+    if t.components().count() > 1 {
+        return candidates(t).into_iter().find(|p| is_program(p));
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&paths) {
+            if d.as_os_str().is_empty() {
+                continue;
+            }
+            if let Some(p) = candidates(&d.join(tool)).into_iter().find(|p| is_program(p)) {
+                return Some(p);
+            }
+        }
+    }
+    known(tool)
+}
+
+/// Programas que en Windows suelen estar instalados sin estar en el `PATH`
+/// (el de la sesión no cambia hasta volver a entrar).
+#[cfg(windows)]
+fn known(tool: &str) -> Option<PathBuf> {
+    let pf = || ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].into_iter().filter_map(var);
+    let rel: &[&str] = match tool {
+        "git" => &[r"Git\cmd\git.exe"],
+        "sh" => &[r"Git\bin\sh.exe"],
+        "connect" => &[r"Git\mingw64\bin\connect.exe"],
+        "cargo" | "rustc" | "rustfmt" | "rust-analyzer" => {
+            return home().map(|h| h.join(".cargo").join("bin").join(format!("{tool}.exe"))).filter(|p| p.is_file());
+        }
+        _ => return None,
+    };
+    pf().flat_map(|d| rel.iter().map(move |r| d.join(r))).find(|p| p.is_file())
+}
+
+#[cfg(not(windows))]
+fn known(_tool: &str) -> Option<PathBuf> {
+    None
+}
+
+pub fn have(tool: &str) -> bool {
+    which(tool).is_some()
+}
+
+/// Un `Command` para `program`. En Windows se busca con sus extensiones (un
+/// `.cmd` de npm no se encuentra solo) y no abre una ventana de consola.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let p = program.as_ref();
+        let found = p.to_str().and_then(which);
+        let mut c = match &found {
+            Some(f) => Command::new(f),
+            None => Command::new(p),
+        };
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
+}
+
+/// Una orden de la shell: `sh -c` o, en Windows, `cmd /C` (en UTF-8).
+pub fn shell(cmd: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = command("cmd");
+        c.raw_arg(format!("/S /C \"chcp 65001 >nul & {cmd}\""));
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(cmd);
+        c
+    }
+}
+
+/// Para un proceso y los que haya lanzado (en Windows `kill` solo para el
+/// primero: `cmd` se iría y `cargo` seguiría).
+pub fn kill_tree(child: &mut Child) {
+    crate::procs::kill_tree(child);
+}
+
+/// Abre un fichero con el programa que tenga asignado.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn open(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = command("cmd");
+        c.raw_arg(format!("/S /C \"start \"\" \"{}\"\"", path.display()));
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+    }
+}
+
+/// El intérprete de Python que de verdad funciona (en Windows `python3`
+/// suele ser solo el enlace a la Tienda).
+pub fn python() -> &'static str {
+    static FOUND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        if cfg!(windows) {
+            ["python", "py", "python3"]
+                .into_iter()
+                .find(|py| have(py) && command(py).arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+                .unwrap_or("python")
+        } else if have("python3") {
+            "python3"
+        } else {
+            "python"
+        }
+    })
+}
+
+/// Si ese punto de la pantalla (en píxeles) cae en algún monitor: una ventana
+/// que se recuerda de otra vez puede haber estado en uno que ya no está.
+pub fn on_screen(x: f32, y: f32) -> bool {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn MonitorFromPoint(pt: Point, flags: u32) -> *mut core::ffi::c_void;
+        }
+        // MONITOR_DEFAULTTONULL (0): nada si el punto no está en ninguno. Solo pregunta.
+        unsafe { !MonitorFromPoint(Point { x: x as i32, y: y as i32 }, 0).is_null() }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        true
+    }
+}
+
+/// Si el proceso con ese número sigue vivo y es un Cid (el cerrojo de la sesión).
+#[cfg(windows)]
+pub fn cid_alive(pid: u32) -> bool {
+    use core::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
+        fn QueryFullProcessImageNameW(h: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+    // Solo pregunta: PROCESS_QUERY_LIMITED_INFORMATION (0x1000) y STILL_ACTIVE (259).
+    unsafe {
+        let h = OpenProcess(0x1000, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(h, &mut code) != 0 && code == 259;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let named = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        let name = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]).to_lowercase();
+        running && (!named || name.rsplit(['\\', '/']).next().is_some_and(|n| n.contains("cid")))
+    }
+}
+
+// ---- la fecha ----
+
+#[cfg(any(windows, test))]
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+#[cfg(windows)]
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[cfg(windows)]
+mod win {
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    pub struct SystemTime {
+        pub year: u16,
+        pub month: u16,
+        pub dow: u16,
+        pub day: u16,
+        pub hour: u16,
+        pub min: u16,
+        pub sec: u16,
+        pub ms: u16,
+    }
+
+    #[repr(C)]
+    struct FileTime {
+        lo: u32,
+        hi: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(tz: *const core::ffi::c_void, utc: *const SystemTime, local: *mut SystemTime) -> i32;
+    }
+
+    /// La hora local (con la zona y el horario de verano del sistema) de
+    /// unos segundos desde 1970.
+    pub fn local(secs: i64) -> Option<SystemTime> {
+        let ticks = (secs + 11_644_473_600).max(0) as u64 * 10_000_000;
+        let ft = FileTime { lo: ticks as u32, hi: (ticks >> 32) as u32 };
+        let mut utc = SystemTime::default();
+        let mut loc = SystemTime::default();
+        // Las dos funciones solo escriben en las estructuras que se les pasan.
+        unsafe {
+            if FileTimeToSystemTime(&ft, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut loc) == 0 {
+                return None;
+            }
+        }
+        Some(loc)
+    }
+}
+
+/// Año, mes, día, hora, minuto y segundo locales, y la diferencia con UTC.
+#[cfg(windows)]
+fn local_parts(secs: i64) -> ([i64; 6], i64) {
+    match win::local(secs) {
+        Some(t) => {
+            let p = [t.year as i64, t.month as i64, t.day as i64, t.hour as i64, t.min as i64, t.sec as i64];
+            let as_utc = days_from_civil(p[0], p[1], p[2]) * 86400 + p[3] * 3600 + p[4] * 60 + p[5];
+            (p, as_utc - secs)
+        }
+        None => ([1970, 1, 1, 0, 0, 0], 0),
+    }
+}
+
+#[cfg(windows)]
+fn strftime(fmt: &str, p: [i64; 6], off: i64) -> String {
+    let mut out = String::new();
+    let mut it = fmt.chars();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('Y') => out.push_str(&p[0].to_string()),
+            Some('y') => out.push_str(&format!("{:02}", p[0] % 100)),
+            Some('m') => out.push_str(&format!("{:02}", p[1])),
+            Some('d') => out.push_str(&format!("{:02}", p[2])),
+            Some('e') => out.push_str(&format!("{:2}", p[2])),
+            Some('H') => out.push_str(&format!("{:02}", p[3])),
+            Some('M') => out.push_str(&format!("{:02}", p[4])),
+            Some('S') => out.push_str(&format!("{:02}", p[5])),
+            Some('z') => out.push_str(&format!("{}{:02}{:02}", if off < 0 { '-' } else { '+' }, off.abs() / 3600, off.abs() % 3600 / 60)),
+            Some('%') => out.push('%'),
+            Some(o) => {
+                out.push('%');
+                out.push(o);
+            }
+            None => out.push('%'),
+        }
+    }
+    out
+}
+
+/// La fecha local con el formato de `date` (`%Y-%m-%d %H:%M`…): la de
+/// ahora, o la de `at` (segundos desde 1970).
+pub fn date(fmt: &str, at: Option<i64>) -> String {
+    #[cfg(windows)]
+    {
+        let (p, off) = local_parts(at.unwrap_or_else(now_secs));
+        strftime(fmt, p, off)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("date");
+        if let Some(secs) = at {
+            c.args(["-d", &format!("@{secs}")]);
+        }
+        c.arg(format!("+{fmt}")).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    }
+}
+
+/// Los segundos de diferencia entre la hora local y UTC, ahora.
+pub fn tz_offset() -> i64 {
+    #[cfg(windows)]
+    {
+        local_parts(now_secs()).1
+    }
+    #[cfg(not(windows))]
+    {
+        let s = date("%z", None);
+        let sign = if s.starts_with('-') { -1 } else { 1 };
+        let n = |a: usize, b: usize| s.get(a..b).and_then(|x| x.parse::<i64>().ok());
+        match (n(1, 3), n(3, 5)) {
+            (Some(h), Some(m)) => sign * (h * 3600 + m * 60),
+            _ => 0,
+        }
+    }
+}
+
+// ---- los avisos ----
+
+/// Un aviso del escritorio.
+pub fn notify(title: &str, body: &str) {
+    #[cfg(windows)]
+    {
+        // Con el identificador de PowerShell: uno sin registrar no enseña nada.
+        const SCRIPT: &str = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+            $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+            $n = $t.GetElementsByTagName('text'); \
+            $n.Item(0).AppendChild($t.CreateTextNode($env:CID_TITLE)) | Out-Null; \
+            $n.Item(1).AppendChild($t.CreateTextNode($env:CID_BODY)) | Out-Null; \
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))";
+        let _ = command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("CID_TITLE", title)
+            .env("CID_BODY", body)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("notify-send").args(["-a", "Cid", "-i", "x-office-calendar", title, body]).spawn();
+    }
+}
+
+// ---- el portapapeles (lo que egui no da: HTML e imágenes) ----
+
+/// Los tipos de lo que hay en el portapapeles (`text/plain`, `text/html`,
+/// `image/png`…).
+pub fn clip_types() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let Ok(mut c) = arboard::Clipboard::new() else { return vec![] };
+        let mut v = Vec::new();
+        if c.get().html().is_ok_and(|h| !h.trim().is_empty()) {
+            v.push("text/html".to_string());
+        }
+        if c.get_text().is_ok_and(|t| !t.is_empty()) {
+            v.push("text/plain".to_string());
+        }
+        if c.get_image().is_ok() {
+            v.push("image/png".to_string());
+        }
+        v
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("wl-paste")
+            .arg("--list-types")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Lo del portapapeles con ese tipo.
+pub fn clip(mime: &str) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        let mut c = arboard::Clipboard::new().ok()?;
+        if mime == "text/html" {
+            return c.get().html().ok().map(|h| html_fragment(&h).into_bytes()).filter(|b| !b.is_empty());
+        }
+        if mime.starts_with("image/") {
+            let im = c.get_image().ok()?;
+            let rgba = image::RgbaImage::from_raw(im.width as u32, im.height as u32, im.bytes.into_owned())?;
+            let mut png = std::io::Cursor::new(Vec::new());
+            rgba.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            return Some(png.into_inner());
+        }
+        c.get_text().ok().map(String::into_bytes).filter(|b| !b.is_empty())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("wl-paste").args(["--no-newline", "-t", mime]).output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()).map(|o| o.stdout)
+    }
+}
+
+/// El texto del portapapeles.
+pub fn clip_text() -> Option<String> {
+    #[cfg(windows)]
+    {
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        ["wl-paste", "xclip", "xsel"].iter().find_map(|cmd| {
+            let args: &[&str] = match *cmd {
+                "wl-paste" => &["-n"],
+                "xclip" => &["-o", "-selection", "clipboard"],
+                _ => &["-ob"],
+            };
+            Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        })
+    }
+}
+
+/// El HTML del portapapeles de Windows trae una cabecera («Version:0.9…»)
+/// y marcas de dónde empieza lo copiado.
+#[cfg(windows)]
+fn html_fragment(h: &str) -> String {
+    let body = match (h.find("<!--StartFragment-->"), h.rfind("<!--EndFragment-->")) {
+        (Some(a), Some(b)) if a + 20 <= b => &h[a + 20..b],
+        _ => match h.find('<') {
+            Some(i) => &h[i..],
+            None => h,
+        },
+    };
+    body.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        if cfg!(windows) {
+            assert_eq!(file_url(Path::new(r"C:\a b\x.html")), "file:///C:/a b/x.html");
+            assert_eq!(url_path("/c:/Users/x"), PathBuf::from(r"C:\Users\x"));
+        } else {
+            assert_eq!(file_url(Path::new("/a/x.html")), "file:///a/x.html");
+            assert_eq!(url_path("/a/x"), PathBuf::from("/a/x"));
+        }
+    }
+
+    #[test]
+    fn fecha() {
+        let d = date("%Y-%m-%d %H:%M", Some(86_400 * 365));
+        assert!(d.starts_with("1971-01-01") || d.starts_with("1970-12-31"), "{d}");
+        assert!(tz_offset().abs() <= 14 * 3600);
+        assert_eq!(days_from_civil(1970, 1, 2), 1);
+        assert_eq!(date("%Y%m%d-%H%M%S", None).len(), 15);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\x")), PathBuf::from(r"C:\x"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\srv\share")), PathBuf::from(r"\\srv\share"));
+        assert_eq!(strftime("%d/%m/%Y %z", [2026, 12, 8, 9, 5, 0], 3600), "08/12/2026 +0100");
+        assert_eq!(html_fragment("Version:0.9\r\n<html><!--StartFragment--><b>x</b><!--EndFragment--></html>"), "<b>x</b>");
+        assert!(which("cmd").is_some());
+        // Este proceso (la prueba, `cid-….exe`) está vivo; uno que no existe, no.
+        assert!(cid_alive(std::process::id()));
+        assert!(!cid_alive(u32::MAX - 7));
+    }
+}

@@ -267,9 +267,8 @@ impl Doc {
                 self.set_caret(self.buf.line_start(line), false);
             }
             Tool::InsertDate => {
-                let out = std::process::Command::new("date").arg("+%Y-%m-%d %H:%M").output();
-                if let Ok(o) = out {
-                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let s = crate::sys::date("%Y-%m-%d %H:%M", None);
+                if !s.is_empty() {
                     self.single_cursor();
                     self.insert_text(&s);
                 }

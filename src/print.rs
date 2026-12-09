@@ -5,6 +5,7 @@
 use crate::app::App;
 use crate::i18n::tr;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 
@@ -167,25 +168,80 @@ pub fn to_html(title: &str, text: &str, syntax: Option<&syntect::parsing::Syntax
     format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{t}</title><style>{CSS}</style></head><body><header>{t}</header>{body}</body></html>", t = esc(title))
 }
 
-fn chromium() -> Option<&'static str> {
-    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave"].into_iter().find(|b| crate::fsutil::have(b))
+/// Un navegador de la familia de Chromium: en Windows, Edge (que viene con
+/// el sistema), Chrome o Brave, estén o no en el `PATH`.
+fn chromium() -> Option<PathBuf> {
+    if let Some(p) = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "chrome", "msedge"].into_iter().find_map(crate::sys::which) {
+        return Some(p);
+    }
+    if cfg!(windows) {
+        let rel = [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe", r"BraveSoftware\Brave-Browser\Application\brave.exe", r"Chromium\Application\chrome.exe"];
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            let Some(base) = std::env::var_os(var).map(PathBuf::from) else { continue };
+            if let Some(p) = rel.iter().map(|r| base.join(r)).find(|p| p.is_file()) {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn html_to_pdf(html: &Path, pdf: &Path) -> Result<(), String> {
     let Some(bin) = chromium() else { return Err(tr("Hace falta Chromium (o Chrome) para hacer el PDF").into_owned()) };
     let tmp = std::env::temp_dir().join(format!("cid-print-profile-{}", std::process::id()));
-    let out = Command::new(bin)
+    let out = crate::sys::command(&bin)
         .args(["--headless", "--disable-gpu", "--no-pdf-header-footer", "--no-first-run"])
         .arg(format!("--user-data-dir={}", tmp.display()))
         .arg(format!("--print-to-pdf={}", pdf.display()))
-        .arg(format!("file://{}", html.display()))
+        .arg(crate::sys::file_url(html))
         .output()
-        .map_err(|e| format!("{bin}: {e}"))?;
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
     let _ = std::fs::remove_dir_all(&tmp);
     if pdf.exists() {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("chromium").to_string())
+    }
+}
+
+/// Manda el PDF a la impresora con `lp`.
+#[cfg(not(windows))]
+fn send_to_printer(pdf: &Path, printer: &str) -> Result<String, String> {
+    let mut lp = Command::new("lp");
+    if !printer.is_empty() {
+        lp.args(["-d", printer]);
+    }
+    let out = lp.arg(pdf).output().map_err(|e| format!("lp: {e}"))?;
+    let _ = std::fs::remove_file(pdf);
+    if out.status.success() {
+        Ok(format!("{} {}", tr("Enviado a la impresora:"), String::from_utf8_lossy(&out.stdout).trim()))
+    } else {
+        Err(format!("lp: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// En Windows no hay `lp`: se le pide imprimir al programa que tenga los
+/// PDF (a la impresora de Ajustes, o a la de siempre); si no sabe, se abre
+/// el PDF para imprimirlo desde ahí.
+#[cfg(windows)]
+fn send_to_printer(pdf: &Path, printer: &str) -> Result<String, String> {
+    // El PDF se queda en la carpeta temporal: quien lo imprime lo lee después.
+    let keep = std::env::temp_dir().join(format!("cid-imprimir-{}.pdf", crate::sys::date("%Y%m%d-%H%M%S", None)));
+    let pdf = if std::fs::rename(pdf, &keep).is_ok() { keep } else { pdf.to_path_buf() };
+    let script = if printer.is_empty() { "Start-Process -FilePath $env:CID_PDF -Verb Print -ErrorAction Stop" } else { "Start-Process -FilePath $env:CID_PDF -Verb PrintTo -ArgumentList ('\"' + $env:CID_PRINTER + '\"') -ErrorAction Stop" };
+    let ok = crate::sys::command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("CID_PDF", &pdf)
+        .env("CID_PRINTER", printer)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if ok {
+        Ok(format!("{} {}", tr("Enviado a la impresora:"), if printer.is_empty() { tr("la predeterminada").into_owned() } else { printer.to_string() }))
+    } else if crate::sys::open(&pdf) {
+        Ok(tr("PDF abierto: imprímelo desde ahí").into_owned())
+    } else {
+        Err(format!("{} {}", tr("No se pudo imprimir"), pdf.display()))
     }
 }
 
@@ -241,17 +297,7 @@ impl App {
                 if what == Export::Pdf {
                     return Ok(format!("{} {}", tr("PDF en"), crate::chrome::short_path(&pdf.to_string_lossy())));
                 }
-                let mut lp = Command::new("lp");
-                if !printer.trim().is_empty() {
-                    lp.args(["-d", printer.trim()]);
-                }
-                let out = lp.arg(&pdf).output().map_err(|e| format!("lp: {e}"))?;
-                let _ = std::fs::remove_file(&pdf);
-                if out.status.success() {
-                    Ok(format!("{} {}", tr("Enviado a la impresora:"), String::from_utf8_lossy(&out.stdout).trim()))
-                } else {
-                    Err(format!("lp: {}", String::from_utf8_lossy(&out.stderr).trim()))
-                }
+                send_to_printer(&pdf, printer.trim())
             })();
             let _ = std::fs::remove_file(&tmp);
             let _ = tx.send(r);
@@ -347,17 +393,7 @@ impl App {
                         if what == Export::Pdf {
                             return Ok(format!("{} {}", tr("PDF en"), crate::chrome::short_path(&pdf.to_string_lossy())));
                         }
-                        let mut lp = Command::new("lp");
-                        if !printer.trim().is_empty() {
-                            lp.args(["-d", printer.trim()]);
-                        }
-                        let out = lp.arg(&pdf).output().map_err(|e| format!("lp: {e}"))?;
-                        let _ = std::fs::remove_file(&pdf);
-                        if out.status.success() {
-                            Ok(format!("{} {}", tr("Enviado a la impresora:"), String::from_utf8_lossy(&out.stdout).trim()))
-                        } else {
-                            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-                        }
+                        send_to_printer(&pdf, printer.trim())
                     })();
                     let _ = tx.send(r);
                     ctx.request_repaint();

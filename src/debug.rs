@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,7 +85,7 @@ pub fn js_debug() -> Option<PathBuf> {
         }
     }
     let home = PathBuf::from(crate::fsutil::home()?);
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    let data = crate::sys::data_base().unwrap_or_else(|| home.join(".local/share"));
     [
         data.join("cid/js-debug/src/dapDebugServer.js"),
         data.join("cid/js-debug/js-debug/src/dapDebugServer.js"),
@@ -144,7 +144,11 @@ pub struct Debug {
 pub fn debugpy() -> Option<&'static str> {
     static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        ["python3", "python"].into_iter().find(|py| Command::new(py).args(["-c", "import debugpy"]).current_dir("/").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+        // En Windows `python3` suele ser solo el enlace a la Tienda: antes, `python` y `py`.
+        let names: &[&'static str] = if cfg!(windows) { &["python", "py", "python3"] } else { &["python3", "python"] };
+        names.iter().copied().find(|py| {
+            crate::sys::have(py) && crate::sys::command(py).args(["-c", "import debugpy"]).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        })
     })
 }
 
@@ -358,6 +362,12 @@ impl App {
         self.settings.save();
         let prog = words.remove(0);
         let program = if Path::new(&prog).is_absolute() { PathBuf::from(&prog) } else { self.root.join(&prog) };
+        // En Windows lo compilado lleva `.exe`.
+        #[cfg(windows)]
+        let program = {
+            let exe = PathBuf::from(format!("{}.exe", program.display()));
+            if !program.exists() && exe.exists() { exe } else { program }
+        };
         let ext = program.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let kind = match ext.as_str() {
             "py" | "pyw" => DapKind::Python,
@@ -437,7 +447,7 @@ impl App {
             aw.push(p.to_string());
             aw.push("127.0.0.1".into());
         }
-        let mut cmd = Command::new(&bin);
+        let mut cmd = crate::sys::command(&bin);
         crate::procs::own_group(&mut cmd).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,

@@ -24,6 +24,20 @@ similar = "2"
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
 
+# Lo que se puede quitar o poner al compilar (`--no-default-features
+# --features ...`); compilar.sh elige las de cada sistema.
+[features]
+default = ["una-instancia", "wayland"]
+# Un solo Cid: lanzarlo otra vez abre lo que se le pasa en el que ya está.
+una-instancia = []
+# Soltar ficheros y el pellizco del panel táctil hablando con Wayland
+# (solo en Linux y los BSD; en los demás sistemas no hace nada).
+wayland = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols"]
+
+# En Windows no hay `wl-paste`: el HTML y las imágenes del portapapeles.
+[target.'cfg(windows)'.dependencies]
+arboard = "3"
+
 [profile.dev]
 opt-level = 1
 
@@ -40,6 +54,6 @@ libc = "0.2"
 
 # Soltar ficheros y el pellizco, directamente con Wayland (ver filedrop.rs).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"], optional = true }

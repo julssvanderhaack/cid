@@ -11,7 +11,6 @@ use crate::theme::mix;
 use crate::widgets::{button, checkbox, draw_icon, elide, field, icon_button, mono, text_w, ui_bold, ui_font, Icon, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Key, Rect, Sense, Ui};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
 
@@ -149,7 +148,7 @@ impl Default for GitState {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::sys::command("git")
         // Los nombres con tildes, tal cual (no «a\303\261o.txt»); y sin el
         // programa que el repositorio diga en `core.fsmonitor`: git se llama
         // solo, cada pocos segundos, en cualquier carpeta que se abra.

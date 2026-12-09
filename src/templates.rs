@@ -7,7 +7,7 @@
 //! `${GUARDA}` y `${cursor}` (donde se queda el cursor).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Lo que viene con Cid, por extensión.
 fn builtin(ext: &str) -> Option<&'static str> {
@@ -42,13 +42,12 @@ fn comment(ext: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn user_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("cid/plantillas"))
+    Some(crate::sys::config_base()?.join("cid").join("plantillas"))
 }
 
 /// El nombre de quien escribe: el de git, o el del usuario.
 fn author(dir: &Path) -> String {
-    Command::new("git")
+    crate::sys::command("git")
         .args(["config", "user.name"])
         .current_dir(dir)
         .stdin(Stdio::null())

@@ -108,7 +108,20 @@ pub fn word_at(doc: &Doc, pos: usize) -> Option<(usize, usize, String)> {
 
 /// Dónde aparece la palabra entera en el proyecto (con ripgrep).
 fn rg_word(root: &Path, word: &str) -> Vec<(PathBuf, usize, usize)> {
-    let out = std::process::Command::new("rg")
+    if !crate::sys::have("rg") {
+        // Sin ripgrep (lo normal en Windows): se busca aquí mismo.
+        let Ok(re) = regex::Regex::new(&format!(r"\b{}\b", regex::escape(word))) else { return vec![] };
+        return crate::psearch::native_grep(root, &re, 2000)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(3, ':');
+                let (file, line, body) = (it.next()?, it.next()?.parse::<usize>().ok()?, it.next()?);
+                let col = re.find(body).map(|m| m.start()).unwrap_or(0);
+                Some((root.join(file), line.saturating_sub(1), col))
+            })
+            .collect();
+    }
+    let out = crate::sys::command("rg")
         .args(["--line-number", "--column", "--no-heading", "--color", "never", "-w", "-F", "--max-count", "200", "--", word])
         .current_dir(root)
         .output();

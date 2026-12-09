@@ -35,9 +35,7 @@ struct Session {
 }
 
 fn dir_for(root: &Path) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::fsutil::home().map(|h| PathBuf::from(h).join(".local/state")))?;
+    let base = crate::sys::state_base()?;
     // Un nombre estable para la carpeta: FNV-1a de su ruta.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in root.to_string_lossy().bytes() {
@@ -59,7 +57,11 @@ fn lock_alive(pid: u32) -> bool {
     {
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        crate::sys::cid_alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         false

@@ -9,7 +9,6 @@ use crate::widgets::{ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, ColorImage, Key, PointerButton, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub fn is_image(path: &Path) -> bool {
@@ -311,7 +310,7 @@ fn parse_bbox(out: &str) -> Vec<PageText> {
 /// El texto de unas páginas, con poppler. `None`: no se puede (no está
 /// `pdftotext`, o no es el de poppler).
 fn page_texts(path: &Path, first: usize, last: usize) -> Option<Vec<PageText>> {
-    let out = Command::new("pdftotext").args(["-bbox", "-f", &first.to_string(), "-l", &last.to_string()]).arg(path).arg("-").output().ok()?;
+    let out = crate::sys::command("pdftotext").args(["-bbox", "-f", &first.to_string(), "-l", &last.to_string()]).arg(path).arg("-").output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -393,7 +392,7 @@ impl PdfView {
             want_all: false,
             context: None,
         };
-        match Command::new("pdfinfo").arg(path).output() {
+        match crate::sys::command("pdfinfo").arg(path).output() {
             Ok(out) if out.status.success() => {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     if let Some(n) = line.strip_prefix("Pages:") {
@@ -438,7 +437,7 @@ impl PdfView {
         let (tx, path, ctx) = (self.tx.clone(), self.path.clone(), ctx.clone());
         std::thread::spawn(move || {
             let n = page.to_string();
-            let res = Command::new("pdftoppm")
+            let res = crate::sys::command("pdftoppm")
                 .args(["-f", &n, "-l", &n, "-scale-to-x", &width.to_string(), "-scale-to-y", "-1", "-png"])
                 .arg(&path)
                 .output()

@@ -31,8 +31,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.6.2-linux-x86_64.tar.gz
-cd cid-0.6.2-linux-x86_64
+tar xf cid-0.7.0-linux-x86_64.tar.gz
+cd cid-0.7.0-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -52,11 +52,13 @@ cargo build --release
 (`xdg-mime`). Para usarlo:
 
 ```sh
-cid [carpeta o fichero]
+cid [carpetas y ficheros…]
 ```
 
 Sin argumento abre la carpeta actual como proyecto. Con una carpeta, esa; con
-un fichero, lo abre (el proyecto es la carpeta actual).
+ficheros (`cid notas.md src/*.rs`), cada uno en su pestaña y en su orden, con
+el primero delante (el proyecto es la carpeta actual, o la primera carpeta que
+se pase; cada carpeta más se abre en otra ventana).
 
 Para depurar hace falta `gdb` o `lldb-dap` (C, C++, Ada, Fortran, Go,
 Rust…); para Python, `debugpy` (`pip install debugpy`), y para JavaScript con
@@ -158,19 +160,26 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   - **Pestañas**: los ficheros abiertos en lista, con su carpeta;
   - **Navegar**: las funciones, tipos y títulos del fichero, con filtro; un
     clic lleva a su línea y se marca dónde está el cursor; con la vista
-    previa (en lugar del código o al lado), la lleva también a ese título;
+    previa (en lugar del código o al lado), la lleva también a ese título.
+    En una nota, sus títulos (el de la página y los de Título 1, 2 y 3);
   - **Esqueletos**: un `switch`, un bucle, una función… del lenguaje del
     fichero, que se insertan con la sangría de la línea;
   - **Buscar**, como el de Xedit: lo encontrado se ilumina en el texto y en
     la barra de desplazamiento, `Enter` / `F3` van al siguiente, «Reemplazar»
     y «Reemplazar todo» (un solo `Ctrl+Z` lo deshace) e «Ignorar mayúsculas»,
-    que escribe el nuevo como estaba el viejo (`PUERTO` → `PORT`). Con «En
+    que escribe el nuevo como estaba el viejo (`PUERTO` → `PORT`). Con la
+    vista previa (en lugar del código o al lado), lo encontrado se ilumina
+    también en ella (tablas incluidas), un clic en la lista la lleva a esa
+    coincidencia y `F3` / ↑ ↓ van de una en una por lo que se ve, marcando la
+    misma en la lista. En una nota busca en sus párrafos y tablas, y
+    reemplaza sin quitar el formato. Con «En
     el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (con `rg`, o
     `grep`), por palabra completa o expresión regular, agrupado por fichero;
   - **Git** (`Ctrl+Shift+G`): ver abajo;
   - **Pruebas**: las pruebas unitarias de todo el proyecto (ver abajo).
 
-  Navegar y Esqueletos solo aparecen con un fichero de un lenguaje reconocido.
+  Navegar solo aparece con un fichero de un lenguaje reconocido o una nota, y
+  Esqueletos, con un fichero de un lenguaje reconocido.
 - **Varios cursores**: `Alt+clic` pone otro, `Ctrl+Alt+↑/↓` (o
   `Mayús+Alt+↑/↓`) añade uno en la línea de al lado y `Alt+arrastrar` elige
   en columna. Escribir, borrar, moverse, copiar y pegar actúan en todos, y es
@@ -288,8 +297,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   en un desplegable con una muestra de cada uno): GNOME en caja (el de
   serie), Cid, Windows 11, Windows clásico, macOS, Windows XP, GNOME, KDE u
   Omarchy.
-- **Un solo Cid**: lanzarlo otra vez (`cid carpeta`, `cid fichero`) abre lo
-  pedido en el que ya está abierto, en una ventana o en una pestaña; `cid
+- **Un solo Cid**: lanzarlo otra vez (`cid carpeta`, `cid fichero…`) abre lo
+  pedido en el que ya está abierto, en una ventana o en pestañas; `cid
   --new` arranca uno aparte. La ventana principal vuelve a nacer donde
   estaba la última vez.
 - **Temas**: Tokyo Night, Catppuccin (Mocha y Latte), Gruvbox, Nord,
@@ -518,6 +527,46 @@ permisos (Ajustes → Modelos de IA) son «Solo mirar», «Preguntar siempre»,
 «Puede editar» y «Todo, sin preguntar». Las conversaciones son las mismas que
 ve la extensión.
 
+### Otros agentes (`agentes.json`)
+
+La barra no es solo de Claude: **pulsando el nombre del agente**, arriba a la
+izquierda de la barra, se elige otro (o con clic derecho en el botón de abajo
+cuando ya hay otro elegido). Los demás agentes se leen de `agentes.json`, en
+la carpeta de los ajustes (`%APPDATA%\cid\agentes.json` en Windows,
+`~/.config/cid/agentes.json` en Linux). Ese fichero **no va en el
+repositorio**, porque lleva los códigos de acceso, y no hay nada de ningún
+agente escrito en el código. «Editar agentes.json…», en la misma lista, lo
+abre en el editor (si no existe, lo crea con un ejemplo):
+
+```json
+{
+  "agentes": [
+    {
+      "id": "documental",
+      "nombre": "Agente documental",
+      "descripcion": "La documentación técnica del proyecto",
+      "url": "https://servidor/mcp",
+      "codigo": "XXXX-XXXX-XXXX-XXXX"
+    }
+  ]
+}
+```
+
+Son agentes que se consultan por **MCP** (HTTP): cada pregunta es una llamada
+a su herramienta (la de `"herramienta"`, o la primera que ofrezca), con el
+código en la cabecera `Authorization: Bearer`. Si la herramienta los admite,
+también se le pasan las últimas intervenciones de la conversación (para
+entender «ese requisito») y lo que lleva gastado. La respuesta se ve con su
+formato, con los **documentos de los que sale** como enlaces y una línea que
+avisa de que la ha generado una IA, con el coste estimado. Si «Con la
+selección» está marcado, el texto elegido en el editor va con la pregunta.
+Las conversaciones se guardan por carpeta (en `%APPDATA%\cid\agentes\` o
+`~/.local/share/cid/agentes/`) y salen en el historial de la barra; cada
+agente conserva la suya mientras se usa otro. Las llamadas las hace `curl`
+(viene con Windows 10 y 11), que recibe la petición y el código por su
+entrada, no en la línea de órdenes. Opcionales: `"color"` (`"#rrggbb"`) y
+`"herramienta"`.
+
 ## Atajos
 
 | Qué | Tecla |
@@ -636,6 +685,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |
 | `src/agent.rs` | El panel de Claude |
+| `src/agents.rs` | Los otros agentes del panel: `agentes.json` y las consultas por MCP |
 | `src/notes.rs`, `src/agenda.rs` | El panel de notas con sus carpetas; la agenda |
 | `src/rich/` | El editor de notas con formato: modelo, lectura y escritura en HTML, vista y cinta |
 

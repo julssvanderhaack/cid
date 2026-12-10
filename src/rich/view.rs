@@ -113,6 +113,9 @@ pub struct NoteView {
     pop_scroll: f32,
     drag: Option<Drag>,
     reveal: bool,
+    /// Llevar lo elegido a la vista (desde Buscar o Navegar): arriba del todo
+    /// (`true`, un título) o, si no se ve, a un tercio de arriba.
+    jump: Option<bool>,
     blink: f64,
     textures: HashMap<String, Option<(egui::TextureHandle, [usize; 2])>>,
 }
@@ -285,6 +288,7 @@ impl NoteView {
             pop_scroll: 0.0,
             drag: None,
             reveal: false,
+            jump: None,
             blink: 0.0,
             textures: HashMap::new(),
         };
@@ -317,6 +321,8 @@ impl NoteView {
         self.mtime = m;
         self.cur = self.page.clamp(self.cur);
         self.anchor = self.page.clamp(self.anchor);
+        // Otro texto: lo que se había buscado en ella se vuelve a buscar.
+        self.version += 1;
         true
     }
 
@@ -336,6 +342,92 @@ impl NoteView {
         } else {
             t
         }
+    }
+
+    /// Cada párrafo y cada celda, en su orden, con su texto (para buscar).
+    pub fn texts(&self) -> Vec<(Pos, String)> {
+        let mut out = Vec::new();
+        for (b, block) in self.page.blocks.iter().enumerate() {
+            match block {
+                Block::Text(p) => out.push((Pos::new(b, 0), p.text())),
+                Block::Table(t) => {
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            out.push((Pos { b, cell: Some((r, c)), c: 0 }, cell.text()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Los títulos de la página (el suyo y los de Título 1, 2 y 3): su bloque,
+    /// su texto y su nivel (0 el de la página).
+    pub fn headings(&self) -> Vec<(usize, String, usize)> {
+        self.page
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(b, block)| {
+                let Block::Text(p) = block else { return None };
+                let depth = match p.kind {
+                    Kind::Title => 0,
+                    Kind::H1 => 1,
+                    Kind::H2 => 2,
+                    Kind::H3 => 3,
+                    _ => return None,
+                };
+                let name = if depth == 0 { self.title() } else { p.text().trim().to_string() };
+                (!name.is_empty()).then_some((b, name, depth))
+            })
+            .collect()
+    }
+
+    /// Lo elegido: de dónde a dónde, en orden.
+    pub fn selection(&self) -> (Pos, Pos) {
+        self.sel()
+    }
+
+    /// Lo elegido, como texto (para llevarlo a Buscar).
+    pub fn selected_plain(&self) -> String {
+        self.selected_fragment().iter().map(Block::plain).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Elige de `a` a `b` y lo lleva a la vista: arriba del todo (`top`, al ir
+    /// a un título) o, si no se ve, a un tercio de arriba.
+    pub fn show(&mut self, a: Pos, b: Pos, top: bool) {
+        self.anchor = self.page.clamp(a);
+        self.cur = self.page.clamp(b);
+        self.pending = None;
+        self.want_x = None;
+        self.jump = Some(top);
+    }
+
+    /// Cambia esos trozos (dónde empiezan, dónde acaban y por qué) dejando a
+    /// cada uno el estilo que tenía; se deshace de una vez. Van en su orden.
+    pub fn replace_spans(&mut self, spans: &[(Pos, usize, String)]) {
+        if spans.is_empty() {
+            return;
+        }
+        self.snapshot(0);
+        // De atrás adelante, para que lo de antes no se mueva.
+        for (at, end, new) in spans.iter().rev() {
+            if let Some(p) = self.page.para_mut(*at) {
+                let end = (*end).min(p.len());
+                if end <= at.c {
+                    continue;
+                }
+                let st = p.style_at(at.c + 1);
+                p.delete(at.c, end);
+                p.insert(at.c, new, &st);
+            }
+        }
+        self.cur = self.page.clamp(self.cur);
+        self.anchor = self.page.clamp(self.anchor);
+        self.changed();
+        self.reveal = false;
     }
 
     fn sel(&self) -> (Pos, Pos) {
@@ -1465,6 +1557,20 @@ impl App {
         let italic_real = self.note_font_italic.clone();
         let mut fc = FontCtx { have: &have, italic_real: &italic_real, want: vec![] };
         nv.layout(ui, area, &t, &mut fc);
+        // Lo pedido desde Buscar o Navegar, a la vista.
+        if let Some(top) = nv.jump.take() {
+            nv.reveal = false;
+            if let Some(r) = nv.caret_rect(nv.anchor.min(nv.cur)) {
+                let max = (nv.content_h - area.height()).max(0.0);
+                let shown = r.top() >= area.top() + 10.0 && r.bottom() <= area.bottom() - 20.0;
+                if top {
+                    nv.scroll = (nv.scroll + r.top() - (area.top() + 24.0)).clamp(0.0, max);
+                } else if !shown {
+                    nv.scroll = (nv.scroll + r.top() - (area.top() + area.height() * 0.3)).clamp(0.0, max);
+                }
+                nv.layout(ui, area, &t, &mut fc);
+            }
+        }
 
         // El ratón.
         // Lo de la derecha es de la barra de desplazamiento, no del texto.
@@ -1787,6 +1893,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let (sa, sb) = nv.sel();
         let sel_col = alpha(t.accent, 0.28);
+        // Lo que se busca en el panel de Buscar, marcado.
+        let finds = self.note_finds();
         // Las imágenes, cargadas antes (el recorrido de abajo solo lee).
         let srcs: Vec<(usize, String)> = nv.page.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Image(im) = b { Some((i, im.src.clone())) } else { None }).collect();
         let texs: HashMap<usize, Option<(egui::TextureId, [usize; 2])>> = srcs.into_iter().map(|(i, src)| (i, nv.texture(&ctx, &src))).collect();
@@ -1856,7 +1964,8 @@ impl App {
                     if !para.kind.is_list() {
                         numbers.iter_mut().for_each(|n| *n = 0);
                     }
-                    // La selección.
+                    // Lo encontrado y la selección.
+                    paint_finds(&p, &g, origin, bi, None, para.len(), &finds, &t);
                     paint_sel(&p, &g, origin, bi, None, para.len(), sa, sb, sel_col);
                     p.galley(origin, g.clone(), t.fg);
                     if para.kind == Kind::Title {
@@ -1896,6 +2005,7 @@ impl App {
                     }
                     for tl in nv.texts.iter().filter(|tl| tl.b == bi) {
                         let len = nv.page.para(Pos { b: bi, cell: tl.cell, c: 0 }).map(Para::len).unwrap_or(0);
+                        paint_finds(&p, &tl.galley, tl.origin, bi, tl.cell, len, &finds, &t);
                         paint_sel(&p, &tl.galley, tl.origin, bi, tl.cell, len, sa, sb, sel_col);
                         p.galley(tl.origin, tl.galley.clone(), t.fg);
                     }
@@ -2598,6 +2708,18 @@ fn paint_sel(p: &egui::Painter, g: &Galley, origin: Pos2, b: usize, cell: Option
     }
 }
 
+/// Lo encontrado con Buscar en este texto (párrafo o celda): lo actual, más fuerte.
+/// `finds`: dónde empieza cada coincidencia, dónde acaba y si es la actual, en orden.
+#[allow(clippy::too_many_arguments)]
+fn paint_finds(p: &egui::Painter, g: &Galley, origin: Pos2, b: usize, cell: Option<(usize, usize)>, len: usize, finds: &[(Pos, usize, bool)], t: &Theme) {
+    let from = finds.partition_point(|f| f.0.b < b);
+    for (at, end, cur) in finds[from..].iter().take_while(|f| f.0.b == b) {
+        if at.cell == cell {
+            paint_sel(p, g, origin, b, cell, len, *at, Pos { c: *end, ..*at }, alpha(t.warn, if *cur { 0.75 } else { 0.35 }));
+        }
+    }
+}
+
 fn note_menu(nv: &NoteView, at: Pos2) -> crate::dialogs::Menu {
     use crate::dialogs::{Menu, MenuItem};
     let c = |cmd: Cmd| Action::NoteCmd(cmd);
@@ -2641,4 +2763,47 @@ fn note_menu(nv: &NoteView, at: Pos2) -> crate::dialogs::Menu {
     items.push(MenuItem::new("Quitar el formato", "", c(Cmd::ClearFormat)).sep());
     items.push(MenuItem::new("Elegir todo", "Ctrl+A", c(Cmd::SelectAll)));
     Menu::new(at, items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Buscar en una nota (párrafos y celdas), sus títulos para Navegar, y
+    /// reemplazar sin perder el formato y deshaciéndolo de una vez.
+    #[test]
+    fn search_outline_and_replace_in_a_note() {
+        let mut nv = NoteView::open(Path::new("no-existe/nota.html"));
+        let bold = Style { b: true, ..Style::default() };
+        let cell = Pos { b: 3, cell: Some((0, 0)), c: 0 };
+        nv.page = Page {
+            created: String::new(),
+            blocks: vec![
+                Block::Text(Para::with_text(Kind::Title, "Compras", Style::default())),
+                Block::Text(Para::with_text(Kind::H1, "Lista de pan", Style::default())),
+                Block::Text(Para::with_text(Kind::P, "Pan y más pan", bold.clone())),
+                Block::Table(Table { rows: vec![vec![Para::with_text(Kind::P, "pan", Style::default()), Para::new(Kind::P)]] }),
+                Block::Text(Para::with_text(Kind::H3, "Otro", Style::default())),
+            ],
+        };
+        let spots = nv.texts();
+        assert_eq!(spots.len(), 6);
+        let ms = crate::search::find_in(spots.iter().map(|s| s.1.chars()), "pan", true);
+        let at: Vec<(Pos, usize)> = ms.iter().map(|m| (Pos { c: m.start, ..spots[m.line].0 }, m.end)).collect();
+        assert_eq!(at, vec![(Pos::new(1, 9), 12), (Pos::new(2, 0), 3), (Pos::new(2, 10), 13), (cell, 3)]);
+        // En orden de la página: sirve para saber cuáles quedan antes del cursor.
+        assert!(at.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(nv.headings(), vec![(0, "Compras".to_string(), 0), (1, "Lista de pan".to_string(), 1), (4, "Otro".to_string(), 3)]);
+        let spans: Vec<(Pos, usize, String)> = at.iter().map(|(p, e)| (*p, *e, "queso".to_string())).collect();
+        nv.replace_spans(&spans);
+        assert_eq!(nv.page.para(Pos::new(2, 0)).unwrap().runs, vec![Run { text: "queso y más queso".into(), st: bold.clone() }]);
+        assert_eq!(nv.page.para(Pos::new(1, 0)).unwrap().text(), "Lista de queso");
+        assert_eq!(nv.page.para(cell).unwrap().text(), "queso");
+        nv.apply(Cmd::Undo);
+        assert_eq!(nv.page.para(Pos::new(2, 0)).unwrap().text(), "Pan y más pan");
+        assert_eq!(nv.page.para(cell).unwrap().text(), "pan");
+        // Ir a una coincidencia la elige.
+        nv.show(Pos::new(2, 10), Pos::new(2, 13), false);
+        assert_eq!(nv.selection(), (Pos::new(2, 10), Pos::new(2, 13)));
+    }
 }

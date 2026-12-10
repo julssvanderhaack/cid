@@ -28,7 +28,15 @@ pub struct Style {
 pub struct Run {
     text: String,
     style: Style,
+    /// Dónde empieza en el fuente: su línea (`NO_LINE` si no se sabe) y su
+    /// columna (en caracteres); y el byte donde acaba allí, si es tal cual.
+    line: usize,
+    col: usize,
+    end: usize,
 }
+
+/// Un texto sin línea (o sin byte) conocido en el fuente.
+const NO_LINE: usize = usize::MAX;
 
 type Cell = Vec<Run>;
 
@@ -36,7 +44,8 @@ type Cell = Vec<Run>;
 pub enum Block {
     Heading(u8, Vec<Run>),
     Para(Vec<Run>),
-    Code(String),
+    /// El código y la línea del fuente donde empieza.
+    Code(String, usize),
     List { ordered: bool, start: u64, items: Vec<Vec<Block>> },
     Quote(Vec<Block>),
     Rule,
@@ -60,11 +69,16 @@ struct Builder {
     code: u32,
     strike: u32,
     links: Vec<String>,
+    /// Dónde está en el fuente el texto que llega: línea, columna y byte
+    /// (este, `NO_LINE` si el texto no está allí tal cual).
+    line: usize,
+    col: usize,
+    at: usize,
 }
 
 impl Builder {
     fn new() -> Self {
-        Self { stack: vec![Frame::Blocks(vec![], false)], runs: vec![], bold: 0, italic: 0, code: 0, strike: 0, links: vec![] }
+        Self { stack: vec![Frame::Blocks(vec![], false)], runs: vec![], bold: 0, italic: 0, code: 0, strike: 0, links: vec![], line: NO_LINE, col: 0, at: NO_LINE }
     }
 
     fn style(&self) -> Style {
@@ -82,9 +96,15 @@ impl Builder {
             return;
         }
         let style = self.style();
+        let end = if self.at == NO_LINE { NO_LINE } else { self.at + text.len() };
+        // Se junta con el de antes solo si sigue justo detrás en el fuente: así
+        // se sabe de qué línea y columna sale cada letra de lo que se ve.
         match self.runs.last_mut() {
-            Some(r) if r.style == style => r.text.push_str(text),
-            _ => self.runs.push(Run { text: text.to_string(), style }),
+            Some(r) if r.style == style && r.line == self.line && r.end != NO_LINE && r.end == self.at => {
+                r.text.push_str(text);
+                r.end = end;
+            }
+            _ => self.runs.push(Run { text: text.to_string(), style, line: self.line, col: self.col, end }),
         }
     }
 
@@ -290,8 +310,15 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_HEADING_ATTRIBUTES;
     let mut b = Builder::new();
     let mut code: Option<String> = None;
+    let mut code_line = NO_LINE;
     let mut image: Option<(String, String)> = None;
-    for ev in Parser::new_ext(src, opts) {
+    let mut places = Places::new(src);
+    for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
+        // Dónde está en el fuente lo que trae texto (van hacia delante).
+        if matches!(ev, Event::Text(_) | Event::Code(_) | Event::SoftBreak | Event::HardBreak | Event::TaskListMarker(_) | Event::InlineHtml(_) | Event::Html(_)) {
+            (b.line, b.col) = places.of(range.start);
+            b.at = range.start;
+        }
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => b.flush(),
@@ -305,6 +332,7 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
                 Tag::CodeBlock(_) => {
                     b.flush();
                     code = Some(String::new());
+                    code_line = NO_LINE;
                 }
                 Tag::List(start) => b.open_list(start.is_some(), start.unwrap_or(1)),
                 Tag::Item => b.open_item(),
@@ -329,7 +357,7 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
                 TagEnd::BlockQuote(_) => b.close_quote(),
                 TagEnd::CodeBlock => {
                     if let Some(c) = code.take() {
-                        b.push_block(Block::Code(c.trim_end_matches('\n').to_string()));
+                        b.push_block(Block::Code(c.trim_end_matches('\n').to_string(), code_line));
                     }
                 }
                 TagEnd::List(_) => b.close_list(),
@@ -359,14 +387,29 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
             },
             Event::Text(t) => {
                 if let Some(c) = code.as_mut() {
+                    if code_line == NO_LINE {
+                        code_line = b.line;
+                    }
                     c.push_str(&t);
                 } else if let Some((_, alt)) = image.as_mut() {
                     alt.push_str(&t);
                 } else {
+                    // Si no está tal cual («&amp;», «\*»...), no se junta con lo que siga.
+                    if src.get(range.clone()) != Some(&*t) {
+                        b.at = NO_LINE;
+                    }
                     b.text(&t);
                 }
             }
             Event::Code(t) => {
+                // Entre las comillas: dónde empieza de verdad.
+                match src.get(range.clone()).and_then(|s| s.find(&*t)) {
+                    Some(off) => {
+                        b.at = range.start + off;
+                        b.col += src[range.start..b.at].chars().count();
+                    }
+                    None => b.at = NO_LINE,
+                }
                 b.code += 1;
                 b.text(&t);
                 b.code -= 1;
@@ -392,6 +435,41 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
         }
     }
     b.finish()
+}
+
+/// Dónde empieza cada línea del texto (en bytes).
+fn line_starts(src: &str) -> Vec<usize> {
+    std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect()
+}
+
+/// La línea en la que cae el byte `at`.
+fn line_at(starts: &[usize], at: usize) -> usize {
+    starts.partition_point(|&s| s <= at).saturating_sub(1)
+}
+
+/// La línea y la columna (en caracteres) de un byte del fuente. Se cuenta
+/// desde el anterior que se pidió, si está antes en la misma línea: así una
+/// línea muy larga (un HTML sin saltos) no se vuelve a contar entera cada vez.
+struct Places<'a> {
+    src: &'a str,
+    starts: Vec<usize>,
+    /// El último que se pidió: su byte, su línea y su columna.
+    last: (usize, usize, usize),
+}
+
+impl<'a> Places<'a> {
+    fn new(src: &'a str) -> Self {
+        Places { src, starts: line_starts(src), last: (0, 0, 0) }
+    }
+
+    fn of(&mut self, at: usize) -> (usize, usize) {
+        let line = line_at(&self.starts, at);
+        let (lb, ll, lc) = self.last;
+        let count = |a: usize, b: usize| self.src.get(a..b).map_or(0, |s| s.chars().count());
+        let col = if ll == line && lb <= at { lc + count(lb, at) } else { count(self.starts.get(line).copied().unwrap_or(0).min(at), at) };
+        self.last = (at, line, col);
+        (line, col)
+    }
 }
 
 // ---- HTML ---------------------------------------------------------------------
@@ -499,28 +577,43 @@ fn attr(attrs: &str, name: &str) -> Option<String> {
     None
 }
 
+/// El texto entre etiquetas (de `from` a `to`): al `<pre>` abierto o, línea a
+/// línea del fuente, al párrafo que se está leyendo.
+fn html_text(b: &mut Builder, pre: &mut Option<(String, usize)>, places: &mut Places, from: usize, to: usize) {
+    let raw = &places.src[from..to];
+    if let Some((p, line)) = pre.as_mut() {
+        if *line == NO_LINE && !raw.trim_matches('\n').is_empty() {
+            *line = line_at(&places.starts, from + (raw.len() - raw.trim_start_matches('\n').len()));
+        }
+        p.push_str(&decode_entities(raw));
+        return;
+    }
+    // Sin juntar trozos (los espacios de más se quitan: ya no está tal cual).
+    b.at = NO_LINE;
+    let mut at = from;
+    for seg in raw.split_inclusive('\n') {
+        (b.line, b.col) = places.of(at);
+        b.text_html(&decode_entities(seg));
+        at += seg.len();
+    }
+}
+
 pub fn html_blocks(src: &str) -> Vec<Block> {
     let mut b = Builder::new();
-    let mut pre: Option<String> = None;
+    // Dentro de un <pre>: lo que lleva y la línea del fuente donde empieza.
+    let mut pre: Option<(String, usize)> = None;
     let mut skip: Option<String> = None; // dentro de <script>, <style>...: hasta su cierre
+    let mut places = Places::new(src);
     let mut i = 0;
     while i < src.len() {
         let Some(lt) = src[i..].find('<') else {
             if skip.is_none() {
-                let text = decode_entities(&src[i..]);
-                match pre.as_mut() {
-                    Some(p) => p.push_str(&text),
-                    None => b.text_html(&text),
-                }
+                html_text(&mut b, &mut pre, &mut places, i, src.len());
             }
             break;
         };
         if lt > 0 && skip.is_none() {
-            let text = decode_entities(&src[i..i + lt]);
-            match pre.as_mut() {
-                Some(p) => p.push_str(&text),
-                None => b.text_html(&text),
-            }
+            html_text(&mut b, &mut pre, &mut places, i, i + lt);
         }
         i += lt;
         let rest = &src[i..];
@@ -547,7 +640,7 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
         }
         if pre.is_some() && !(closing && name == "pre") {
             if name == "br" {
-                pre.as_mut().unwrap().push('\n');
+                pre.as_mut().unwrap().0.push('\n');
             }
             continue;
         }
@@ -587,11 +680,11 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
             }
             ("pre", false) => {
                 b.flush();
-                pre = Some(String::new());
+                pre = Some((String::new(), NO_LINE));
             }
             ("pre", true) => {
-                if let Some(p) = pre.take() {
-                    b.push_block(Block::Code(p.trim_matches('\n').to_string()));
+                if let Some((p, line)) = pre.take() {
+                    b.push_block(Block::Code(p.trim_matches('\n').to_string(), line));
                 }
             }
             ("ul", false) => b.open_list(false, 1),
@@ -647,7 +740,7 @@ pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &
     let p = ui.painter().with_clip_rect(clip);
     let first = pieces.len();
     let sep = if first == 0 { "" } else { "\n\n" };
-    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, heads: vec![], pieces: std::mem::take(pieces), sel, sep, lead: String::new(), nest: 0 };
+    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, marks: vec![], pieces: std::mem::take(pieces), sel, sep, lead: String::new(), nest: 0 };
     let end = cx.blocks(blocks, at.x, w, at.y, false);
     let links = std::mem::take(&mut cx.links);
     *pieces = std::mem::take(&mut cx.pieces);
@@ -690,9 +783,16 @@ pub struct PreviewState {
     pub find_ignore_case: bool,
     /// F3 / Mayús+F3: ir al siguiente o al anterior.
     pub step: Option<bool>,
-    /// Dónde está cada coincidencia (altura en el documento) y la actual.
-    hits: Vec<f32>,
-    cur: Option<f32>,
+    /// Ir a una coincidencia elegida en la lista de Buscar: su línea y su
+    /// columna (en caracteres) en el fuente.
+    pub seek: Option<(usize, usize)>,
+    /// La coincidencia a la que se acaba de ir con `step`, igual que en `seek`
+    /// (para que la lista de Buscar marque la misma).
+    pub picked: Option<(usize, usize)>,
+    /// Cada coincidencia, en su orden; la actual (su número) y lo buscado con lo que se contó.
+    hits: Vec<Hit>,
+    cur: Option<usize>,
+    counted: (String, bool, Option<u64>),
     /// Ctrl++ / Ctrl+-: el tamaño de la letra.
     pub zoom: f32,
     /// La línea del cursor en el código, para ir a esa parte (vista al lado).
@@ -700,14 +800,72 @@ pub struct PreviewState {
     followed: Option<usize>,
     /// Lo de `follow` va arriba del todo (al ir a un título desde Navegar).
     follow_top: bool,
-    /// Las líneas de los títulos en el código, cuántas hay, y dónde ha quedado cada título.
-    src_heads: Vec<usize>,
+    /// Cuántas líneas tiene el fuente, y la altura de cada texto según su línea.
     src_lines: usize,
-    heads: Vec<f32>,
+    marks: Vec<(usize, f32)>,
     /// Lo elegido con el ratón.
     pub sel: TextSel,
     /// Se ha pulsado con el botón derecho: el menú que toca.
     pub context: Option<crate::viewsel::ViewMenu>,
+}
+
+/// De qué línea y columna del fuente sale cada coincidencia (en orden) del
+/// texto de esos trozos; se cuenta desde la anterior, no desde el principio.
+fn run_places(runs: &[Run], ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(ranges.len());
+    // El trozo en el que se va, dónde empieza, y hasta dónde se ha contado (byte y columna).
+    let (mut i, mut start, mut byte, mut col) = (0, 0, 0, runs.first().map_or(0, |r| r.col));
+    for &(a, _) in ranges {
+        while i + 1 < runs.len() && a >= start + runs[i].text.len() {
+            start += runs[i].text.len();
+            i += 1;
+            byte = start;
+            col = runs[i].col;
+        }
+        let Some(r) = runs.get(i) else {
+            out.push((NO_LINE, 0));
+            continue;
+        };
+        let a = a.clamp(byte, start + r.text.len());
+        col += r.text.get(byte - start..a - start).map_or(0, |s| s.chars().count());
+        byte = a;
+        out.push((r.line, col));
+    }
+    out
+}
+
+/// Lo mismo en un bloque de código que empieza en la línea `line` del fuente.
+fn code_places(code: &str, line: usize, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let (mut byte, mut l, mut col) = (0, line, 0);
+    ranges
+        .iter()
+        .map(|&(a, _)| {
+            for ch in code.get(byte..a).unwrap_or("").chars() {
+                if ch == '\n' {
+                    l = l.saturating_add(1);
+                    col = 0;
+                } else {
+                    col += 1;
+                }
+            }
+            byte = a.max(byte);
+            (if line == NO_LINE { NO_LINE } else { l }, col)
+        })
+        .collect()
+}
+
+/// La primera línea conocida del fuente de esos trozos.
+fn first_line(runs: &[Run]) -> Option<usize> {
+    runs.iter().map(|r| r.line).find(|l| *l != NO_LINE)
+}
+
+/// Una coincidencia de lo buscado: su altura en el documento, y la línea
+/// (`NO_LINE` si no se sabe) y la columna del fuente de donde sale.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    y: f32,
+    line: usize,
+    col: usize,
 }
 
 impl PreviewState {
@@ -717,34 +875,40 @@ impl PreviewState {
         self.followed = None;
         self.follow_top = true;
     }
-}
 
-/// Las líneas de los títulos de Markdown (`# …`), sin contar los bloques de código.
-fn heading_lines(src: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut fence: Option<&str> = None;
-    for (i, l) in src.lines().enumerate() {
-        let t = l.trim_start();
-        if l.len() - t.len() > 3 {
-            continue;
+    /// La altura en el documento de la línea `l` del fuente: la de su texto,
+    /// o entre el de antes y el de después. `height`: el alto de todo.
+    fn line_y(&self, l: usize, height: f32) -> f32 {
+        let k = self.marks.partition_point(|&(ml, _)| ml <= l);
+        let (l0, y0) = if k == 0 { (0, 0.0) } else { self.marks[k - 1] };
+        let (l1, y1) = self.marks.get(k).copied().unwrap_or((self.src_lines, height));
+        if l1 <= l0 {
+            return y0;
         }
-        for f in ["```", "~~~"] {
-            if t.starts_with(f) {
-                fence = match fence {
-                    Some(open) if open == f => None,
-                    None => Some(f),
-                    other => other,
-                };
-            }
-        }
-        if fence.is_none() {
-            let hashes = t.chars().take_while(|c| *c == '#').count();
-            if (1..=6).contains(&hashes) && t[hashes..].chars().next().is_none_or(|c| c == ' ' || c == '\t') {
-                out.push(i);
-            }
+        y0 + (y1 - y0) * (l.saturating_sub(l0)) as f32 / (l1 - l0) as f32
+    }
+
+    /// Que se vea la coincidencia `k`: si no está a la vista, a un tercio de arriba.
+    fn show_hit(&mut self, k: usize, view_h: f32) {
+        let Some(h) = self.hits.get(k) else { return };
+        // En pantalla, el documento empieza 22 puntos más abajo.
+        let on_screen = h.y + 22.0 - self.scroll;
+        if !(10.0..=view_h - 50.0).contains(&on_screen) {
+            self.scroll = (h.y - view_h * 0.3).max(0.0);
         }
     }
-    out
+
+    /// La coincidencia que sale de la línea `line` del fuente, en la columna
+    /// `col` o en la más cercana; ninguna si de esa línea no se ve nada.
+    fn hit_for(&self, line: usize, col: usize) -> Option<usize> {
+        (0..self.hits.len()).filter(|&k| self.hits[k].line == line).min_by_key(|&k| self.hits[k].col.abs_diff(col))
+    }
+
+    /// De qué línea y columna del fuente sale la coincidencia `k`.
+    fn hit_place(&self, k: usize) -> Option<(usize, usize)> {
+        let h = self.hits.get(k)?;
+        (h.line != NO_LINE).then_some((h.line, h.col))
+    }
 }
 
 /// Dónde está `needle` en `hay`, en bytes de `hay`.
@@ -769,16 +933,22 @@ fn find_ranges(hay: &str, needle: &str, ignore_case: bool) -> Vec<(usize, usize)
     out
 }
 
-/// Pone un fondo a esos trozos del texto.
+/// Pone un fondo a esos trozos del texto (en orden y sin pisarse).
 fn highlight(job: &mut LayoutJob, ranges: &[(usize, usize)], bg: egui::Color32) {
     if ranges.is_empty() {
         return;
     }
     let mut out = Vec::with_capacity(job.sections.len() + ranges.len() * 2);
+    // Los trozos que pueden tocar la sección que se mira: se avanza a la vez.
+    let mut first = 0;
     for sec in job.sections.drain(..) {
         let (a, b) = (sec.byte_range.start.0, sec.byte_range.end.0);
+        while first < ranges.len() && ranges[first].1 <= a {
+            first += 1;
+        }
+        let touch = &ranges[first..first + ranges[first..].iter().take_while(|r| r.0 < b).count()];
         let mut cuts = vec![a, b];
-        for &(x, y) in ranges {
+        for &(x, y) in touch {
             for c in [x, y] {
                 if c > a && c < b {
                     cuts.push(c);
@@ -790,7 +960,7 @@ fn highlight(job: &mut LayoutJob, ranges: &[(usize, usize)], bg: egui::Color32) 
         for w in cuts.windows(2) {
             let mut s = sec.clone();
             s.byte_range = egui::text::ByteIndex(w[0])..egui::text::ByteIndex(w[1]);
-            if ranges.iter().any(|&(x, y)| w[0] >= x && w[1] <= y) {
+            if touch.iter().any(|&(x, y)| w[0] >= x && w[1] <= y) {
                 s.format.background = bg;
             }
             out.push(s);
@@ -854,12 +1024,12 @@ struct Cx<'a> {
     /// Más apretado (el panel de Claude): títulos más pequeños, menos aire
     /// y el código partido en líneas en vez de cortado.
     compact: bool,
-    /// Lo que se busca, y dónde se ha encontrado (altura en el documento).
+    /// Lo que se busca, dónde se ha encontrado y cuál es la actual (su número).
     find: Option<(String, bool)>,
-    hits: Vec<f32>,
-    cur: Option<f32>,
-    /// Dónde ha quedado cada título.
-    heads: Vec<f32>,
+    hits: Vec<Hit>,
+    cur: Option<usize>,
+    /// La altura de cada texto, con la línea del fuente de donde sale.
+    marks: Vec<(usize, f32)>,
     /// Los textos, en su orden, según se colocan; y lo elegido de ellos.
     pieces: Vec<Piece>,
     sel: Option<(TPos, TPos)>,
@@ -914,25 +1084,45 @@ impl Cx<'_> {
         (job, links)
     }
 
-    /// Marca lo buscado en un texto que empieza en `y`; dice si había algo.
-    fn mark(&mut self, job: &mut LayoutJob, y: f32) {
-        let Some((q, ic)) = &self.find else { return };
+    /// Marca lo buscado en un texto (la actual, más fuerte); devuelve dónde
+    /// está, en bytes del texto. Luego, con el texto colocado, va `found`.
+    fn mark(&mut self, job: &mut LayoutJob) -> Vec<(usize, usize)> {
+        let Some((q, ic)) = &self.find else { return vec![] };
         let ranges = find_ranges(&job.text, q, *ic);
-        if ranges.is_empty() {
-            return;
-        }
-        let at = y - self.origin;
-        let here = self.cur.is_some_and(|c| (c - at).abs() < 0.5);
-        self.hits.push(at);
+        let here = self.cur.and_then(|c| c.checked_sub(self.hits.len())).and_then(|k| ranges.get(k).copied());
+        let others: Vec<(usize, usize)> = ranges.iter().copied().filter(|r| Some(*r) != here).collect();
         let t = &self.lk.t;
-        highlight(job, &ranges, alpha(t.warn, if here { 0.75 } else { 0.35 }));
+        highlight(job, &others, alpha(t.warn, 0.35));
+        highlight(job, &here.into_iter().collect::<Vec<_>>(), alpha(t.warn, 0.8));
+        ranges
+    }
+
+    /// Apunta las coincidencias de un texto ya colocado en `at`: dónde ha
+    /// quedado cada una y de qué línea y columna del fuente sale (`places`).
+    fn found(&mut self, ranges: &[(usize, usize)], galley: &Galley, at: Pos2, places: &[(usize, usize)]) {
+        // El carácter de cada una, contando desde la anterior.
+        let (mut byte, mut ci) = (0, 0);
+        for (&(a, _), &(line, col)) in ranges.iter().zip(places) {
+            ci += galley.job.text.get(byte..a).map_or(0, |s| s.chars().count());
+            byte = a.max(byte);
+            let r = galley.pos_from_cursor(egui::text::CCursor::new(ci));
+            self.hits.push(Hit { y: at.y + r.min.y - self.origin, line, col });
+        }
+    }
+
+    /// Apunta la altura `y` de un texto que sale de la línea `line` del fuente.
+    fn line_mark(&mut self, line: Option<usize>, y: f32) {
+        if let Some(l) = line.filter(|l| *l != NO_LINE) {
+            self.marks.push((l, y - self.origin));
+        }
     }
 
     /// Dibuja un texto con sus enlaces; devuelve su alto.
     fn text(&mut self, runs: &[Run], size: f32, heading: bool, color: egui::Color32, x: f32, y: f32, w: f32) -> f32 {
         let (mut job, links) = self.job(runs, size, heading, color, w);
-        self.mark(&mut job, y);
+        let ranges = self.mark(&mut job);
         let galley = self.p.layout_job(job);
+        self.found(&ranges, &galley, pos2(x, y), &run_places(runs, &ranges));
         let h = galley.size().y;
         let visible = y + h >= self.clip.top() && y <= self.clip.bottom();
         let p = self.p.clone();
@@ -964,7 +1154,7 @@ impl Cx<'_> {
                         id = format!("{id}-{n}");
                     }
                     self.anchors.push((id, y - self.origin));
-                    self.heads.push(y - self.origin);
+                    self.line_mark(first_line(runs), y);
                     y += size * if self.compact { 0.3 } else if *level <= 2 { 0.9 } else { 0.6 };
                     let h = self.text(runs, size * scale, true, t.fg, x, y, w);
                     y += h;
@@ -975,15 +1165,16 @@ impl Cx<'_> {
                     y += size * if self.compact { 0.45 } else { 0.7 };
                 }
                 Block::Para(runs) => {
+                    self.line_mark(first_line(runs), y);
                     y += self.text(runs, size, false, color, x, y, w) + size * if self.compact { 0.6 } else { 0.85 };
                 }
-                Block::Code(code) => {
+                Block::Code(code, line) => {
                     let mut job = if self.compact {
                         LayoutJob::simple(code.clone(), mono(size * 0.9), t.fg, (w - size * 1.8).max(40.0))
                     } else {
                         LayoutJob::simple(code.clone(), mono(size * 0.94), t.fg, f32::INFINITY)
                     };
-                    self.mark(&mut job, y);
+                    let ranges = self.mark(&mut job);
                     let galley = self.p.layout_job(job);
                     let h = galley.size().y + size * 1.4;
                     let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
@@ -993,6 +1184,9 @@ impl Cx<'_> {
                     }
                     let cp = self.p.with_clip_rect(r.shrink(4.0));
                     let at = pos2(x + size * 0.9, y + size * 0.7);
+                    // Cada línea del código es una del fuente.
+                    self.found(&ranges, &galley, at, &code_places(code, *line, &ranges));
+                    self.line_mark(Some(*line), at.y);
                     self.piece(&cp, at, &galley, visible);
                     if visible {
                         cp.galley(at, galley, t.fg);
@@ -1043,13 +1237,16 @@ impl Cx<'_> {
                     let top = y;
                     for (ri, row) in rows.iter().enumerate() {
                         let head = *header && ri == 0;
-                        let galleys: Vec<(Arc<Galley>, Vec<(usize, usize, String)>)> = row
-                            .iter()
-                            .map(|cell| {
-                                let (job, links) = self.job(cell, size, head, color, cw - pad * 2.0);
-                                (self.p.layout_job(job), links)
-                            })
-                            .collect();
+                        let mut galleys: Vec<(Arc<Galley>, Vec<(usize, usize, String)>)> = Vec::with_capacity(row.len());
+                        for (ci, cell) in row.iter().enumerate() {
+                            let (mut job, links) = self.job(cell, size, head, color, cw - pad * 2.0);
+                            // Lo buscado también se marca en las celdas.
+                            let ranges = self.mark(&mut job);
+                            let g = self.p.layout_job(job);
+                            self.found(&ranges, &g, pos2(x + ci as f32 * cw + pad, y + pad), &run_places(cell, &ranges));
+                            galleys.push((g, links));
+                        }
+                        self.line_mark(row.iter().find_map(|c| first_line(c)), y);
                         let h = galleys.iter().map(|g| g.0.size().y).fold(size * 1.2, f32::max) + pad * 2.0;
                         let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
                         let visible = r.intersects(self.clip);
@@ -1129,15 +1326,17 @@ impl PreviewState {
             find: String::new(),
             find_ignore_case: true,
             step: None,
+            seek: None,
+            picked: None,
             hits: vec![],
             cur: None,
+            counted: (String::new(), true, None),
             zoom: 1.0,
             follow: None,
             followed: None,
             follow_top: false,
-            src_heads: vec![],
             src_lines: 0,
-            heads: vec![],
+            marks: vec![],
             sel: TextSel::default(),
             context: None,
         }
@@ -1160,7 +1359,6 @@ impl PreviewState {
         if self.version != Some(version) {
             let src = source();
             self.blocks = if self.html { html_blocks(&src) } else { markdown_blocks(&src) };
-            self.src_heads = if self.html { vec![] } else { heading_lines(&src) };
             self.src_lines = src.lines().count().max(1);
             // Lo elegido era de otro texto.
             if self.version.is_some() {
@@ -1210,43 +1408,63 @@ impl PreviewState {
         self.scroll = self.scroll.max(0.0);
         let blocks = std::mem::take(&mut self.blocks);
         let top = rect.top() + 22.0 - self.scroll;
+        // Si cambia lo buscado o el texto, la coincidencia actual ya no es la misma.
+        let counted = (self.find.clone(), self.find_ignore_case, self.version);
+        if counted != self.counted {
+            self.counted = counted;
+            self.cur = None;
+        }
         let find = (!self.find.is_empty()).then(|| (self.find.clone(), self.find_ignore_case));
         let sel = self.sel.range();
-        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, heads: vec![], pieces: vec![], sel, sep: "", lead: String::new(), nest: 0 };
+        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, marks: vec![], pieces: vec![], sel, sep: "", lead: String::new(), nest: 0 };
         let end = cx.blocks(&blocks, x, w, top, false);
         let links = std::mem::take(&mut cx.links);
         let pieces = std::mem::take(&mut cx.pieces);
         self.anchors = std::mem::take(&mut cx.anchors);
         self.hits = std::mem::take(&mut cx.hits);
-        self.heads = std::mem::take(&mut cx.heads);
-        // Ir a la parte del cursor: entre los títulos de antes y de después.
+        self.marks = std::mem::take(&mut cx.marks);
+        self.marks.sort_by_key(|m| m.0);
+        let height = end - top;
+        let view_h = rect.height();
+        // Ir a la parte del cursor: la altura de su línea en lo que se ve.
         if self.follow.is_some() && self.follow != self.followed {
             let l = self.follow.unwrap_or(0);
             self.followed = self.follow;
-            let height = end - top;
-            let target = if !self.src_heads.is_empty() && self.src_heads.len() == self.heads.len() {
-                let k = self.src_heads.partition_point(|&h| h <= l);
-                let (l0, y0) = if k == 0 { (0, 0.0) } else { (self.src_heads[k - 1], self.heads[k - 1]) };
-                let (l1, y1) = if k < self.heads.len() { (self.src_heads[k], self.heads[k]) } else { (self.src_lines, height) };
-                y0 + (y1 - y0) * (l - l0) as f32 / (l1.saturating_sub(l0)).max(1) as f32
-            } else {
-                height * l as f32 / self.src_lines.max(1) as f32
-            };
-            let above = if std::mem::take(&mut self.follow_top) { 8.0 } else { rect.height() * 0.3 };
+            let target = self.line_y(l, height);
+            let above = if std::mem::take(&mut self.follow_top) { 8.0 } else { view_h * 0.3 };
             self.scroll = (target - above).max(0.0);
             ui.ctx().request_repaint();
         }
-        // F3: a la siguiente coincidencia (o la anterior), dando la vuelta.
+        // A la coincidencia elegida en la lista de Buscar (después de seguir
+        // al cursor, que también se ha movido ahí, para que mande esta).
+        if let Some((line, col)) = self.seek.take() {
+            match self.hit_for(line, col) {
+                Some(k) => {
+                    self.cur = Some(k);
+                    self.show_hit(k, view_h);
+                }
+                // Aquí no se ve (en la dirección de un enlace...): a su parte, al menos.
+                None => {
+                    self.cur = None;
+                    self.scroll = (self.line_y(line, height) - view_h * 0.3).max(0.0);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        // F3: a la siguiente coincidencia (o la anterior), dando la vuelta;
+        // sin ninguna elegida, desde lo que se ve.
         if let Some(fwd) = self.step.take() {
-            let from = self.cur.unwrap_or(self.scroll + if fwd { -1.0 } else { rect.height() });
-            let next = if fwd {
-                self.hits.iter().copied().find(|&h| h > from + 0.5).or_else(|| self.hits.first().copied())
-            } else {
-                self.hits.iter().rev().copied().find(|&h| h < from - 0.5).or_else(|| self.hits.last().copied())
-            };
-            if let Some(h) = next {
-                self.cur = Some(h);
-                self.scroll = (h - rect.height() * 0.3).max(0.0);
+            let n = self.hits.len();
+            if n > 0 {
+                let k = match self.cur.filter(|&c| c < n) {
+                    Some(c) if fwd => (c + 1) % n,
+                    Some(c) => (c + n - 1) % n,
+                    None if fwd => self.hits.iter().position(|h| h.y >= self.scroll - 1.0).unwrap_or(0),
+                    None => self.hits.iter().rposition(|h| h.y <= self.scroll + view_h - 60.0).unwrap_or(n - 1),
+                };
+                self.cur = Some(k);
+                self.picked = self.hit_place(k);
+                self.show_hit(k, view_h);
             }
             ui.ctx().request_repaint();
         }
@@ -1436,6 +1654,45 @@ mod tests {
         runs.iter().map(|r| r.text.as_str()).collect()
     }
 
+    /// Lo buscado en la vista previa sabe de qué línea y columna del fuente
+    /// sale (también en el código y en las tablas), y la lista de Buscar
+    /// lleva a la que es aunque en el fuente haya más (la dirección de un enlace).
+    #[test]
+    fn hits_know_their_place_in_the_source() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let src = "# Hola cid\n\nUn [enlace](https://x/cid) y **Cid**\nsigue cid\n\n```\nfn cid() {}\n  cid\n```\n\n| a | b |\n|---|---|\n| x cid | cid |\n";
+        let mut pv = PreviewState::new(false);
+        pv.find = "cid".into();
+        frame(&ctx, &mut pv, src, 0.1, vec![]);
+        let places: Vec<(usize, usize)> = pv.hits.iter().map(|h| (h.line, h.col)).collect();
+        assert_eq!(places, vec![(0, 7), (2, 31), (3, 6), (6, 3), (7, 2), (12, 4), (12, 10)]);
+        // La de la dirección del enlace no se ve: va a la de su línea que sí.
+        pv.seek = Some((2, 22));
+        frame(&ctx, &mut pv, src, 0.2, vec![]);
+        assert_eq!(pv.cur, Some(1));
+        pv.seek = Some((12, 10));
+        frame(&ctx, &mut pv, src, 0.3, vec![]);
+        assert_eq!(pv.cur, Some(6));
+        // F3 da la vuelta y dice adónde ha ido, para que la lista marque la misma.
+        pv.step = Some(true);
+        frame(&ctx, &mut pv, src, 0.4, vec![]);
+        assert_eq!((pv.cur, pv.picked.take()), (Some(0), Some((0, 7))));
+        pv.step = Some(false);
+        frame(&ctx, &mut pv, src, 0.5, vec![]);
+        assert_eq!((pv.cur, pv.picked.take()), (Some(6), Some((12, 10))));
+        // Otra cosa que buscar: ya no hay actual.
+        pv.find = "sigue".into();
+        frame(&ctx, &mut pv, src, 0.6, vec![]);
+        assert_eq!(pv.cur, None);
+        // En HTML también se sabe la línea.
+        let mut pv = PreviewState::new(true);
+        pv.find = "cid".into();
+        frame(&ctx, &mut pv, "<h1>Uno</h1>\n<p>dos\n  tres cid</p>\n<pre>\nuno\ncid</pre>", 0.7, vec![]);
+        let lines: Vec<usize> = pv.hits.iter().map(|h| h.line).collect();
+        assert_eq!(lines, vec![2, 5]);
+    }
+
     #[test]
     fn markdown_structure() {
         let b = markdown_blocks("# Título\n\nUn **texto** con [enlace](http://x.y).\n\n- uno\n- dos\n\n```\ncódigo\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
@@ -1449,7 +1706,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(&b[2], Block::List { ordered: false, items, .. } if items.len() == 2));
-        assert!(matches!(&b[3], Block::Code(c) if c == "código"));
+        assert!(matches!(&b[3], Block::Code(c, 8) if c == "código"));
         assert!(matches!(&b[4], Block::Table { rows, header: true } if rows.len() == 2 && rows[1].len() == 2));
     }
 
@@ -1461,7 +1718,7 @@ mod tests {
         assert!(matches!(&b[0], Block::Heading(1, r) if plain(r) == "Hola & adiós"), "{b:?}");
         assert!(matches!(&b[1], Block::Para(r) if plain(r) == "Un texto con enlace"), "{b:?}");
         assert!(matches!(&b[2], Block::List { items, .. } if items.len() == 2), "{b:?}");
-        assert!(matches!(&b[3], Block::Code(c) if c == "a\n b"), "{b:?}");
+        assert!(matches!(&b[3], Block::Code(c, _) if c == "a\n b"), "{b:?}");
         assert!(matches!(&b[4], Block::Table { rows, header: true } if rows.len() == 2), "{b:?}");
     }
 }

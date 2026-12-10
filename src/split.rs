@@ -172,10 +172,16 @@ impl App {
                 let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                 let buf = &doc.buf;
                 let caret_line = buf.line_of(doc.caret);
+                // Lo que se busca en el panel de Buscar (el del fichero), marcado también aquí.
+                let finding = self.settings.sidebar && self.side == crate::app::SideTab::Search && !self.psearch.on;
+                let find = if finding { self.search.query.clone() } else { String::new() };
+                let ignore_case = self.settings.ignore_case;
                 if let Some((_, pv)) = self.split.preview.as_mut() {
                     if self.settings.preview_follow {
                         pv.follow = Some(caret_line);
                     }
+                    pv.find = find;
+                    pv.find_ignore_case = ignore_case;
                     (side_used, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
                 }

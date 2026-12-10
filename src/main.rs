@@ -7,6 +7,7 @@
 
 mod agenda;
 mod agent;
+mod agents;
 mod app;
 mod run;
 mod buffer;
@@ -213,38 +214,55 @@ impl Host {
         }
     }
 
-    /// Lo que pide un Cid lanzado después (`cid carpeta`, `cid fichero`): un
-    /// fichero de una carpeta que ya tiene ventana se abre en ella, en una
-    /// pestaña; lo demás, en una ventana nueva sobre su carpeta.
+    /// Lo que pide un Cid lanzado después (`cid carpeta`, `cid fichero…`):
+    /// cada carpeta, en una ventana nueva (y `cid` solo, la carpeta desde la
+    /// que se lanza). Los ficheros van en pestañas a la ventana de la primera
+    /// carpeta; si no se pasa ninguna, a la que ya está sobre la carpeta desde
+    /// la que se lanzó, o a una nueva sobre ella.
     fn open(&mut self, ctx: &egui::Context, open: instance::Open) {
-        let arg = open.arg.map(|p| if p.is_absolute() { p } else { open.cwd.join(p) });
-        let root = match &arg {
-            Some(p) if p.is_dir() => p.clone(),
-            _ => open.cwd.clone(),
-        };
-        let root = sys::canon(&root);
-        let file = arg.filter(|p| !p.is_dir());
-        let there = self.wins.iter().position(|a| a.root == root).filter(|_| file.is_some());
-        let k = match there {
-            Some(k) => k,
-            None if self.wins.len() >= MAX_WINDOWS => {
-                let k = self.wins.iter().position(|a| a.win_focused).unwrap_or(0);
-                self.wins[k].say("No caben más ventanas", true);
-                if file.is_none() {
-                    return;
-                }
-                k
-            }
-            None => self.spawn(ctx, root),
-        };
-        if let Some(p) = &file {
-            self.wins[k].open_arg(p);
+        let cwd = open.cwd;
+        let (mut dirs, files): (Vec<_>, Vec<_>) = open.args.iter().map(|p| cwd.join(p)).partition(|p| p.is_dir());
+        if dirs.is_empty() && files.is_empty() {
+            dirs.push(cwd.clone());
         }
+        let mut front = None;
+        for d in &dirs {
+            if self.wins.len() >= MAX_WINDOWS {
+                self.full();
+                break;
+            }
+            let k = self.spawn(ctx, sys::canon(d));
+            front.get_or_insert(k);
+        }
+        if !files.is_empty() {
+            let k = match front {
+                Some(k) => k,
+                None => {
+                    let root = sys::canon(&cwd);
+                    match self.wins.iter().position(|a| a.root == root) {
+                        Some(k) => k,
+                        None if self.wins.len() >= MAX_WINDOWS => self.full(),
+                        None => self.spawn(ctx, root),
+                    }
+                }
+            };
+            self.wins[k].open_args(&files);
+            front = Some(k);
+        }
+        let Some(k) = front else { return };
         // Delante, aunque estuviera minimizada.
         let vp = self.viewport(k);
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
         ctx.request_repaint();
+    }
+
+    /// No caben más ventanas: se dice en la que tiene el teclado, que es la
+    /// que se queda lo pedido.
+    fn full(&mut self) -> usize {
+        let k = self.wins.iter().position(|a| a.win_focused).unwrap_or(0);
+        self.wins[k].say("No caben más ventanas", true);
+        k
     }
 
     fn spawn(&mut self, ctx: &egui::Context, root: std::path::PathBuf) -> usize {
@@ -482,26 +500,34 @@ impl eframe::App for Host {
     }
 }
 
-fn main() -> eframe::Result {
-    // El primer argumento que no sea «--» (omarchy-launch-editor lanza «cid -- fichero»).
-    // Un solo Cid (si se compila con la característica `una-instancia`).
-    let mut single = cfg!(feature = "una-instancia") && std::env::var_os("CID_NEW_INSTANCE").is_none();
-    let mut arg: Option<std::path::PathBuf> = None;
-    for a in std::env::args_os().skip(1) {
-        if a == "--" {
-            continue;
-        }
-        if a == "--new" && arg.is_none() {
-            single = false;
-        } else if arg.is_none() {
-            arg = Some(a.into());
+/// Lo que se le pasa a Cid: si pide uno aparte (`--new`) y las carpetas y
+/// ficheros, en su orden. Tras «--» todo es un nombre, aunque empiece por
+/// guion (omarchy-launch-editor lanza «cid -- fichero»).
+fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> (bool, Vec<std::path::PathBuf>) {
+    let (mut new, mut paths, mut names) = (false, Vec::new(), false);
+    for a in args {
+        if !names && a == "--" {
+            names = true;
+        } else if !names && a == "--new" {
+            new = true;
+        } else {
+            paths.push(a.into());
         }
     }
+    (new, paths)
+}
+
+fn main() -> eframe::Result {
+    // Un solo Cid (si se compila con la característica `una-instancia`).
+    let (new, args) = cli(std::env::args_os().skip(1));
+    let single = cfg!(feature = "una-instancia") && std::env::var_os("CID_NEW_INSTANCE").is_none() && !new;
     // Si ya hay un Cid abierto, se lo queda él.
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    if single && instance::hand_over(arg.as_deref(), &cwd) {
+    if single && instance::hand_over(&args, &cwd) {
         return Ok(());
     }
+    // La primera carpeta es la de esta ventana; cada una de las demás, otra.
+    let more: Vec<_> = args.iter().map(|p| cwd.join(p)).filter(|p| p.is_dir()).skip(1).collect();
     let icon = std::sync::Arc::new(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 });
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(app::APP_NAME)
@@ -533,9 +559,13 @@ fn main() -> eframe::Result {
             if let Some(slot) = &ctx_slot {
                 let _ = slot.set(cc.egui_ctx.clone());
             }
-            let first = app::App::new(cc, arg);
+            let first = app::App::new(cc, args);
             let inbox = if single { instance::listen(cc.egui_ctx.clone()) } else { None };
-            Ok(Box::new(Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new(), inbox, icon, place, place_saved: place, place_at: Instant::now() }))
+            let mut host = Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new(), inbox, icon, place, place_saved: place, place_at: Instant::now() };
+            for d in more.iter().take(MAX_WINDOWS - 1) {
+                host.spawn(&cc.egui_ctx, sys::canon(d));
+            }
+            Ok(Box::new(host))
         }),
         &event_loop,
     );
@@ -552,4 +582,22 @@ fn main() -> eframe::Result {
     // soltar ficheros (filedrop.rs), y cerrarla con él vivo lo tumbaba
     // (SIGSEGV al cerrar con Super+W).
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    fn cli(args: &[&str]) -> (bool, Vec<PathBuf>) {
+        super::cli(args.iter().map(std::ffi::OsString::from))
+    }
+
+    #[test]
+    fn several_files_in_their_order() {
+        assert_eq!(cli(&[]), (false, vec![]));
+        assert_eq!(cli(&["a.rs", "src", "b.md"]), (false, ["a.rs", "src", "b.md"].map(PathBuf::from).to_vec()));
+        // `--new` vale en cualquier sitio; tras «--», todo son nombres.
+        assert_eq!(cli(&["a.rs", "--new", "b.md"]), (true, ["a.rs", "b.md"].map(PathBuf::from).to_vec()));
+        assert_eq!(cli(&["--", "x", "--new", "--"]), (false, ["x", "--new", "--"].map(PathBuf::from).to_vec()));
+    }
 }

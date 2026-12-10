@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       sistemas:
-        description: "Para qué sistemas: todos, linux, windows o macos"
+        description: "Para qué sistemas: todos, linux o windows"
         default: todos
       features:
         description: "Las características (separadas por espacios; «ninguna» para ninguna; vacío, las de serie)"
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.sistemas == 'linux' && '["ubuntu-latest"]' || inputs.sistemas == 'windows' && '["windows-latest"]' || inputs.sistemas == 'macos' && '["macos-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON(inputs.sistemas == 'linux' && '["ubuntu-latest"]' || inputs.sistemas == 'windows' && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     env:
       CID_FEATURES: ${{ inputs.features }}
     steps:
@@ -53,7 +53,6 @@ jobs:
           case "$RUNNER_OS" in
             Linux)   name=cid-$v-linux-x86_64; bin=cid ;;
             Windows) name=cid-$v-windows-x86_64; bin=cid.exe ;;
-            macOS)   name=cid-$v-macos-arm64; bin=cid ;;
           esac
           mkdir -p "dist/$name"
           cp "target/release/$bin" README.md LICENSE "dist/$name/" 2>/dev/null || cp "target/release/$bin" README.md "dist/$name/"

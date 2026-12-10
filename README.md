@@ -36,10 +36,9 @@ cd cid-0.7.0-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
-En la release también están las de **Windows** (x86_64, `.zip`) y **macOS**
-(Apple Silicon, `.tar.gz`), compiladas y probadas en GitHub Actions; en esos
-sistemas Cid se usa igual, aunque está menos probado que en Linux. La de macOS
-no está firmada: la primera vez, clic derecho → Abrir.
+En la release también está la de **Windows** (x86_64, `.zip`), compilada y
+probada en GitHub Actions; allí Cid se usa igual, aunque está menos probado
+que en Linux.
 
 O desde el código (hace falta [Rust](https://rustup.rs)):
 

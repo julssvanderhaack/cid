@@ -159,11 +159,17 @@ impl App {
         self.doc().is_some_and(|d| !d.is_media() && d.syn.syntax != self.syn.plain)
     }
 
-    /// El panel de la barra lateral que se ve: Navegar y Esqueletos solo
-    /// existen con un fichero de código; si no, queda el explorador.
+    /// Lo que se ve tiene por dónde navegar: código, o una nota (sus títulos).
+    pub fn has_outline(&self) -> bool {
+        self.is_code() || self.doc().is_some_and(|d| d.note.is_some())
+    }
+
+    /// El panel de la barra lateral que se ve: Navegar solo existe con un
+    /// fichero de código o una nota, y Esqueletos con código; si no, queda el explorador.
     pub fn side_shown(&self) -> SideTab {
         match self.side {
-            SideTab::Outline | SideTab::Snippets if !self.is_code() => SideTab::Explorer,
+            SideTab::Outline if !self.has_outline() => SideTab::Explorer,
+            SideTab::Snippets if !self.is_code() => SideTab::Explorer,
             SideTab::Notes if !self.settings.notes => SideTab::Explorer,
             other => other,
         }
@@ -735,7 +741,7 @@ impl App {
         let tabs = [
             (Icon::Folder, SideTab::Explorer, "Explorador (Ctrl+Shift+E)", true),
             (Icon::Tabs, SideTab::Tabs, "Pestañas (Ctrl+Shift+T)", true),
-            (Icon::Outline, SideTab::Outline, "Navegar por el fichero (Ctrl+Shift+N)", code),
+            (Icon::Outline, SideTab::Outline, "Navegar por el fichero (Ctrl+Shift+N)", self.has_outline()),
             (Icon::Snippet, SideTab::Snippets, "Esqueletos de código", code),
             (Icon::Search, SideTab::Search, "Buscar (Ctrl+F)", true),
             (Icon::Git, SideTab::Git, "Git (Ctrl+Shift+G)", true),
@@ -863,7 +869,14 @@ impl App {
         // El fichero entero tiene que estar analizado: se hace a ratos.
         let mut pending = false;
         let mut caret_line = 0;
-        if let Some(doc) = self.docs.get_mut(self.active) {
+        // En una nota, sus títulos (el de la página y los de Título 1, 2 y 3);
+        // la «línea» de cada uno es su bloque.
+        let note = self.docs.get(self.active).is_some_and(|d| d.note.is_some());
+        if let Some(nv) = self.docs.get(self.active).and_then(|d| d.note.as_ref()) {
+            self.symbols = nv.headings().into_iter().map(|(b, name, depth)| crate::syntax::Symbol { line: b, name, kind: 4, depth }).collect();
+            self.symbols_key = (u64::MAX, 0, 0);
+            caret_line = nv.cur.b;
+        } else if let Some(doc) = self.docs.get_mut(self.active) {
             let last = doc.buf.len_lines().saturating_sub(1);
             pending = !doc.syn.ensure(&self.syn, &doc.buf, last, std::time::Duration::from_millis(5));
             let key = (doc.id, doc.buf.version(), doc.syn.parsed());
@@ -907,14 +920,15 @@ impl App {
             let depth = if filter.is_empty() { (sy.depth - min_depth).min(6) } else { 0 };
             let x = r.left() + 8.0 + depth as f32 * s * 0.9;
             p.text(pos2(x + s * 0.45, r.center().y), Align2::CENTER_CENTER, badge, ui_bold(s), color);
-            let num = (sy.line + 1).to_string();
+            // El número de línea (en una nota no hay líneas).
+            let num = if note { String::new() } else { (sy.line + 1).to_string() };
             let nw = text_w(&p, &num, ui_font(s * 0.9));
             let font = if current || sy.kind == 2 || (sy.kind == 4 && sy.depth == 0) { ui_bold(s) } else { ui_font(s) };
             let label = elide(&p, &sy.name, font.clone(), (r.right() - nw - 16.0 - (x + s * 1.4)).max(10.0));
             p.text(pos2(x + s * 1.4, r.center().y), Align2::LEFT_CENTER, label, font, if current { t.accent } else { t.fg });
             p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, num, ui_font(s * 0.9), t.muted);
             if resp.clicked() {
-                self.actions.push(Action::GotoLineN(sy.line));
+                self.actions.push(if note { Action::NoteGoto(sy.line) } else { Action::GotoLineN(sy.line) });
             }
         }
         if shown.is_empty() {
@@ -1241,7 +1255,8 @@ impl App {
         let scroll = self.search.scroll;
         let p = ui.painter_at(list);
         let first = (scroll / row_h) as usize;
-        let num_w = s * 3.4;
+        let in_note = self.docs.get(self.active).is_some_and(|d| d.note.is_some());
+        let num_w = if in_note { 8.0 } else { s * 3.4 };
         let mut pick = None;
         if let Some(doc) = self.docs.get(self.active) {
             for i in first..n.min(first + (list.height() / row_h) as usize + 2) {
@@ -1254,9 +1269,16 @@ impl App {
                 } else if resp.hovered() {
                     p.rect_filled(r, lk.radius.min(6.0), mix(t.bg, t.raised, 0.6));
                 }
-                p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, m.line + 1, ui_font(s), t.muted);
+                // El número de la línea; en una nota no hay líneas, sino párrafos.
+                let text = match self.search.spots.get(m.line).filter(|_| doc.note.is_some()) {
+                    Some((_, text)) => text.clone(),
+                    None => {
+                        p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, m.line + 1, ui_font(s), t.muted);
+                        doc.buf.line_text(m.line).to_string()
+                    }
+                };
                 // El texto desde un poco antes de lo encontrado, que va resaltado.
-                let chars: Vec<char> = doc.buf.line_text(m.line).chars().map(|c| if c == '\t' { ' ' } else { c }).collect();
+                let chars: Vec<char> = text.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
                 let from = m.start.saturating_sub(14).min(chars.len());
                 let lead_ws = chars[from..m.start.min(chars.len())].iter().take_while(|c| c.is_whitespace()).count();
                 let from = from + lead_ws;
@@ -1358,6 +1380,8 @@ impl App {
                 let fs = self.settings.font_size;
                 // El menú del botón derecho del visor (copiar, seleccionar todo).
                 let mut vmenu = None;
+                // La coincidencia a la que ha ido la vista previa (para la lista de Buscar).
+                let mut picked = None;
                 if let Some(dv) = doc.diff.as_mut() {
                     let (c, act) = dv.ui(ui, ed, lk, fs, !modal, editor_keys);
                     clicked = c;
@@ -1410,6 +1434,10 @@ impl App {
                     let buf = &doc.buf;
                     (clicked, link) = pv.ui(ui, ed, buf.version(), || buf.text(), &base, lk, !modal, editor_keys);
                     vmenu = pv.context.take();
+                    picked = pv.picked.take();
+                }
+                if let Some((line, col)) = picked {
+                    self.preview_picked(line, col);
                 }
                 if let Some(m) = vmenu {
                     self.view_menu(m, crate::viewsel::Target::Doc);
@@ -2093,27 +2121,34 @@ impl App {
                 problems = crate::code::count(self.diags_of(doc));
             }
         }
-        // A la derecha del todo, el botón de Claude (si está activado).
+        // A la derecha del todo, el botón del agente (si está activado): el
+        // que esté elegido, Claude u otro de agentes.json.
         let mut right_edge = bar.right() - 12.0;
         if self.settings.agent_panel {
             let w = bar.height() + 6.0;
             let r = Rect::from_min_max(pos2(right_edge - w, bar.top() + 2.0), pos2(right_edge, bar.bottom() - 2.0));
             let resp = ui.interact(r, Id::unique("status-claude"), Sense::click());
             let on = self.agent.open;
+            let color = self.agent.color();
             if resp.hovered() || on {
-                p.rect_filled(r, lk.radius.min(r.height() * 0.5), if on { alpha(crate::agent::CLAUDE, 0.22) } else { t.raised });
+                p.rect_filled(r, lk.radius.min(r.height() * 0.5), if on { alpha(color, 0.22) } else { t.raised });
             }
-            draw_icon(&p, Rect::from_center_size(r.center(), vec2(s * 1.05, s * 1.05)), Icon::Claude, crate::agent::CLAUDE, crate::agent::CLAUDE);
+            draw_icon(&p, Rect::from_center_size(r.center(), vec2(s * 1.05, s * 1.05)), self.agent.icon(), color, color);
             if self.agent.running {
                 p.circle_filled(pos2(r.right() - 4.0, r.top() + 4.0), 3.0, t.warn);
             }
+            let claude = self.agent.other().is_none();
             if resp.clicked() {
                 self.actions.push(Action::ToggleAgent);
             }
             if resp.secondary_clicked() {
-                self.actions.push(Action::AgentUsage(pos2(r.right(), bar.top() - 6.0)));
+                self.actions.push(if claude { Action::AgentUsage(pos2(r.right(), bar.top() - 6.0)) } else { Action::PickAgent });
             }
-            resp.on_hover_text(tr("Claude (Ctrl+Shift+A) · clic derecho: uso y modelo"));
+            if claude {
+                resp.on_hover_text(tr("Claude (Ctrl+Shift+A) · clic derecho: uso y modelo"));
+            } else {
+                resp.on_hover_text(tr(&format!("{} (Ctrl+Shift+A) · clic derecho: cambiar de agente", self.agent.name())));
+            }
             right_edge = r.left() - 10.0;
         }
         // Luego el lenguaje: se pulsa para cambiarlo.

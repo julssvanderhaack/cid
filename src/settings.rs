@@ -84,6 +84,8 @@ pub struct Settings {
     pub agent_context: bool,
     pub agent_cli: String,
     pub agent_width: f32,
+    /// El agente de la barra: «» Claude; si no, el id de uno de agentes.json.
+    pub agent_active: String,
     /// Las conexiones remotas (ssh).
     pub remotes: Vec<crate::remote::RemoteConn>,
     /// Los atajos cambiados: nombre de la orden → «Ctrl+Shift+K» ("" = ninguno).
@@ -167,6 +169,7 @@ impl Default for Settings {
             agent_context: true,
             agent_cli: String::new(),
             agent_width: 420.0,
+            agent_active: String::new(),
             remotes: Vec::new(),
             keys: Default::default(),
             spell_check: false,

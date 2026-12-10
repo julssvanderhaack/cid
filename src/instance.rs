@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// Lo que pide un Cid lanzado después: lo que se le pasó y desde dónde.
 pub struct Open {
-    pub arg: Option<PathBuf>,
+    pub args: Vec<PathBuf>,
     pub cwd: PathBuf,
     /// 0: esperando; 1: la ventana lo ha cogido; 2: tardó y se dejó estar.
     taken: Arc<AtomicU8>,
@@ -55,7 +55,7 @@ fn token() -> String {
 
 /// Le pasa lo pedido al Cid que ya está abierto. `false` si no hay ninguno
 /// (o no contesta): este será el que se quede.
-pub fn hand_over(arg: Option<&Path>, cwd: &Path) -> bool {
+pub fn hand_over(args: &[PathBuf], cwd: &Path) -> bool {
     let Some(text) = file().and_then(|f| std::fs::read_to_string(f).ok()) else { return false };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
     let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return false };
@@ -64,9 +64,12 @@ pub fn hand_over(arg: Option<&Path>, cwd: &Path) -> bool {
     let _ = s.set_read_timeout(Some(WAIT + Duration::from_secs(2)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
     allow_foreground();
+    let args: Vec<String> = args.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let msg = serde_json::json!({
         "token": token,
-        "arg": arg.map(|p| p.to_string_lossy().into_owned()),
+        "args": args,
+        // El primero también suelto, para un Cid de antes que siga abierto.
+        "arg": args.first(),
         "cwd": cwd.to_string_lossy(),
     });
     if writeln!(s, "{msg}").is_err() {
@@ -94,8 +97,8 @@ pub fn listen(ctx: egui::Context) -> Option<mpsc::Receiver<Open>> {
             let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
             let mut line = String::new();
             let Ok(mut out) = s.try_clone() else { continue };
-            // Una línea, y no muy larga.
-            if BufReader::new(s).take(64 * 1024).read_line(&mut line).is_err() {
+            // Una línea, y no muy larga (pero que quepan los ficheros de un `cid *`).
+            if BufReader::new(s).take(4 << 20).read_line(&mut line).is_err() {
                 continue;
             }
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
@@ -104,7 +107,12 @@ pub fn listen(ctx: egui::Context) -> Option<mpsc::Receiver<Open>> {
             }
             let Some(cwd) = v["cwd"].as_str().filter(|c| !c.is_empty()) else { continue };
             let taken = Arc::new(AtomicU8::new(0));
-            let open = Open { arg: v["arg"].as_str().map(PathBuf::from), cwd: PathBuf::from(cwd), taken: taken.clone() };
+            // Un Cid de antes manda solo `arg`.
+            let args = match v["args"].as_array() {
+                Some(a) => a.iter().filter_map(|s| s.as_str()).map(PathBuf::from).collect(),
+                None => v["arg"].as_str().map(PathBuf::from).into_iter().collect(),
+            };
+            let open = Open { args, cwd: PathBuf::from(cwd), taken: taken.clone() };
             if tx.send(open).is_err() {
                 break;
             }

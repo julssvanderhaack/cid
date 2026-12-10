@@ -1119,6 +1119,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Contexto", "Contexto"),
     (2, "Contexto", "Decirle qué fichero y líneas tienes abiertos"),
     (2, "Programa", "Programa"),
+    (2, "Otros agentes", "Otros agentes"),
     (3, "Sesiones remotas", "Sesiones remotas"),
     (3, "Sesiones remotas", "Máquina"),
     (3, "Sesiones remotas", "Puerto"),

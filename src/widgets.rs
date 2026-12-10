@@ -61,6 +61,8 @@ pub enum Icon {
     Play,
     Hammer,
     Claude,
+    /// Una hoja con una lupa: los agentes que consultan documentación.
+    DocSearch,
     Note,
     Edit,
     History,
@@ -158,6 +160,16 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
                 let d = egui::vec2(a.cos(), a.sin());
                 p.line_segment([c + d * r * 0.18, c + d * r * len], egui::Stroke::new((r * 0.22).max(1.4), color));
             }
+        }
+        Icon::DocSearch => {
+            // La hoja (con la esquina doblada y dos renglones) y, encima, una lupa.
+            let s = Stroke::new((r * 0.13).max(1.4), color);
+            p.line(vec![at(0.05, -0.9), at(-0.75, -0.9), at(-0.75, 0.75), at(-0.05, 0.75)], s);
+            p.line(vec![at(0.05, -0.9), at(0.45, -0.5), at(0.45, -0.25)], s);
+            p.line_segment([at(-0.48, -0.45), at(-0.05, -0.45)], s);
+            p.line_segment([at(-0.48, -0.15), at(-0.2, -0.15)], s);
+            p.circle_stroke(at(0.22, 0.22), r * 0.33, s);
+            p.line_segment([at(0.46, 0.46), at(0.85, 0.85)], Stroke::new((r * 0.2).max(1.8), color));
         }
         Icon::Edit => {
             // Un lápiz en diagonal.

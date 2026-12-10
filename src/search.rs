@@ -17,18 +17,24 @@ fn lower(c: char) -> char {
 
 /// Todas las veces que `query` sale en el texto (dentro de una línea).
 pub fn find_all(buf: &Buffer, query: &str, ignore_case: bool) -> Vec<Match> {
+    find_in(buf.rope().lines().map(|l| l.chars()), query, ignore_case)
+}
+
+/// Lo mismo en unos textos sueltos (los párrafos y las celdas de una nota):
+/// la «línea» de cada coincidencia es el número del texto.
+pub fn find_in<I: Iterator<Item = char>>(texts: impl Iterator<Item = I>, query: &str, ignore_case: bool) -> Vec<Match> {
     let mut out = Vec::new();
     let q: Vec<char> = if ignore_case { query.chars().map(lower).collect() } else { query.chars().collect() };
     if q.is_empty() {
         return out;
     }
     let mut chars: Vec<char> = Vec::new();
-    for (line, l) in buf.rope().lines().enumerate() {
+    for (line, l) in texts.enumerate() {
         chars.clear();
         if ignore_case {
-            chars.extend(l.chars().map(lower));
+            chars.extend(l.map(lower));
         } else {
-            chars.extend(l.chars());
+            chars.extend(l);
         }
         if chars.len() < q.len() {
             continue;

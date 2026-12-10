@@ -109,6 +109,8 @@ pub enum Action {
     ToggleHidden,
     InsertSnippet(String),
     GotoLineN(usize),
+    /// En la nota abierta, ir a ese bloque (un título, desde Navegar).
+    NoteGoto(usize),
     OpenLink(String),
     /// Confiar (o no) en la carpeta del proyecto.
     TrustFolder(bool),
@@ -155,6 +157,10 @@ pub enum Action {
     AgentUsage(Pos2),
     PickAgentModel,
     SetAgentModel(String),
+    /// Elegir el agente de la barra; pasar a uno («» Claude); abrir agentes.json.
+    PickAgent,
+    SetAgent(String),
+    OpenAgentsFile,
     RemoteMenu,
     RemoteConnect(usize),
     RemoteConnectHost(String),
@@ -250,6 +256,8 @@ pub struct SearchState {
     pub replace: String,
     pub matches: Vec<Match>,
     pub current: Option<usize>,
+    /// En una nota: cada párrafo o celda con su texto (la «línea» de cada coincidencia).
+    pub spots: Vec<(crate::rich::model::Pos, String)>,
     key: (u64, u64, String, bool),
     pub focus: u8, // 1: llevar el teclado a la caja de buscar; 2: a la de reemplazar
     pub scroll: f32,
@@ -381,18 +389,20 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, arg: Option<PathBuf>) -> Self {
-        Self::build(&cc.egui_ctx, crate::gestures::Pinch::new(cc), arg, false)
+    /// La ventana principal, con lo que se le pasó a Cid: la primera carpeta
+    /// es la del proyecto (si no hay, la actual) y cada fichero, una pestaña.
+    pub fn new(cc: &eframe::CreationContext<'_>, args: Vec<PathBuf>) -> Self {
+        Self::build(&cc.egui_ctx, crate::gestures::Pinch::new(cc), args, false)
     }
 
     /// Otra ventana en la misma carpeta, vacía y sin sesión propia.
     pub fn new_window(ctx: &egui::Context, root: PathBuf, win_id: u64) -> Self {
-        let mut app = Self::build(ctx, None, Some(root), true);
+        let mut app = Self::build(ctx, None, vec![root], true);
         app.win_id = win_id;
         app
     }
 
-    fn build(ctx: &egui::Context, pinch: Option<crate::gestures::Pinch>, arg: Option<PathBuf>, secondary: bool) -> Self {
+    fn build(ctx: &egui::Context, pinch: Option<crate::gestures::Pinch>, args: Vec<PathBuf>, secondary: bool) -> Self {
         let settings = Settings::load();
         if !secondary {
             // Las letras y el idioma son de todo el programa: los pone la primera ventana.
@@ -402,11 +412,8 @@ impl App {
         }
         let syn = Syntaxes::new();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let arg = arg.map(|p| if p.is_absolute() { p } else { cwd.join(p) });
-        let root = match &arg {
-            Some(p) if p.is_dir() => p.clone(),
-            _ => cwd,
-        };
+        let args: Vec<PathBuf> = args.iter().map(|p| cwd.join(p)).collect();
+        let root = args.iter().find(|p| p.is_dir()).cloned().unwrap_or(cwd);
         let root = crate::sys::canon(&root);
         let mut app = Self {
             theme: theme::find(&settings.theme),
@@ -506,14 +513,35 @@ impl App {
         if !secondary {
             app.restore_session();
         }
-        if let Some(p) = arg {
-            app.open_arg(&p);
-        }
+        app.open_args(&args);
         app
     }
 
-    /// Abre lo que se pasó al lanzar Cid: un fichero, o uno que aún no existe.
-    pub fn open_arg(&mut self, p: &Path) {
+    /// Abre los ficheros que se pasaron al lanzar Cid, cada uno en su pestaña
+    /// y en su orden (las carpetas no: esas dicen dónde). Queda delante el
+    /// primero que se pudo abrir.
+    pub fn open_args(&mut self, ps: &[PathBuf]) {
+        let mut first = None;
+        for p in ps.iter().filter(|p| !p.is_dir()) {
+            let before = (self.docs.len(), self.doc().map(|d| d.id));
+            self.open_arg(p);
+            let now = self.doc().map(|d| d.id);
+            // Abierto, o ya lo estaba y delante (si falla, no cambia nada).
+            let here = self.doc().and_then(|d| d.path.as_deref()).is_some_and(|q| q == p.as_path() || q == crate::sys::canon(p));
+            if first.is_none() && (before != (self.docs.len(), now) || here) {
+                first = now;
+            }
+        }
+        if let Some(i) = first.and_then(|id| self.docs.iter().position(|d| d.id == id)) {
+            self.active = i;
+            if let Some(p) = self.docs[i].path.clone() {
+                self.explorer.reveal(&p);
+            }
+        }
+    }
+
+    /// Abre un fichero que se pasó al lanzar Cid, o uno que aún no existe.
+    fn open_arg(&mut self, p: &Path) {
         if p.is_file() {
             self.open_path(p);
         } else if !p.exists() && p.parent().is_some_and(|d| d.is_dir()) {
@@ -1137,7 +1165,11 @@ impl App {
                 self.settings.sidebar = true;
                 self.side = SideTab::Search;
                 self.search.focus = if matches!(action, Action::Replace) { 2 } else { 1 };
-                if let Some(sel) = self.doc().and_then(|d| d.selected_text()) {
+                let picked = self.doc().and_then(|d| match d.note.as_ref() {
+                    Some(nv) => Some(nv.selected_plain()),
+                    None => d.selected_text(),
+                });
+                if let Some(sel) = picked {
                     if !sel.contains('\n') && !sel.is_empty() {
                         self.search.query = sel;
                     }
@@ -1392,6 +1424,14 @@ impl App {
                 self.focus = Focus::Editor;
                 release_focus(ctx);
             }
+            Action::NoteGoto(b) => {
+                if let Some(nv) = self.doc_mut().and_then(|d| d.note.as_mut()) {
+                    let at = crate::rich::model::Pos::new(b, 0);
+                    nv.show(at, at, true);
+                }
+                self.focus = Focus::Editor;
+                release_focus(ctx);
+            }
             Action::TrustFolder(yes) => {
                 self.dialog = None;
                 self.trust = Some(yes);
@@ -1638,6 +1678,9 @@ impl App {
                 self.settings.agent_model = m;
                 self.settings.save();
             }
+            Action::PickAgent => self.pick_agent(),
+            Action::SetAgent(id) => self.set_agent(id),
+            Action::OpenAgentsFile => self.open_agents_file(),
             Action::Palette => self.command_palette(),
             Action::SetLang(lang) => {
                 crate::i18n::set_lang(&lang);
@@ -1827,15 +1870,25 @@ impl App {
             return;
         };
         let query = if self.settings.sidebar && self.side == SideTab::Search { self.search.query.clone() } else { String::new() };
-        let key = (doc.id, doc.buf.version(), query, ignore);
+        // Una nota se busca en sus párrafos y celdas; lo demás, en su texto.
+        let version = doc.note.as_ref().map_or(doc.buf.version(), |nv| nv.version);
+        let key = (doc.id, version, query, ignore);
         if key == self.search.key {
             return;
         }
-        self.search.matches = search::find_all(&doc.buf, &key.2, ignore);
+        match doc.note.as_ref() {
+            Some(nv) => {
+                self.search.spots = nv.texts();
+                self.search.matches = search::find_in(self.search.spots.iter().map(|s| s.1.chars()), &key.2, ignore);
+            }
+            None => {
+                self.search.spots.clear();
+                self.search.matches = search::find_all(&doc.buf, &key.2, ignore);
+            }
+        }
         self.search.key = key;
         // El actual: el que está elegido, o el primero desde el cursor.
-        let caret = doc.caret.min(doc.anchor);
-        let at = self.search.matches.partition_point(|m| doc.buf.line_start(m.line) + m.start < caret);
+        let at = self.matches_before(true);
         self.search.current = if self.search.matches.is_empty() { None } else { Some(at.min(self.search.matches.len() - 1)) };
         self.search.follow = true;
     }
@@ -1845,14 +1898,98 @@ impl App {
         (ls + m.start, ls + m.end)
     }
 
+    /// En una nota: de dónde a dónde va una coincidencia.
+    fn note_span(&self, m: &Match) -> Option<(crate::rich::model::Pos, crate::rich::model::Pos)> {
+        let (p, _) = self.search.spots.get(m.line)?;
+        Some((crate::rich::model::Pos { c: m.start, ..*p }, crate::rich::model::Pos { c: m.end, ..*p }))
+    }
+
+    /// Cuántas coincidencias hay antes del cursor (o del principio de lo elegido).
+    fn matches_before(&self, sel_start: bool) -> usize {
+        let Some(doc) = self.docs.get(self.active) else { return 0 };
+        let ms = &self.search.matches;
+        match doc.note.as_ref() {
+            Some(nv) => {
+                let at = if sel_start { nv.selection().0 } else { nv.cur };
+                ms.partition_point(|m| self.note_span(m).is_some_and(|(a, _)| a < at))
+            }
+            None => {
+                let caret = if sel_start { doc.caret.min(doc.anchor) } else { doc.caret };
+                ms.partition_point(|m| doc.buf.line_start(m.line) + m.start < caret)
+            }
+        }
+    }
+
+    /// La coincidencia actual, si es justo lo que está elegido.
+    fn selected_match(&self) -> Option<usize> {
+        let i = self.search.current?;
+        let m = self.search.matches.get(i)?;
+        let doc = self.docs.get(self.active)?;
+        let same = match doc.note.as_ref() {
+            Some(nv) => self.note_span(m).is_some_and(|span| nv.selection() == span),
+            None => doc.selection() == Some(Self::match_range(doc, m)),
+        };
+        same.then_some(i)
+    }
+
+    /// Elige la coincidencia `i` y la lleva a la vista: en el código, en la
+    /// nota y en la vista previa (la de en lugar del código o la de al lado).
     pub fn select_match(&mut self, i: usize) {
+        self.show_match(i);
+        self.seek_previews(i);
+    }
+
+    /// Elige la coincidencia `i` (en el texto o en la nota), sin tocar la vista previa.
+    fn show_match(&mut self, i: usize) {
         let Some(m) = self.search.matches.get(i).copied() else { return };
+        let span = self.note_span(&m);
         let Some(doc) = self.docs.get_mut(self.active) else { return };
-        let (a, b) = Self::match_range(doc, &m);
-        doc.set_caret(a, false);
-        doc.set_caret(b, true);
+        match doc.note.as_mut() {
+            Some(nv) => {
+                if let Some((a, b)) = span {
+                    nv.show(a, b, false);
+                }
+            }
+            None => {
+                let (a, b) = Self::match_range(doc, &m);
+                doc.set_caret(a, false);
+                doc.set_caret(b, true);
+            }
+        }
         self.search.current = Some(i);
         self.search.follow = true;
+    }
+
+    /// Que la vista previa (la de en lugar del código o la de al lado) vaya a
+    /// la coincidencia `i`: la que sale de su línea y su columna del fuente.
+    fn seek_previews(&mut self, i: usize) {
+        let Some(m) = self.search.matches.get(i).copied() else { return };
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let id = doc.id;
+        if let Some(pv) = doc.preview.as_mut() {
+            pv.seek = Some((m.line, m.start));
+        }
+        if matches!(self.split.view, Some(crate::split::Split::Preview)) {
+            if let Some((pid, pv)) = self.split.preview.as_mut() {
+                if *pid == id {
+                    pv.seek = Some((m.line, m.start));
+                }
+            }
+        }
+    }
+
+    /// En la vista previa se ha ido a otra coincidencia (F3, ↑ ↓): la lista de
+    /// Buscar marca la misma, la de esa línea y esa columna del fuente (o la más cercana).
+    pub fn preview_picked(&mut self, line: usize, col: usize) {
+        self.refresh_search();
+        let ms = &self.search.matches;
+        if ms.is_empty() {
+            return;
+        }
+        let first = ms.partition_point(|m| m.line < line);
+        let here = ms[first..].iter().take_while(|m| m.line == line).count();
+        let i = (first..first + here).min_by_key(|&k| ms[k].start.abs_diff(col)).unwrap_or(first.min(ms.len() - 1));
+        self.show_match(i);
     }
 
     pub fn find_step(&mut self, forward: bool) {
@@ -1861,28 +1998,21 @@ impl App {
             pv.step = Some(forward);
             return;
         }
+        self.step_match(forward);
+    }
+
+    /// A la coincidencia siguiente (o la anterior) de la lista, dando la vuelta.
+    fn step_match(&mut self, forward: bool) {
         self.refresh_search();
         let n = self.search.matches.len();
-        let Some(doc) = self.docs.get(self.active) else { return };
         if n == 0 {
             return;
         }
-        let selected = self
-            .search
-            .current
-            .and_then(|i| self.search.matches.get(i).map(|m| (i, Self::match_range(doc, m))))
-            .filter(|(_, (a, b))| doc.selection() == Some((*a, *b)));
-        let next = match selected {
-            Some((i, _)) => {
-                if forward {
-                    (i + 1) % n
-                } else {
-                    (i + n - 1) % n
-                }
-            }
+        let next = match self.selected_match() {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
             None => {
-                let caret = doc.caret;
-                let at = self.search.matches.partition_point(|m| doc.buf.line_start(m.line) + m.start < caret);
+                let at = self.matches_before(false);
                 if forward {
                     at % n
                 } else {
@@ -1896,38 +2026,81 @@ impl App {
     pub fn replace_one(&mut self) {
         self.refresh_search();
         let ignore = self.settings.ignore_case;
-        let Some(doc) = self.docs.get_mut(self.active) else { return };
-        let cur = self.search.current.and_then(|i| self.search.matches.get(i)).map(|m| Self::match_range(doc, m));
-        match cur {
-            Some((a, b)) if doc.selection() == Some((a, b)) => {
-                let found = doc.buf.slice(a, b);
-                let new = search::adapt_case(&found, &self.search.replace, ignore);
-                doc.buf.break_group();
-                doc.replace_range(a, b, &new);
-                doc.buf.break_group();
-                self.find_step(true);
+        // La primera vez se elige la coincidencia; la siguiente, se cambia.
+        if let Some(i) = self.selected_match() {
+            let m = self.search.matches[i];
+            match self.note_span(&m) {
+                Some((a, b)) => {
+                    let found: String = self.search.spots[m.line].1.chars().skip(m.start).take(m.end - m.start).collect();
+                    let new = search::adapt_case(&found, &self.search.replace, ignore);
+                    if let Some(nv) = self.docs.get_mut(self.active).and_then(|d| d.note.as_mut()) {
+                        nv.replace_spans(&[(a, b.c, new.clone())]);
+                        let after = crate::rich::model::Pos { c: a.c + new.chars().count(), ..a };
+                        nv.anchor = after;
+                        nv.cur = after;
+                    }
+                }
+                None => {
+                    if let Some(doc) = self.docs.get_mut(self.active) {
+                        let (a, b) = Self::match_range(doc, &m);
+                        let found = doc.buf.slice(a, b);
+                        let new = search::adapt_case(&found, &self.search.replace, ignore);
+                        doc.buf.break_group();
+                        doc.replace_range(a, b, &new);
+                        doc.buf.break_group();
+                    }
+                }
             }
-            _ => self.find_step(true),
         }
+        // A la siguiente de la lista (también con la vista previa: la busca ella).
+        self.step_match(true);
     }
 
     pub fn replace_all(&mut self) {
         self.refresh_search();
         let ignore = self.settings.ignore_case;
-        let Some(doc) = self.docs.get_mut(self.active) else { return };
         let n = self.search.matches.len();
         if n == 0 {
             return;
         }
-        doc.buf.break_group();
-        for m in self.search.matches.iter().rev() {
-            let (a, b) = Self::match_range(doc, m);
-            let found = doc.buf.slice(a, b);
-            let new = search::adapt_case(&found, &self.search.replace, ignore);
-            doc.replace_range(a, b, &new);
+        let in_note = self.docs.get(self.active).is_some_and(|d| d.note.is_some());
+        if in_note {
+            let spans: Vec<(crate::rich::model::Pos, usize, String)> = self
+                .search
+                .matches
+                .iter()
+                .filter_map(|m| {
+                    let (a, b) = self.note_span(m)?;
+                    let found: String = self.search.spots[m.line].1.chars().skip(m.start).take(m.end - m.start).collect();
+                    Some((a, b.c, search::adapt_case(&found, &self.search.replace, ignore)))
+                })
+                .collect();
+            if let Some(nv) = self.docs.get_mut(self.active).and_then(|d| d.note.as_mut()) {
+                nv.replace_spans(&spans);
+            }
+        } else {
+            let Some(doc) = self.docs.get_mut(self.active) else { return };
+            doc.buf.break_group();
+            for m in self.search.matches.iter().rev() {
+                let (a, b) = Self::match_range(doc, m);
+                let found = doc.buf.slice(a, b);
+                let new = search::adapt_case(&found, &self.search.replace, ignore);
+                doc.replace_range(a, b, &new);
+            }
+            doc.buf.break_group();
         }
-        doc.buf.break_group();
         self.say(format!("{n} reemplazados"), false);
+    }
+
+    /// Lo encontrado en la nota activa, para marcarlo en ella: dónde empieza
+    /// cada coincidencia, dónde acaba y si es la actual.
+    pub fn note_finds(&self) -> Vec<(crate::rich::model::Pos, usize, bool)> {
+        let Some(doc) = self.docs.get(self.active) else { return vec![] };
+        if doc.note.is_none() || !self.search_active() || self.psearch.on || self.search.key.0 != doc.id {
+            return vec![];
+        }
+        let cur = self.search.current;
+        self.search.matches.iter().enumerate().filter_map(|(i, m)| self.note_span(m).map(|(a, b)| (a, b.c, cur == Some(i)))).collect()
     }
 
     // ---- autocompletar ----

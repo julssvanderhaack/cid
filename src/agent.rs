@@ -6,8 +6,10 @@
 //! en la propia conversación. Una barra lateral a la derecha con la
 //! conversación y el historial de las de esta carpeta (las mismas que ve la
 //! extensión), y una ventanita con el uso (límites de la sesión de 5 h y de
-//! la semana, y tokens por modelo). Está pensado para que otros agentes
-//! entren como otra variante.
+//! la semana, y tokens por modelo). Los otros agentes, los de
+//! `agentes.json` (ver `agents.rs`), comparten la barra: se elige uno
+//! pulsando su nombre, y cada uno guarda su conversación mientras se usa
+//! otro.
 
 use crate::app::{Action, App};
 use crate::i18n::tr;
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// El color de Claude.
 pub const CLAUDE: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57);
@@ -35,7 +37,7 @@ pub enum Role {
     Error,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Msg {
     pub role: Role,
     pub text: String,
@@ -77,6 +79,21 @@ pub struct UsageStats {
 enum Ev {
     Json(Value),
     Done(Option<i32>, String),
+    /// Lo que contesta un agente de `agentes.json` a la pregunta.
+    Reply(String, Result<crate::agents::Reply, String>),
+}
+
+/// La conversación de un agente mientras se usa otro.
+#[derive(Default)]
+struct Stash {
+    msgs: Vec<Msg>,
+    session: Option<String>,
+    cost: f64,
+    input: String,
+    attached: Vec<PathBuf>,
+    pasted: Vec<(String, String, Vec<u8>)>,
+    turns: Vec<(String, String)>,
+    history: Vec<Conv>,
 }
 
 /// Una pregunta de Claude (la herramienta AskUserQuestion) con sus opciones.
@@ -160,6 +177,22 @@ pub struct AgentState {
     pub keys: bool,
     /// A dónde llevar la conversación (se arrastra eligiendo fuera de la vista).
     scroll_to: Option<f32>,
+    /// Los agentes de `agentes.json` (leídos al abrir el panel o elegir
+    /// agente) y, si algo no se entiende, el porqué.
+    pub defs: Vec<crate::agents::AgentDef>,
+    pub defs_err: Option<String>,
+    defs_read: bool,
+    /// De quién es la conversación de ahora: «» Claude; si no, el id de un
+    /// agente de `agentes.json`.
+    pub cur: String,
+    /// Las conversaciones de los demás agentes.
+    stash: HashMap<String, Stash>,
+    /// La pregunta en marcha a un agente de `agentes.json` (para pararla) y
+    /// desde cuándo.
+    req: Option<crate::agents::Slot>,
+    started: Option<Instant>,
+    /// Lo hablado con él (pregunta, respuesta): va con la siguiente pregunta.
+    turns: Vec<(String, String)>,
 }
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
@@ -477,6 +510,39 @@ fn tokens(n: u64) -> String {
 }
 
 impl AgentState {
+    /// El agente de `agentes.json` de la conversación de ahora (None: Claude).
+    pub fn other(&self) -> Option<&crate::agents::AgentDef> {
+        if self.cur.is_empty() {
+            return None;
+        }
+        self.defs.iter().find(|d| d.id == self.cur)
+    }
+
+    /// El nombre, el color y el icono del agente de ahora.
+    pub fn name(&self) -> String {
+        self.other().map(|d| d.nombre.clone()).unwrap_or_else(|| "Claude".to_string())
+    }
+
+    pub fn color(&self) -> Color32 {
+        self.other().map(|d| d.color).unwrap_or(CLAUDE)
+    }
+
+    pub fn icon(&self) -> crate::widgets::Icon {
+        if self.other().is_some() {
+            crate::widgets::Icon::DocSearch
+        } else {
+            crate::widgets::Icon::Claude
+        }
+    }
+
+    /// Lee (otra vez) `agentes.json`.
+    pub fn read_defs(&mut self) {
+        let (defs, err) = crate::agents::load();
+        self.defs = defs;
+        self.defs_err = err;
+        self.defs_read = true;
+    }
+
     fn tz(&mut self) -> i64 {
         *self.tz.get_or_insert_with(crate::sys::tz_offset)
     }
@@ -535,6 +601,12 @@ impl AgentState {
                 crate::sys::kill_tree(ch);
             }
         }
+        if let Some(slot) = self.req.take() {
+            if let Some(ch) = slot.lock().unwrap().as_mut() {
+                crate::sys::kill_tree(ch);
+            }
+        }
+        self.started = None;
         self.rx = None;
         self.ask = None;
         self.running = false;
@@ -731,6 +803,15 @@ fn ask_detail(tool: &str, input: &Value) -> String {
 
 impl App {
     pub fn agent_tick(&mut self) {
+        // El agente elegido (en Ajustes, que comparten las ventanas): si ya
+        // no está en agentes.json, Claude.
+        if !self.agent.defs_read && (self.agent.open || !self.settings.agent_active.is_empty()) {
+            self.agent.read_defs();
+        }
+        let want = if self.agent.defs.iter().any(|d| d.id == self.settings.agent_active) { self.settings.agent_active.clone() } else { String::new() };
+        if want != self.agent.cur {
+            self.switch_agent(&want);
+        }
         let a = &mut self.agent;
         if let Some(rx) = &a.history_rx {
             if let Ok(h) = rx.try_recv() {
@@ -746,12 +827,18 @@ impl App {
         }
         let Some(rx) = a.rx.take() else { return };
         let mut done = None;
+        let mut reply = None;
         let mut keep = true;
         loop {
             match rx.try_recv() {
                 Ok(Ev::Json(v)) => a.handle(&v),
                 Ok(Ev::Done(code, err)) => {
                     done = Some((code, err));
+                    keep = false;
+                    break;
+                }
+                Ok(Ev::Reply(q, r)) => {
+                    reply = Some((q, r));
                     keep = false;
                     break;
                 }
@@ -781,6 +868,11 @@ impl App {
                     a.msgs.push(Msg { role: Role::Error, text: err.trim().lines().last().unwrap_or("").to_string(), streaming: false });
                 }
             }
+            a.req = None;
+            a.started = None;
+        }
+        if let Some((q, r)) = reply {
+            self.got_reply(q, r);
         }
         if turn_done || !keep {
             // Lo que Claude haya cambiado se vuelve a leer (files_tick), y la lista de conversaciones.
@@ -790,16 +882,171 @@ impl App {
 
     pub fn refresh_history(&mut self) {
         let root = self.root.clone();
+        let other = self.agent.other().map(|d| d.id.clone());
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(list_history(&root));
+            let _ = tx.send(match other {
+                Some(id) => crate::agents::list(&id, &root),
+                None => list_history(&root),
+            });
         });
         self.agent.history_rx = Some(rx);
+    }
+
+    /// Pasa la barra a otro agente («» Claude): lo que estuviera haciendo se
+    /// para, y su conversación se guarda para cuando se vuelva a él.
+    fn switch_agent(&mut self, to: &str) {
+        self.stop_agent();
+        let a = &mut self.agent;
+        let old = Stash {
+            msgs: std::mem::take(&mut a.msgs),
+            session: a.session.take(),
+            cost: std::mem::take(&mut a.cost),
+            input: std::mem::take(&mut a.input),
+            attached: std::mem::take(&mut a.attached),
+            pasted: std::mem::take(&mut a.pasted),
+            turns: std::mem::take(&mut a.turns),
+            history: std::mem::take(&mut a.history),
+        };
+        a.stash.insert(std::mem::replace(&mut a.cur, to.to_string()), old);
+        let new = a.stash.remove(to).unwrap_or_default();
+        a.msgs = new.msgs;
+        a.session = new.session;
+        a.cost = new.cost;
+        a.input = new.input;
+        a.attached = new.attached;
+        a.pasted = new.pasted;
+        a.turns = new.turns;
+        a.history = new.history;
+        a.history_rx = None;
+        a.md.clear();
+        a.sel.clear();
+        a.keys = false;
+        a.focus_input = a.open;
+        if a.open && (a.history_view || a.history.is_empty()) {
+            self.refresh_history();
+        }
+    }
+
+    /// Elegir agente: Claude o uno de `agentes.json` (que se vuelve a leer).
+    pub fn pick_agent(&mut self) {
+        self.agent.read_defs();
+        let mark = |on: bool| if on { "• " } else { "" };
+        let mut items: Vec<(String, Action)> = vec![(format!("{}Claude\t{}", mark(self.agent.cur.is_empty()), tr("Claude Code, en la carpeta del proyecto")), Action::SetAgent(String::new()))];
+        for d in &self.agent.defs {
+            let desc = if d.descripcion.is_empty() { d.url.clone() } else { d.descripcion.clone() };
+            items.push((format!("{}{}\t{desc}", mark(self.agent.cur == d.id), d.nombre), Action::SetAgent(d.id.clone())));
+        }
+        if let Some(e) = &self.agent.defs_err {
+            self.say(e.clone(), true);
+        }
+        items.push((format!("{}\t{}", tr("Editar agentes.json…"), tr("Los agentes y sus códigos (no va en el repositorio)")), Action::OpenAgentsFile));
+        self.dialog = Some(crate::dialogs::Dialog::picker_raw(&tr("Agente de IA"), items));
+    }
+
+    pub fn set_agent(&mut self, id: String) {
+        if self.settings.agent_active != id {
+            self.settings.agent_active = id;
+            self.settings.save();
+        }
+        self.agent.open = true;
+        self.agent.focus_input = true;
+    }
+
+    /// Abre `agentes.json` en el editor (con un ejemplo si aún no existe).
+    pub fn open_agents_file(&mut self) {
+        let Some(p) = crate::agents::path() else { return };
+        if !p.exists() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(&p, crate::agents::TEMPLATE) {
+                self.say(format!("{}: {e}", p.display()), true);
+                return;
+            }
+        }
+        // Lo que se cambie en él vale al volver a elegir agente (se vuelve a leer).
+        self.open_path(&p);
+    }
+
+    /// Guarda la conversación con el agente de `agentes.json`.
+    fn save_other(&self) {
+        let (Some(d), Some(id)) = (self.agent.other(), self.agent.session.as_ref()) else { return };
+        let a = &self.agent;
+        let saved = crate::agents::Saved { msgs: a.msgs.clone(), turns: a.turns.clone(), cost: a.cost };
+        crate::agents::save(&d.id, id, &self.root, &saved);
+    }
+
+    /// Una cantidad en euros, con coma si la interfaz va en español.
+    fn euros(&self, x: f64) -> String {
+        let s = format!("{x:.4} €");
+        if self.settings.lang == "en" {
+            s
+        } else {
+            s.replace('.', ",")
+        }
+    }
+
+    /// Ha llegado la respuesta de un agente de `agentes.json`.
+    fn got_reply(&mut self, question: String, r: Result<crate::agents::Reply, String>) {
+        match r {
+            Ok(rep) => {
+                let cost = rep.conv_eur.unwrap_or(self.agent.cost + rep.turn_eur.unwrap_or(0.0));
+                let mut note = tr("Respuesta generada por IA").into_owned();
+                if let Some(t) = rep.turn_eur {
+                    note.push_str(&format!(" · {} {}", tr("esta consulta"), self.euros(t)));
+                }
+                if rep.conv_eur.is_some() || rep.turn_eur.is_some() {
+                    note.push_str(&format!(" · {} {}", tr("conversación"), self.euros(cost)));
+                }
+                let a = &mut self.agent;
+                a.msgs.push(Msg { role: Role::Assistant, text: if rep.text.is_empty() { tr("(sin respuesta)").into_owned() } else { rep.text }, streaming: false });
+                a.msgs.push(Msg { role: Role::Info, text: note, streaming: false });
+                a.turns.push((question, rep.answer));
+                a.cost = cost;
+            }
+            Err(e) => self.agent.msgs.push(Msg { role: Role::Error, text: tr(&e).into_owned(), streaming: false }),
+        }
+        self.save_other();
+    }
+
+    /// Pregunta al agente de `agentes.json`: en su propio hilo, que tarda.
+    fn send_to_other(&mut self, ctx: &egui::Context, def: crate::agents::AgentDef, text: String) {
+        // Con «contexto», lo elegido en el editor va con la pregunta.
+        let mut question = text.clone();
+        let mut shown = text;
+        if self.settings.agent_context {
+            if let Some(sel) = self.doc().filter(|d| !d.is_media()).and_then(|d| d.selected_text()).filter(|s| !s.trim().is_empty()) {
+                let sel: String = sel.chars().take(4000).collect();
+                question = format!("{question}\n\nTexto seleccionado en el editor:\n\"\"\"\n{}\n\"\"\"", sel.trim());
+                shown = format!("{shown}\n[{}]", tr("con la selección"));
+            }
+        }
+        let a = &mut self.agent;
+        a.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
+        if a.session.is_none() {
+            a.session = Some(crate::agents::new_id());
+        }
+        let slot: crate::agents::Slot = Arc::new(Mutex::new(None));
+        let (turns, cost, s2) = (a.turns.clone(), a.cost, slot.clone());
+        let (tx, rx) = channel();
+        let c2 = ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::agents::ask(&def, &question, &turns, cost, &s2);
+            let _ = tx.send(Ev::Reply(question, r));
+            c2.request_repaint();
+        });
+        a.req = Some(slot);
+        a.rx = Some(rx);
+        a.running = true;
+        a.started = Some(Instant::now());
+        self.save_other();
     }
 
     pub fn toggle_agent(&mut self) {
         self.agent.open = !self.agent.open;
         if self.agent.open {
+            self.agent.read_defs();
             self.agent.focus_input = true;
             if self.agent.history.is_empty() {
                 self.refresh_history();
@@ -842,18 +1089,26 @@ impl App {
         a.sel.clear();
         a.session = None;
         a.cost = 0.0;
+        a.turns.clear();
         a.history_view = false;
         a.focus_input = true;
     }
 
     pub fn open_conversation(&mut self, id: String) {
         self.stop_agent();
-        let msgs = load_conversation(&self.root, &id);
+        let (msgs, turns, cost) = match self.agent.other() {
+            Some(d) => {
+                let s = crate::agents::load_conv(&d.id, &id).unwrap_or_default();
+                (s.msgs, s.turns, s.cost)
+            }
+            None => (load_conversation(&self.root, &id), vec![], 0.0),
+        };
         let a = &mut self.agent;
         a.msgs = msgs;
+        a.turns = turns;
         a.sel.clear();
         a.session = Some(id);
-        a.cost = 0.0;
+        a.cost = cost;
         a.history_view = false;
         a.focus_input = true;
     }
@@ -869,6 +1124,11 @@ impl App {
 
     /// Ficheros soltados en el panel: se le dan a Claude con el próximo mensaje.
     pub fn agent_attach(&mut self, paths: Vec<PathBuf>) {
+        if let Some(d) = self.agent.other() {
+            let msg = format!("{} {}", d.nombre, tr("no lee ficheros: pregúntale con texto (o elige el texto en el editor)"));
+            self.say(msg, true);
+            return;
+        }
         let a = &mut self.agent;
         for p in paths {
             if !a.attached.contains(&p) {
@@ -882,6 +1142,9 @@ impl App {
     /// Si el portapapeles trae una imagen (y no texto), se adjunta al mensaje.
     /// Devuelve true si la ha cogido.
     fn paste_image_to_agent(&mut self, from_event: bool) -> bool {
+        if self.agent.other().is_some() {
+            return false;
+        }
         let types = crate::sys::clip_types();
         let has_text = types.iter().any(|t| t.starts_with("text/plain") || t == "UTF8_STRING" || t == "STRING");
         let Some(mime) = types.iter().find(|t| matches!(t.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")).cloned() else { return false };
@@ -977,6 +1240,13 @@ impl App {
             return;
         }
         self.agent.input.clear();
+        if let Some(def) = self.agent.other().cloned() {
+            if text.is_empty() {
+                return;
+            }
+            self.send_to_other(ctx, def, text);
+            return;
+        }
         let attached = std::mem::take(&mut self.agent.attached);
         let pasted = std::mem::take(&mut self.agent.pasted);
         if text.is_empty() {
@@ -1047,22 +1317,42 @@ impl App {
         p.vline(rect.left(), rect.y_range(), egui::Stroke::new(1.0, t.border));
         // La cabecera.
         let head = Rect::from_min_size(rect.min, vec2(rect.width(), (s * 2.6).round()));
-        crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(head.left() + 20.0, head.center().y), vec2(s * 1.2, s * 1.2)), crate::widgets::Icon::Claude, CLAUDE, CLAUDE);
-        p.text(pos2(head.left() + 36.0, head.center().y), Align2::LEFT_CENTER, "Claude", ui_bold(s), t.fg);
-        let model = if self.settings.agent_model.is_empty() {
-            if self.agent.model_seen.is_empty() { tr("modelo por defecto").into_owned() } else { self.agent.model_seen.clone() }
-        } else {
-            self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone())
-        };
-        // Los tres botones de la derecha ocupan su sitio: el nombre del modelo se acorta si no cabe.
-        let room = (head.width() - 100.0 - 3.0 * ((s * 2.0).round() + 4.0) - 18.0 - 18.0).max(30.0);
-        let model = crate::widgets::elide(&p, &model, ui_font(s * 0.85), room);
-        let mw = text_w(&p, &model, ui_font(s * 0.85)) + 18.0;
-        let mr = Rect::from_min_size(pos2(head.left() + 100.0, head.center().y - s * 0.8), vec2(mw, s * 1.6));
-        if button(ui, mr, Id::unique("agent-model"), &model, lk, true, false).clicked() {
-            self.actions.push(Action::PickAgentModel);
-        }
         let bw = (s * 2.0).round();
+        let claude = self.agent.other().is_none();
+        let color = self.agent.color();
+        // El nombre del agente: se pulsa para elegir otro. Los tres botones
+        // de la derecha (y, con Claude, el del modelo) ocupan su sitio.
+        let buttons_x = head.right() - 8.0 - 3.0 * (bw + 4.0);
+        let name_room = (buttons_x - head.left() - 36.0 - 22.0 - if claude { 90.0 } else { 0.0 }).max(40.0);
+        let name = crate::widgets::elide(&p, &self.agent.name(), ui_bold(s), name_room);
+        let nr = Rect::from_min_max(pos2(head.left() + 6.0, head.center().y - s * 0.95), pos2(head.left() + 36.0 + text_w(&p, &name, ui_bold(s)) + 20.0, head.center().y + s * 0.95));
+        let pick = ui.interact(nr, Id::unique("agent-pick"), egui::Sense::click());
+        if pick.hovered() {
+            p.rect_filled(nr, lk.radius, t.raised);
+        }
+        crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(head.left() + 20.0, head.center().y), vec2(s * 1.2, s * 1.2)), self.agent.icon(), color, color);
+        p.text(pos2(head.left() + 36.0, head.center().y), Align2::LEFT_CENTER, &name, ui_bold(s), t.fg);
+        crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(nr.right() - 10.0, head.center().y + 1.0), vec2(8.0, 8.0)), crate::widgets::Icon::ChevronDown, t.muted, t.muted);
+        if pick.clicked() {
+            self.actions.push(Action::PickAgent);
+        }
+        pick.on_hover_text(tr("Elegir el agente (Claude o los de agentes.json)"));
+        if claude {
+            let model = if self.settings.agent_model.is_empty() {
+                if self.agent.model_seen.is_empty() { tr("modelo por defecto").into_owned() } else { self.agent.model_seen.clone() }
+            } else {
+                self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone())
+            };
+            // El nombre del modelo se acorta si no cabe.
+            let mx = (head.left() + 100.0).max(nr.right() + 8.0);
+            let room = (buttons_x - mx - 18.0 - 6.0).max(30.0);
+            let model = crate::widgets::elide(&p, &model, ui_font(s * 0.85), room);
+            let mw = text_w(&p, &model, ui_font(s * 0.85)) + 18.0;
+            let mr = Rect::from_min_size(pos2(mx, head.center().y - s * 0.8), vec2(mw, s * 1.6));
+            if button(ui, mr, Id::unique("agent-model"), &model, lk, true, false).clicked() {
+                self.actions.push(Action::PickAgentModel);
+            }
+        }
         let mut x = head.right() - 8.0 - bw;
         let close = Rect::from_min_size(pos2(x, head.center().y - bw * 0.5), vec2(bw, bw));
         if crate::widgets::icon_button(ui, close, Id::unique("agent-close"), crate::widgets::Icon::Close, lk, false, true).clicked() {
@@ -1141,7 +1431,12 @@ impl App {
             }
         }
         let send = has_focus && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let hint = if self.agent.running { tr("Claude está trabajando…") } else { tr("Pregunta o pide algo a Claude (Enter envía, Shift+Enter: otra línea)") };
+        let hint = match (self.agent.other().map(|d| d.nombre.clone()), self.agent.running) {
+            (None, true) => tr("Claude está trabajando…"),
+            (None, false) => tr("Pregunta o pide algo a Claude (Enter envía, Shift+Enter: otra línea)"),
+            (Some(n), true) => tr(&format!("{n} está buscando…")).into_owned().into(),
+            (Some(n), false) => tr(&format!("Pregunta a {n} (Enter envía, Shift+Enter: otra línea)")).into_owned().into(),
+        };
         let text = &mut self.agent.input;
         let out = egui::ScrollArea::vertical().id_salt("agent-input-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let w = ui.available_width();
@@ -1172,9 +1467,14 @@ impl App {
         // Debajo: el contexto y enviar / parar.
         let row = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, body.bottom() - 4.0));
         let mut ctxv = self.settings.agent_context;
-        let ctx_label = match self.doc().and_then(|d| d.path.as_ref()).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()) {
-            Some(n) => format!("{} {n}", tr("Con")),
-            None => tr("Sin fichero").into_owned(),
+        // A Claude se le dice el fichero; a los demás, lo elegido en él.
+        let ctx_label = if !claude {
+            if self.doc().and_then(|d| d.selection()).is_some() { tr("Con la selección").into_owned() } else { tr("Sin selección").into_owned() }
+        } else {
+            match self.doc().and_then(|d| d.path.as_ref()).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()) {
+                Some(n) => format!("{} {n}", tr("Con")),
+                None => tr("Sin fichero").into_owned(),
+            }
         };
         // El nombre largo se acorta para no quedar debajo de Enviar (y del coste).
         let cost_w = if self.agent.cost > 0.0 { 70.0 } else { 0.0 };
@@ -1195,7 +1495,11 @@ impl App {
             self.send_to_agent(&ctx);
         }
         if self.agent.cost > 0.0 {
-            p.text(pos2(br.left() - 8.0, br.center().y), Align2::RIGHT_CENTER, format!("${:.3}", self.agent.cost), ui_font(s * 0.85), t.muted);
+            let cost = if claude { format!("${:.3}", self.agent.cost) } else { self.euros(self.agent.cost) };
+            let cr = p.text(pos2(br.left() - 8.0, br.center().y), Align2::RIGHT_CENTER, cost, ui_font(s * 0.85), t.muted);
+            if !claude {
+                ui.interact(cr, Id::unique("agent-cost"), egui::Sense::hover()).on_hover_text(tr("Coste estimado de la conversación"));
+            }
         }
     }
 
@@ -1257,15 +1561,34 @@ impl App {
         // Lo de la conversación se elige con el ratón aquí (de un mensaje a
         // otro, con su menú), no con la selección de etiquetas de egui.
         child.style_mut().interaction.selectable_labels = false;
+        let color = self.agent.color();
         if self.agent.msgs.is_empty() {
             self.agent.sel.clear();
             let c = list.center();
             let p = ui.painter_at(list);
-            crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(c.x, c.y - 40.0), vec2(48.0, 48.0)), crate::widgets::Icon::Claude, CLAUDE, CLAUDE);
-            p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿En qué te ayudo?"), ui_bold(s * 1.1), t.fg);
-            p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
+            crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(c.x, c.y - 40.0), vec2(48.0, 48.0)), self.agent.icon(), color, color);
+            match self.agent.other() {
+                None => {
+                    p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿En qué te ayudo?"), ui_bold(s * 1.1), t.fg);
+                    p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
+                }
+                Some(d) => {
+                    p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿Qué quieres consultar?"), ui_bold(s * 1.1), t.fg);
+                    let mut y = c.y + 34.0;
+                    if !d.descripcion.is_empty() {
+                        let desc = crate::widgets::elide(&p, &d.descripcion, ui_font(s * 0.9), list.width() - 30.0);
+                        p.text(pos2(c.x, y), Align2::CENTER_CENTER, desc, ui_font(s * 0.9), t.muted);
+                        y += s * 1.5;
+                    }
+                    p.text(pos2(c.x, y), Align2::CENTER_CENTER, tr("Las respuestas las genera una IA"), ui_font(s * 0.9), t.muted);
+                }
+            }
             return;
         }
+        let waiting = match self.agent.started {
+            Some(t0) if self.agent.other().is_some() => format!("{} {} s", tr("Consultando…"), t0.elapsed().as_secs()),
+            _ => tr("Pensando…").into_owned(),
+        };
         let mono = egui::FontId::new(self.settings.font_size * 0.92, egui::FontFamily::Monospace);
         let prop = egui::FontId::new(s, egui::FontFamily::Proportional);
         // Las respuestas se leen como Markdown solo cuando cambian.
@@ -1315,7 +1638,7 @@ impl App {
                             }
                         }
                         if m.streaming {
-                            ui.label(egui::RichText::new("▍").color(CLAUDE));
+                            ui.label(egui::RichText::new("▍").color(color));
                         }
                     }
                     Role::Tool => {
@@ -1373,7 +1696,7 @@ impl App {
                 });
                 ask_rect = Some(asked.response.rect);
             } else if running && !msgs.last().is_some_and(|m| m.streaming) {
-                ui.label(egui::RichText::new(tr("Pensando…")).italics().color(CLAUDE));
+                ui.label(egui::RichText::new(&waiting).italics().color(color));
             }
         });
         // Elegir texto con el ratón: en toda la conversación, salvo en la
@@ -1607,6 +1930,36 @@ impl App {
             pos2(x_label, *y + bh * 0.5),
             Align2::LEFT_CENTER,
             tr("Usa la CLI de Claude Code con tu cuenta; las conversaciones son las suyas."),
+            ui_font(s * 0.9),
+            t.muted,
+        );
+        *y += row_h;
+        // Los de agentes.json: el fichero, fuera del repositorio, con sus códigos.
+        label(ui, *y, "Otros agentes");
+        if !self.agent.defs_read {
+            self.agent.read_defs();
+        }
+        let text = tr("Editar agentes.json");
+        let w = text_w(ui.painter(), &text, ui_bold(s)) + 30.0;
+        if button(ui, Rect::from_min_size(pos2(x_ctl, *y), vec2(w, bh)), id.with("ai-agents"), &text, lk, true, false).clicked() {
+            self.actions.push(Action::CloseDialog);
+            self.actions.push(Action::OpenAgentsFile);
+        }
+        let names: Vec<&str> = self.agent.defs.iter().map(|d| d.nombre.as_str()).collect();
+        let (info, col) = match &self.agent.defs_err {
+            Some(e) => (e.clone(), t.red),
+            None if names.is_empty() => (tr("Ninguno todavía").into_owned(), t.muted),
+            None => (names.join(", "), t.muted),
+        };
+        let room = (ui.max_rect().right() - x_ctl - w - 30.0).max(60.0);
+        let info = crate::widgets::elide(ui.painter(), &info, ui_font(s * 0.9), room);
+        ui.painter().text(pos2(x_ctl + w + 12.0, *y + bh * 0.5), Align2::LEFT_CENTER, info, ui_font(s * 0.9), col);
+        *y += row_h;
+        let where_ = crate::agents::path().map(|p| p.display().to_string()).unwrap_or_default();
+        ui.painter().text(
+            pos2(x_label, *y + bh * 0.5),
+            Align2::LEFT_CENTER,
+            format!("{} {where_}", tr("Se leen de")),
             ui_font(s * 0.9),
             t.muted,
         );

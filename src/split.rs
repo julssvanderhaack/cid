@@ -25,6 +25,9 @@ pub struct SplitState {
     /// La vista previa de al lado está en uso (se ha pulsado en ella):
     /// Ctrl+C y Ctrl+A son suyos hasta que se vuelva al editor.
     pub keys: bool,
+    /// El ratón está sobre un visor del panel de al lado (la vista previa, una
+    /// imagen, un PDF): Ctrl+rueda es suyo, no el tamaño de la letra del editor.
+    pub over: bool,
     cur: u64,
     prev: u64,
 }
@@ -70,6 +73,8 @@ impl App {
     /// Reparte el sitio del editor: el del fichero activo y, si la vista
     /// está partida, el del otro. Dibuja sus cabeceras y la raya del medio.
     pub fn split_rects(&mut self, ui: &mut Ui, full: Rect, lk: &Look) -> (Rect, Option<Rect>) {
+        // Lo vuelve a decir el panel de al lado, si se dibuja.
+        self.split.over = false;
         let Some(active) = self.docs.get(self.active.min(self.docs.len().saturating_sub(1))) else {
             self.split.view = None;
             return (full, None);
@@ -158,6 +163,22 @@ impl App {
         // El menú del botón derecho del visor, y si es el de la vista previa de al lado.
         let mut vmenu = None;
         let mut side_used = false;
+        let over = !modal && ui.rect_contains_pointer(rect);
+        self.split.over = over
+            && match view {
+                Split::Preview => true,
+                Split::Doc(id) => self.docs.iter().find(|d| d.id == id).is_some_and(|d| d.is_media() || d.preview.is_some()),
+            };
+        // El pellizco del touchpad, sobre una vista previa: su tamaño.
+        let previewing = match view {
+            Split::Preview => true,
+            Split::Doc(id) => self.docs.iter().find(|d| d.id == id).is_some_and(|d| d.preview.is_some() && !d.is_media()),
+        };
+        let pinch = match self.pinch.as_mut() {
+            Some(p) if over && previewing => p.take(),
+            _ => 1.0,
+        };
+        let mut zoomed = None;
         ui.push_id("other-pane", |ui| match view {
             Split::Preview => {
                 let Some(doc) = self.docs.get(self.active) else { return };
@@ -167,7 +188,8 @@ impl App {
                     return;
                 };
                 if self.split.preview.as_ref().is_none_or(|(id, _)| *id != doc.id) {
-                    self.split.preview = Some((doc.id, Box::new(crate::preview::PreviewState::new(html))));
+                    let pv = crate::preview::PreviewState::new(html).with_zoom(self.settings.preview_zoom);
+                    self.split.preview = Some((doc.id, Box::new(pv)));
                 }
                 let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                 let buf = &doc.buf;
@@ -182,8 +204,15 @@ impl App {
                     }
                     pv.find = find;
                     pv.find_ignore_case = ignore_case;
+                    let before = pv.zoom();
+                    if (pinch - 1.0).abs() > 0.0005 {
+                        pv.set_zoom(before * pinch, ui.input(|i| i.pointer.hover_pos()));
+                    }
                     (side_used, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
+                    if pv.zoom() != before {
+                        zoomed = Some(pv.zoom());
+                    }
                 }
             }
             Split::Doc(id) => {
@@ -202,8 +231,15 @@ impl App {
                 } else if let Some(pv) = doc.preview.as_mut() {
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
+                    let before = pv.zoom();
+                    if (pinch - 1.0).abs() > 0.0005 {
+                        pv.set_zoom(before * pinch, ui.input(|i| i.pointer.hover_pos()));
+                    }
                     (clicked, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
+                    if pv.zoom() != before {
+                        zoomed = Some(pv.zoom());
+                    }
                 } else {
                     let cx = EdCx {
                         spell: None,
@@ -241,6 +277,11 @@ impl App {
         });
         if let Some(a) = action {
             self.actions.push(a);
+        }
+        // Las vistas previas que se abran luego, con el tamaño elegido.
+        if let Some(z) = zoomed {
+            self.settings.preview_zoom = z;
+            self.settings_dirty = true;
         }
         if let Some(url) = link {
             self.actions.push(Action::OpenLink(url));

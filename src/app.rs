@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "Cid Text Editor";
 /// La fecha de esta versión (la 0.6).
-pub const RELEASE_DATE: &str = "10 de diciembre de 2026";
+pub const RELEASE_DATE: &str = "11 de diciembre de 2026";
 /// El aviso de la licencia, en «Acerca de».
 pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA; ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR.";
 pub const DEFAULT_FONT: f32 = 14.0;
@@ -94,6 +94,8 @@ pub enum Action {
     ExRename(PathBuf),
     ExDelete(PathBuf),
     ExDeleteNow(PathBuf),
+    /// Abrir su carpeta en el explorador de archivos del sistema.
+    Reveal(PathBuf),
     CopyText(String),
     /// Seleccionar todo en un visor.
     ViewSelectAll(crate::viewsel::Target),
@@ -1164,6 +1166,7 @@ impl App {
             Action::Find | Action::Replace => {
                 self.settings.sidebar = true;
                 self.side = SideTab::Search;
+                self.psearch.on = false;
                 self.search.focus = if matches!(action, Action::Replace) { 2 } else { 1 };
                 let picked = self.doc().and_then(|d| match d.note.as_ref() {
                     Some(nv) => Some(nv.selected_plain()),
@@ -1192,9 +1195,31 @@ impl App {
                     }
                 }
             }
+            // La vista previa de al lado, si se está usando (se ha pulsado en ella).
+            Action::Zoom(d)
+                if self.split.keys
+                    && self.split.view == Some(crate::split::Split::Preview)
+                    && self.split.preview.as_ref().is_some_and(|(id, _)| self.doc().is_some_and(|x| x.id == *id)) =>
+            {
+                if let Some((_, pv)) = self.split.preview.as_mut() {
+                    pv.step_zoom(d);
+                    self.settings.preview_zoom = pv.zoom();
+                    self.settings_dirty = true;
+                }
+            }
+            // En una nota, el zoom de las notas (todas a la vez, como la letra del editor).
+            Action::Zoom(d) if self.doc().is_some_and(|x| x.note.is_some()) => {
+                self.settings.note_zoom = crate::preview::zoom_step(crate::preview::clamp_zoom(self.settings.note_zoom), d);
+                self.settings_dirty = true;
+            }
             Action::Zoom(d) if self.doc().is_some_and(|x| x.preview.is_some()) => {
-                if let Some(pv) = self.doc_mut().and_then(|x| x.preview.as_mut()) {
-                    pv.zoom = if d == 0 { 1.0 } else { (pv.zoom * 1.1f32.powi(d)).clamp(0.5, 3.0) };
+                let zoom = self.doc_mut().and_then(|x| x.preview.as_mut()).map(|pv| {
+                    pv.step_zoom(d);
+                    pv.zoom()
+                });
+                if let Some(z) = zoom {
+                    self.settings.preview_zoom = z;
+                    self.settings_dirty = true;
                 }
             }
             Action::Zoom(d) => {
@@ -1271,10 +1296,16 @@ impl App {
                                 self.close_doc(k);
                             }
                         }
+                        self.psearch.rerun = true;
                     }
                     Err(e) => self.say(format!("No se pudo eliminar: {e}"), true),
                 }
                 self.explorer.refresh();
+            }
+            Action::Reveal(p) => {
+                if !crate::sys::reveal(&p) {
+                    self.say(format!("{} {}", crate::i18n::tr("No se pudo abrir"), p.display()), true);
+                }
             }
             Action::CopyText(s) => ctx.copy_text(s),
             Action::ViewSelectAll(target) => self.view_select_all(target),
@@ -1380,11 +1411,12 @@ impl App {
                 }
             }
             Action::TogglePreview => {
+                let zoom = self.settings.preview_zoom;
                 if let Some(doc) = self.doc_mut() {
                     if doc.preview.is_some() {
                         doc.preview = None;
                     } else if let Some(html) = doc.previewable() {
-                        doc.preview = Some(Box::new(crate::preview::PreviewState::new(html)));
+                        doc.preview = Some(Box::new(crate::preview::PreviewState::new(html).with_zoom(zoom)));
                     }
                 }
                 self.popup = None;
@@ -1849,6 +1881,7 @@ impl App {
                             }
                         }
                         self.explorer.refresh();
+                        self.psearch.rerun = true;
                     }
                     Err(e) => self.say(format!("No se pudo renombrar: {e}"), true),
                 }
@@ -2432,14 +2465,15 @@ impl App {
             };
             self.run(a, ctx);
         }
-        // Ctrl+rueda: el tamaño de la letra.
+        // Ctrl+rueda: el tamaño de la letra. En un visor (también el de al
+        // lado, con el ratón encima) o en una nota, el pellizco y Ctrl+rueda son suyos.
         let z = ctx.input(|i| i.zoom_delta());
-        let viewing = self.doc().is_some_and(|d| d.is_media() || d.preview.is_some());
-        if viewing {
-            // El pellizco y Ctrl+rueda son del visor.
-        } else if (z - 1.0).abs() > 0.001 && !modal {
-            self.settings.font_size = (self.settings.font_size * z).clamp(8.0, 40.0);
-            self.settings_dirty = true;
+        let viewing = self.doc().is_some_and(|d| d.is_media() || d.preview.is_some() || d.note.is_some()) || self.split.over;
+        if (z - 1.0).abs() > 0.001 && !modal {
+            if !viewing {
+                self.settings.font_size = (self.settings.font_size * z).clamp(8.0, 40.0);
+                self.settings_dirty = true;
+            }
         } else if self.settings_dirty {
             self.settings.font_size = (self.settings.font_size * 2.0).round() / 2.0;
             self.settings_dirty = false;

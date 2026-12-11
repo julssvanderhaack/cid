@@ -63,6 +63,11 @@ pub struct Settings {
     pub rainbow: bool,
     /// La vista previa al lado va a la parte donde está el cursor.
     pub preview_follow: bool,
+    /// El tamaño de la vista previa (1: el normal); el último elegido es
+    /// con el que se abren las siguientes.
+    pub preview_zoom: f32,
+    /// El tamaño con el que se ven las notas (1: el normal), para todas.
+    pub note_zoom: f32,
     /// Cambiar a la vez la etiqueta de apertura y la de cierre.
     pub linked_tags: bool,
     pub emmet: bool,
@@ -155,6 +160,8 @@ impl Default for Settings {
             inlay_hints: true,
             rainbow: true,
             preview_follow: true,
+            preview_zoom: 1.0,
+            note_zoom: 1.0,
             linked_tags: true,
             emmet: true,
             autosave: false,

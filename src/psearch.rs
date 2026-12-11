@@ -34,6 +34,10 @@ pub struct ProjectSearch {
     pub regex: bool,
     pub word: bool,
     pub focus: bool,
+    /// Se ha renombrado o borrado algo: repetir la búsqueda.
+    pub rerun: bool,
+    /// La fila del último clic derecho (se marca mientras su menú está abierto).
+    marked: Option<usize>,
     ran: Option<(String, bool, bool, bool)>,
     typed: Option<(String, Instant)>,
     rx: Option<Receiver<Found>>,
@@ -211,6 +215,13 @@ impl App {
         self.say(format!("{} «{word}»: {}", crate::i18n::tr("Usos de"), list.len()), false);
     }
 
+    /// La ruta entera de uno de los ficheros encontrados (que vienen con «/»).
+    fn found_path(&self, file: usize) -> std::path::PathBuf {
+        let mut p = self.root.clone();
+        p.extend(self.psearch.files[file].split('/'));
+        p
+    }
+
     pub fn find_in_project(&mut self) {
         let sel = self.doc().and_then(|d| d.selected_text()).filter(|s| !s.contains('\n') && !s.is_empty());
         if let Some(s) = sel {
@@ -272,6 +283,11 @@ impl App {
                 ps.error = found.error;
                 ps.rx = None;
             }
+        }
+        // Lo encontrado puede ya no estar donde estaba.
+        if std::mem::take(&mut self.psearch.rerun) && self.psearch.ran.is_some() {
+            self.psearch.ran = None;
+            self.run_project_search();
         }
 
         let qid = Id::unique("psearch-query");
@@ -363,12 +379,25 @@ impl App {
         let font = mono(s * 0.95);
         let mut toggle = None;
         let mut open = None;
+        let mut context = None;
+        if self.menu.is_none() {
+            self.psearch.marked = None;
+        }
+        let marked = self.psearch.marked;
         for k in first..visible.len().min(first + (list.height() / row_h) as usize + 2) {
             let i = visible[k];
             let r = Rect::from_min_size(pos2(list.left() + 8.0, list.top() + k as f32 * row_h - scroll), vec2(list.width() - 16.0, row_h));
             let resp = ui.interact(r.intersect(list), Id::unique(("ps-row", i)), Sense::click());
-            if resp.hovered() {
+            if marked == Some(i) {
+                p.rect_filled(r, lk.radius.min(6.0), t.raised);
+            } else if resp.hovered() {
                 p.rect_filled(r, lk.radius.min(6.0), mix(t.bg, t.raised, 0.7));
+            }
+            // El clic derecho: el menú del fichero, como en el explorador.
+            if resp.secondary_clicked() {
+                if let Some(at) = resp.interact_pointer_pos() {
+                    context = Some((i, at));
+                }
             }
             match &self.psearch.rows[i] {
                 Row::File { file, count } => {
@@ -416,7 +445,7 @@ impl App {
                     let clip = Rect::from_min_max(pos2(r.left() + num_w + 8.0, r.top()), r.max).intersect(list);
                     p.with_clip_rect(clip).galley(pos2(r.left() + num_w + 8.0, r.center().y - g.size().y * 0.5), g, t.fg);
                     if resp.clicked() {
-                        open = Some((self.root.join(&self.psearch.files[*file]), *line, *col));
+                        open = Some((self.found_path(*file), *line, *col));
                     }
                 }
             }
@@ -428,6 +457,21 @@ impl App {
         }
         if let Some((path, line, col)) = open {
             self.actions.push(Action::OpenAt(path, line, col));
+        }
+        if let Some((i, at)) = context {
+            // En una línea, «Abrir» lleva a ella; en el fichero, a donde estuviera.
+            let (path, open) = match self.psearch.rows[i] {
+                Row::File { file, .. } => {
+                    let path = self.found_path(file);
+                    (path.clone(), Action::OpenPath(path))
+                }
+                Row::Hit { file, line, col, .. } => {
+                    let path = self.found_path(file);
+                    (path.clone(), Action::OpenAt(path, line, col))
+                }
+            };
+            self.psearch.marked = Some(i);
+            self.menu = Some(crate::dialogs::Menu::new(at, self.path_menu(&path, false, Some(open))));
         }
     }
 

@@ -374,7 +374,7 @@ impl App {
             d.reveal = false;
             if sd.preview {
                 if let Some(html) = d.previewable() {
-                    d.preview = Some(Box::new(crate::preview::PreviewState::new(html)));
+                    d.preview = Some(Box::new(crate::preview::PreviewState::new(html).with_zoom(self.settings.preview_zoom)));
                 }
             }
         }

@@ -8,9 +8,9 @@ use crate::i18n::tr;
 use crate::media::Picture;
 use crate::theme::{alpha, mix};
 use crate::viewsel::{Piece, TPos, TextSel};
-use crate::widgets::{mono, ui_bold, ui_font, Look};
+use crate::widgets::{icon_button, mono, ui_bold, ui_font, Icon, Look};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -37,6 +37,35 @@ pub struct Run {
 
 /// Un texto sin línea (o sin byte) conocido en el fuente.
 const NO_LINE: usize = usize::MAX;
+
+/// En la vista previa, el documento empieza esto más abajo de lo alto de la vista.
+const PAD_TOP: f32 = 22.0;
+
+/// Los tamaños de la vista previa al acercar o alejar paso a paso (Ctrl++,
+/// Ctrl+-, los botones), como en un navegador; con la rueda, cualquiera entre
+/// el primero y el último.
+const ZOOM_STEPS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+pub const ZOOM_MIN: f32 = ZOOM_STEPS[0];
+pub const ZOOM_MAX: f32 = ZOOM_STEPS[ZOOM_STEPS.len() - 1];
+
+/// Un zoom que vale: entre el mínimo y el máximo (uno que no es un número, el normal).
+pub fn clamp_zoom(z: f32) -> f32 {
+    if z.is_finite() {
+        z.clamp(ZOOM_MIN, ZOOM_MAX)
+    } else {
+        1.0
+    }
+}
+
+/// El tamaño de un paso más grande (`d` > 0), más pequeño (`d` < 0) o el
+/// normal (0) desde `z` (también para las notas).
+pub fn zoom_step(z: f32, d: i32) -> f32 {
+    match d.signum() {
+        0 => 1.0,
+        1 => ZOOM_STEPS.iter().copied().find(|&s| s > z + 0.005).unwrap_or(ZOOM_MAX),
+        _ => ZOOM_STEPS.iter().rev().copied().find(|&s| s < z - 0.005).unwrap_or(ZOOM_MIN),
+    }
+}
 
 type Cell = Vec<Run>;
 
@@ -740,7 +769,7 @@ pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &
     let p = ui.painter().with_clip_rect(clip);
     let first = pieces.len();
     let sep = if first == 0 { "" } else { "\n\n" };
-    let mut cx = Cx { p, lk, size, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, marks: vec![], pieces: std::mem::take(pieces), sel, sep, lead: String::new(), nest: 0 };
+    let mut cx = Cx { p, lk, size, zoom: 1.0, clip, base, ctx: ui.ctx().clone(), links: vec![], pictures, origin: at.y, anchors: vec![], compact: true, find: None, hits: vec![], cur: None, marks: vec![], pieces: std::mem::take(pieces), sel, sep, lead: String::new(), nest: 0 };
     let end = cx.blocks(blocks, at.x, w, at.y, false);
     let links = std::mem::take(&mut cx.links);
     *pieces = std::mem::take(&mut cx.pieces);
@@ -793,8 +822,18 @@ pub struct PreviewState {
     hits: Vec<Hit>,
     cur: Option<usize>,
     counted: (String, bool, Option<u64>),
-    /// Ctrl++ / Ctrl+-: el tamaño de la letra.
-    pub zoom: f32,
+    /// El tamaño de lo que se ve (1: el normal): Ctrl++ / Ctrl+- / Ctrl+0,
+    /// Ctrl+rueda, el pellizco o los botones de abajo a la derecha.
+    zoom: f32,
+    /// Lo que se estaba viendo al cambiar el tamaño, para seguir ahí.
+    zoom_spot: Option<Spot>,
+    /// Se acaba de cambiar el tamaño: los botones se ven un momento (hasta
+    /// `zoom_until`) aunque el ratón no esté encima.
+    zoom_flash: bool,
+    zoom_until: f64,
+    /// Dónde se dibujó la última vez, y el alto de todo el documento.
+    view: Rect,
+    height: f32,
     /// La línea del cursor en el código, para ir a esa parte (vista al lado).
     pub follow: Option<usize>,
     followed: Option<usize>,
@@ -868,12 +907,99 @@ struct Hit {
     col: usize,
 }
 
+/// Un sitio del documento que no depende del tamaño de la letra: un tramo
+/// (entre la altura de un texto apuntado en `marks` y la del siguiente) y
+/// cuánto de él; y a qué altura de la vista estaba.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    seg: usize,
+    t: f32,
+    /// Cuántos límites de tramo había: si ya no son los mismos, el texto ha
+    /// cambiado y vale la proporción de todo el documento (`frac`).
+    bounds: usize,
+    frac: f32,
+    off: f32,
+}
+
+/// Dónde van los botones del tamaño, abajo a la derecha (sin tapar la barra
+/// de desplazamiento): [−] [100 %] [+].
+fn zoom_rects(rect: Rect, lk: &Look) -> [Rect; 3] {
+    let h = (lk.size * 1.9).round();
+    let label_w = (lk.size * 4.2).round();
+    let (right, bottom) = (rect.right() - 20.0, rect.bottom() - 10.0);
+    let plus = Rect::from_min_max(pos2(right - h, bottom - h), pos2(right, bottom));
+    let label = Rect::from_min_max(pos2(plus.left() - label_w, plus.top()), pos2(plus.left(), bottom));
+    let minus = Rect::from_min_max(pos2(label.left() - h, plus.top()), pos2(label.left(), bottom));
+    [minus, label, plus]
+}
+
 impl PreviewState {
     /// Ir a la parte de la línea `line` del código (desde el panel Navegar).
     pub fn goto_line(&mut self, line: usize) {
         self.follow = Some(line);
         self.followed = None;
         self.follow_top = true;
+    }
+
+    /// El tamaño de lo que se ve (1: el normal).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Con ese tamaño para empezar (el último elegido).
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = clamp_zoom(zoom);
+        self
+    }
+
+    /// Cambia el tamaño sin perder el sitio: lo que está bajo `at` (en
+    /// pantalla; si no, en el centro de la vista) sigue ahí después.
+    pub fn set_zoom(&mut self, zoom: f32, at: Option<Pos2>) {
+        if !zoom.is_finite() {
+            return;
+        }
+        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if (zoom - self.zoom).abs() < 0.0005 {
+            return;
+        }
+        // Varios cambios antes de volver a dibujar: el sitio es el del primero.
+        if self.zoom_spot.is_none() && self.version.is_some() {
+            let off = at.filter(|p| self.view.contains(*p)).map_or(self.view.height() * 0.5, |p| p.y - self.view.top());
+            self.zoom_spot = Some(self.spot((self.scroll - PAD_TOP + off).max(0.0), off));
+        }
+        self.zoom = zoom;
+        self.zoom_flash = true;
+    }
+
+    /// Un paso más grande (`d` > 0), más pequeño (`d` < 0) o el normal (0).
+    pub fn step_zoom(&mut self, d: i32) {
+        self.set_zoom(zoom_step(self.zoom, d), None);
+    }
+
+    /// Los límites de los tramos del documento: el principio, la altura de
+    /// cada texto apuntado y el final.
+    fn bounds(&self) -> Vec<f32> {
+        std::iter::once(0.0).chain(self.marks.iter().map(|m| m.1)).chain(std::iter::once(self.height)).collect()
+    }
+
+    /// El sitio de la altura `y` del documento, que está a `off` de lo alto de la vista.
+    fn spot(&self, y: f32, off: f32) -> Spot {
+        let b = self.bounds();
+        let seg = (0..b.len() - 1).find(|&i| b[i] <= y && y < b[i + 1]).unwrap_or(b.len() - 2);
+        let span = b[seg + 1] - b[seg];
+        let t = if span > 0.0 { ((y - b[seg]) / span).clamp(0.0, 1.0) } else { 0.0 };
+        let frac = if self.height > 0.0 { y / self.height } else { 0.0 };
+        Spot { seg, t, bounds: b.len(), frac, off }
+    }
+
+    /// La altura de ese sitio en el documento tal y como se ha dibujado ahora.
+    fn spot_y(&self, s: &Spot) -> f32 {
+        let b = self.bounds();
+        if b.len() == s.bounds {
+            b[s.seg] + s.t * (b[s.seg + 1] - b[s.seg])
+        } else {
+            s.frac * self.height
+        }
     }
 
     /// La altura en el documento de la línea `l` del fuente: la de su texto,
@@ -891,8 +1017,8 @@ impl PreviewState {
     /// Que se vea la coincidencia `k`: si no está a la vista, a un tercio de arriba.
     fn show_hit(&mut self, k: usize, view_h: f32) {
         let Some(h) = self.hits.get(k) else { return };
-        // En pantalla, el documento empieza 22 puntos más abajo.
-        let on_screen = h.y + 22.0 - self.scroll;
+        // En pantalla, el documento empieza `PAD_TOP` más abajo.
+        let on_screen = h.y + PAD_TOP - self.scroll;
         if !(10.0..=view_h - 50.0).contains(&on_screen) {
             self.scroll = (h.y - view_h * 0.3).max(0.0);
         }
@@ -1013,6 +1139,8 @@ struct Cx<'a> {
     p: Painter,
     lk: &'a Look,
     size: f32,
+    /// El tamaño de la vista previa (las imágenes crecen con la letra).
+    zoom: f32,
     clip: Rect,
     base: &'a Path,
     ctx: egui::Context,
@@ -1296,7 +1424,7 @@ impl Cx<'_> {
             if let Some(pic) = entry {
                 if let Some((tex, dims)) = pic.get(&self.ctx) {
                     let (iw, ih) = (dims[0] as f32, dims[1] as f32);
-                    let scale = (w / iw).min(1.0 / self.ctx.pixels_per_point().max(1.0)).min(1.0);
+                    let scale = (w / iw).min(self.zoom / self.ctx.pixels_per_point().max(1.0));
                     let r = Rect::from_min_size(pos2(x, y), vec2(iw * scale, ih * scale));
                     if r.intersects(self.clip) {
                         self.p.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
@@ -1332,6 +1460,11 @@ impl PreviewState {
             cur: None,
             counted: (String::new(), true, None),
             zoom: 1.0,
+            zoom_spot: None,
+            zoom_flash: false,
+            zoom_until: 0.0,
+            view: Rect::ZERO,
+            height: 0.0,
             follow: None,
             followed: None,
             follow_top: false,
@@ -1365,6 +1498,14 @@ impl PreviewState {
                 self.sel.clear();
             }
             self.version = Some(version);
+        }
+        self.view = rect;
+        // Ctrl+rueda: el tamaño, hacia donde está el ratón.
+        if interactive && ui.rect_contains_pointer(rect) {
+            let (zd, at) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos()));
+            if (zd - 1.0).abs() > 0.0005 {
+                self.set_zoom(self.zoom * zd, at);
+            }
         }
         let t = &lk.t;
         let resp = ui.interact(rect, ui.scope_id().with("preview"), Sense::click_and_drag());
@@ -1407,7 +1548,7 @@ impl PreviewState {
         }
         self.scroll = self.scroll.max(0.0);
         let blocks = std::mem::take(&mut self.blocks);
-        let top = rect.top() + 22.0 - self.scroll;
+        let top = rect.top() + PAD_TOP - self.scroll;
         // Si cambia lo buscado o el texto, la coincidencia actual ya no es la misma.
         let counted = (self.find.clone(), self.find_ignore_case, self.version);
         if counted != self.counted {
@@ -1416,7 +1557,7 @@ impl PreviewState {
         }
         let find = (!self.find.is_empty()).then(|| (self.find.clone(), self.find_ignore_case));
         let sel = self.sel.range();
-        let mut cx = Cx { p: p.clone(), lk, size, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, marks: vec![], pieces: vec![], sel, sep: "", lead: String::new(), nest: 0 };
+        let mut cx = Cx { p: p.clone(), lk, size, zoom: self.zoom, clip: rect, base, ctx: ui.ctx().clone(), links: vec![], pictures: &mut self.pictures, origin: top, anchors: vec![], compact: false, find, hits: vec![], cur: self.cur, marks: vec![], pieces: vec![], sel, sep: "", lead: String::new(), nest: 0 };
         let end = cx.blocks(&blocks, x, w, top, false);
         let links = std::mem::take(&mut cx.links);
         let pieces = std::mem::take(&mut cx.pieces);
@@ -1425,7 +1566,13 @@ impl PreviewState {
         self.marks = std::mem::take(&mut cx.marks);
         self.marks.sort_by_key(|m| m.0);
         let height = end - top;
+        self.height = height;
         let view_h = rect.height();
+        // Con otro tamaño, lo que se estaba viendo sigue a la misma altura.
+        if let Some(s) = self.zoom_spot.take() {
+            self.scroll = (self.spot_y(&s) + PAD_TOP - s.off).max(0.0);
+            ui.ctx().request_repaint();
+        }
         // Ir a la parte del cursor: la altura de su línea en lo que se ve.
         if self.follow.is_some() && self.follow != self.followed {
             let l = self.follow.unwrap_or(0);
@@ -1488,10 +1635,24 @@ impl PreviewState {
         if blocks_empty(&self.blocks) {
             p.text(rect.center(), Align2::CENTER_CENTER, tr("Nada que mostrar"), ui_font(lk.size), t.muted);
         }
+        // Los botones del tamaño: con el ratón encima de la vista, o un momento
+        // después de cambiarlo (con el teclado, por ejemplo).
+        let now = ui.input(|i| i.time);
+        if std::mem::take(&mut self.zoom_flash) {
+            self.zoom_until = now + 1.5;
+        }
+        let hovering = ui.rect_contains_pointer(rect);
+        let show_zoom = interactive && (hovering || now < self.zoom_until);
+        if show_zoom && !hovering {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((self.zoom_until - now).max(0.0)));
+        }
+        let zr = zoom_rects(rect, lk);
+        let pill = zr[0].union(zr[2]).expand(3.0);
+        let on_pill = show_zoom && ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| pill.contains(m));
         // Los enlaces: la mano al pasar y abrirlos al pulsar.
         let mut clicked_link = None;
         let mut over_link = None;
-        if interactive {
+        if interactive && !on_pill {
             if let Some(mouse) = resp.hover_pos() {
                 // Sobre un texto, el cursor de elegirlo.
                 if !self.sel.dragging() && pieces.iter().any(|pc| Rect::from_min_size(pc.at, pc.galley.size()).contains(mouse)) {
@@ -1516,7 +1677,7 @@ impl PreviewState {
         }
         // Elegir texto con el ratón (no en la barra de desplazamiento).
         let area = Rect::from_min_max(rect.min, pos2(rect.right() - sb, rect.bottom()));
-        let out = self.sel.interact(ui, area, interactive && resp.contains_pointer(), &pieces);
+        let out = self.sel.interact(ui, area, interactive && resp.contains_pointer() && !on_pill, &pieces);
         self.scroll += out.scroll;
         let started = out.started;
         if let Some(at) = out.menu {
@@ -1534,6 +1695,32 @@ impl PreviewState {
             let thumb = Rect::from_min_size(pos2(track.left() + 2.0, track.top() + span * self.scroll / max_scroll), vec2(sb - 4.0, th));
             ui.painter_at(track).rect_filled(thumb, 3.0, if r.hovered() || r.dragged() { t.muted } else { t.border });
         }
+        // [−] [100 %] [+]: alejar, el tamaño normal y acercar.
+        let mut zoom_clicked = false;
+        if show_zoom {
+            let rad = lk.radius.min(pill.height() * 0.5);
+            ui.painter().rect_filled(pill, rad, t.raised);
+            ui.painter().rect_stroke(pill, rad, Stroke::new(1.0, t.border), StrokeKind::Inside);
+            let id = ui.scope_id().with("preview-zoom");
+            let minus = icon_button(ui, zr[0], id.with(-1), Icon::Minimize, lk, false, false);
+            let label = ui.interact(zr[1], id.with(0), Sense::click());
+            if label.hovered() {
+                ui.painter().rect_filled(zr[1], rad, mix(t.raised, t.border, 0.6));
+            }
+            let pct = format!("{} %", (self.zoom * 100.0).round() as i32);
+            ui.painter().text(zr[1].center(), Align2::CENTER_CENTER, pct, ui_bold(lk.size * 0.95), t.fg);
+            let plus = icon_button(ui, zr[2], id.with(1), Icon::Plus, lk, false, false);
+            for (resp, d) in [(&minus, -1), (&label, 0), (&plus, 1)] {
+                if resp.clicked() {
+                    self.step_zoom(d);
+                    zoom_clicked = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+            minus.on_hover_text(tr("Alejar (Ctrl+-)"));
+            label.on_hover_text(tr("Tamaño normal (Ctrl+0)"));
+            plus.on_hover_text(tr("Acercar (Ctrl++)"));
+        }
         // Un enlace a otra parte de este documento no sale de aquí.
         if let Some(url) = clicked_link.as_deref().filter(|u| u.starts_with('#')) {
             match self.anchor_y(url) {
@@ -1545,7 +1732,7 @@ impl PreviewState {
                 None => {} // se queda: lo avisa quien lo recibe
             }
         }
-        (resp.clicked() || started, clicked_link)
+        (resp.clicked() || started || zoom_clicked, clicked_link)
     }
 }
 
@@ -1720,5 +1907,106 @@ mod tests {
         assert!(matches!(&b[2], Block::List { items, .. } if items.len() == 2), "{b:?}");
         assert!(matches!(&b[3], Block::Code(c, _) if c == "a\n b"), "{b:?}");
         assert!(matches!(&b[4], Block::Table { rows, header: true } if rows.len() == 2), "{b:?}");
+    }
+
+    #[test]
+    fn zoom_steps() {
+        let mut pv = PreviewState::new(false);
+        assert_eq!(pv.zoom(), 1.0);
+        pv.step_zoom(1);
+        assert_eq!(pv.zoom(), 1.1);
+        pv.step_zoom(-1);
+        pv.step_zoom(-1);
+        assert_eq!(pv.zoom(), 0.9);
+        // Desde un tamaño de la rueda, al paso de al lado.
+        pv.set_zoom(1.3, None);
+        pv.step_zoom(1);
+        assert_eq!(pv.zoom(), 1.5);
+        pv.set_zoom(1.3, None);
+        pv.step_zoom(-1);
+        assert_eq!(pv.zoom(), 1.25);
+        // Sin pasarse de los extremos; 0, el normal.
+        for _ in 0..20 {
+            pv.step_zoom(1);
+        }
+        assert_eq!(pv.zoom(), ZOOM_MAX);
+        pv.set_zoom(100.0, None);
+        assert_eq!(pv.zoom(), ZOOM_MAX);
+        pv.set_zoom(f32::NAN, None);
+        assert_eq!(pv.zoom(), ZOOM_MAX);
+        pv.step_zoom(0);
+        assert_eq!(pv.zoom(), 1.0);
+        assert_eq!(PreviewState::new(false).with_zoom(0.1).zoom(), ZOOM_MIN);
+    }
+
+    /// El tramo del documento (entre dos textos apuntados) en el que cae el
+    /// centro de la vista, y cuánto de él.
+    fn at_center(pv: &PreviewState) -> (usize, f32) {
+        let s = pv.spot(pv.scroll - PAD_TOP + 300.0, 300.0);
+        (s.seg, s.t)
+    }
+
+    /// Al acercar o alejar, lo que se estaba leyendo sigue en el centro.
+    #[test]
+    fn zoom_keeps_the_place() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let src: String = (1..=80).map(|i| format!("## Parte {i}\n\nUn párrafo de la parte {i}, con algo de texto para que ocupe.\n\n")).collect();
+        let mut pv = PreviewState::new(false);
+        frame(&ctx, &mut pv, &src, 0.1, vec![]);
+        pv.scroll = 2000.0;
+        frame(&ctx, &mut pv, &src, 0.2, vec![]);
+        let before = at_center(&pv);
+        for (i, z) in [2.0, 0.75, 1.0].into_iter().enumerate() {
+            pv.set_zoom(z, None);
+            frame(&ctx, &mut pv, &src, 0.3 + i as f64, vec![]);
+            frame(&ctx, &mut pv, &src, 0.4 + i as f64, vec![]);
+            let now = at_center(&pv);
+            assert_eq!(now.0, before.0, "a {z}: {now:?} en vez de {before:?}");
+            assert!((now.1 - before.1).abs() < 0.05, "a {z}: {now:?} en vez de {before:?}");
+        }
+        assert!((pv.scroll - 2000.0).abs() < 2.0, "{}", pv.scroll);
+    }
+
+    /// Los botones de abajo a la derecha y Ctrl+rueda (o el pellizco).
+    #[test]
+    fn zoom_buttons_and_wheel() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let src = "# Título\n\nUn texto cualquiera.\n";
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let [minus, label, plus] = zoom_rects(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)), &lk);
+        let mut pv = PreviewState::new(false);
+        let mut t = 0.0;
+        let mut click = |pv: &mut PreviewState, at: Pos2| {
+            for events in [
+                vec![Event::PointerMoved(at)],
+                vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+                vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+            ] {
+                t += 0.05;
+                frame(&ctx, pv, src, t, events);
+            }
+        };
+        click(&mut pv, plus.center());
+        assert_eq!(pv.zoom(), 1.1);
+        click(&mut pv, plus.center());
+        assert_eq!(pv.zoom(), 1.25);
+        click(&mut pv, label.center());
+        assert_eq!(pv.zoom(), 1.0);
+        click(&mut pv, minus.center());
+        assert_eq!(pv.zoom(), 0.9);
+        // Pulsar en ellos no elige texto.
+        assert!(!pv.sel.has());
+        // Ctrl+rueda sobre la vista.
+        let mid = pos2(300.0, 300.0);
+        frame(&ctx, &mut pv, src, 10.0, vec![Event::PointerMoved(mid)]);
+        frame(&ctx, &mut pv, src, 10.1, vec![Event::Zoom(1.5)]);
+        assert!((pv.zoom() - 1.35).abs() < 0.001, "{}", pv.zoom());
+        // Fuera de ella, no.
+        frame(&ctx, &mut pv, src, 10.2, vec![Event::PointerMoved(pos2(900.0, 300.0))]);
+        frame(&ctx, &mut pv, src, 10.3, vec![Event::Zoom(1.5)]);
+        assert!((pv.zoom() - 1.35).abs() < 0.001, "{}", pv.zoom());
     }
 }

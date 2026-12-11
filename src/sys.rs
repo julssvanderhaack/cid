@@ -228,6 +228,87 @@ pub fn open(path: &Path) -> bool {
     }
 }
 
+/// Cómo se llama en los menús lo que hace [`reveal`].
+pub const REVEAL: &str = if cfg!(windows) {
+    "Mostrar en el Explorador de archivos"
+} else if cfg!(target_os = "macos") {
+    "Mostrar en el Finder"
+} else {
+    "Abrir la carpeta que lo contiene"
+};
+
+/// Abre la carpeta donde está `path` con el explorador de archivos del
+/// sistema, con él señalado si ese explorador sabe hacerlo.
+pub fn reveal(path: &Path) -> bool {
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `explorer` termina con 1 aunque abra la ventana: basta con que arranque.
+        let mut c = Command::new("explorer.exe");
+        c.raw_arg(select_arg(path));
+        quiet(&mut c);
+        c.spawn().is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = Command::new("open");
+        c.arg("-R").arg(path);
+        quiet(&mut c);
+        c.spawn().is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        // Lo señala el gestor de archivos que atienda a FileManager1 (Nautilus,
+        // Dolphin, Thunar…); si no hay ninguno, se abre la carpeta y ya.
+        let uri = file_uri(path);
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(path).to_path_buf();
+        std::thread::spawn(move || {
+            let mut c = Command::new("dbus-send");
+            c.args(["--session", "--print-reply", "--reply-timeout=3000", "--dest=org.freedesktop.FileManager1", "--type=method_call"]);
+            c.args(["/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"]);
+            c.arg(format!("array:string:{uri}")).arg("string:");
+            quiet(&mut c);
+            if !c.status().is_ok_and(|s| s.success()) {
+                let mut c = Command::new("xdg-open");
+                c.arg(&dir);
+                quiet(&mut c);
+                let _ = c.spawn();
+            }
+        });
+        true
+    }
+}
+
+/// `/select,"C:\…"`: lo que entiende `explorer` (con `\`, que con `/` abre
+/// otra carpeta, y sin el prefijo `\\?\`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn select_arg(path: &Path) -> String {
+    #[cfg(windows)]
+    let path = plain(path.to_path_buf());
+    format!("/select,\"{}\"", path.to_string_lossy().replace('/', "\\"))
+}
+
+/// `file:///…` de una ruta, con lo que no sea letra, cifra o `/-._~` en
+/// `%xx` (FileManager1 quiere URI de verdad, y `dbus-send` parte las listas
+/// por las comas).
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn file_uri(path: &Path) -> String {
+    let url = file_url(path);
+    let (head, rest) = url.split_at("file://".len());
+    let mut out = head.to_string();
+    for b in rest.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// El intérprete de Python que de verdad funciona (en Windows `python3`
 /// suele ser solo el enlace a la Tienda).
 pub fn python() -> &'static str {
@@ -572,6 +653,18 @@ mod tests {
         } else {
             assert_eq!(file_url(Path::new("/a/x.html")), "file:///a/x.html");
             assert_eq!(url_path("/a/x"), PathBuf::from("/a/x"));
+        }
+    }
+
+    #[test]
+    fn reveal_args() {
+        if cfg!(windows) {
+            assert_eq!(select_arg(Path::new(r"C:\a b\src/x.rs")), r#"/select,"C:\a b\src\x.rs""#);
+            assert_eq!(select_arg(Path::new(r"\\?\C:\x\y.rs")), r#"/select,"C:\x\y.rs""#);
+            assert_eq!(file_uri(Path::new(r"C:\a b,c\ñ.rs")), "file:///C:/a%20b%2Cc/%C3%B1.rs");
+        } else {
+            assert_eq!(select_arg(Path::new("/a b/x.rs")), r#"/select,"\a b\x.rs""#);
+            assert_eq!(file_uri(Path::new("/a b,c/ñ.rs")), "file:///a%20b%2Cc/%C3%B1.rs");
         }
     }
 

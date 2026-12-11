@@ -1625,7 +1625,8 @@ impl App {
             for (i, m) in msgs.iter().enumerate() {
                 match m.role {
                     Role::User => {
-                        egui::Frame::new().fill(t.raised).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                        // Lo de uno, del color de la carpeta elegida en las notas: se distingue del fondo.
+                        egui::Frame::new().fill(alpha(t.accent, 0.14)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             sel_label(ui, &m.text, prop.clone(), t.fg, &mut pieces, sel, sel_col);
                         });

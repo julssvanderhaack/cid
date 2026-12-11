@@ -31,8 +31,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.7.0-linux-x86_64.tar.gz
-cd cid-0.7.0-linux-x86_64
+tar xf cid-0.7.1-linux-x86_64.tar.gz
+cd cid-0.7.1-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -153,7 +153,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Barra lateral** con su riel de iconos (su botón está abajo a la
   izquierda, en la línea de estado):
   - el **explorador** de la carpeta del proyecto (clic derecho: nuevo
-    archivo, nueva carpeta, renombrar, eliminar, copiar la ruta); los
+    archivo, nueva carpeta, renombrar, eliminar, copiar la ruta y mostrarlo
+    en el explorador de archivos del sistema: el Explorador de Windows, el
+    Finder o el gestor de archivos de Linux); los
     archivos ocultos (los que empiezan por punto) se ven o no según Ajustes
     → Apariencia, o desde el menú de la carpeta junto a su título;
   - **Pestañas**: los ficheros abiertos en lista, con su carpeta;
@@ -174,6 +176,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
     reemplaza sin quitar el formato. Con «En
     el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (con `rg`, o
     `grep`), por palabra completa o expresión regular, agrupado por fichero;
+    el clic derecho, en un fichero o en una de sus líneas, da el mismo menú
+    que en el explorador («Abrir», en una línea, lleva a ella), y si se
+    renombra o se borra algo, la búsqueda se repite;
   - **Git** (`Ctrl+Shift+G`): ver abajo;
   - **Pruebas**: las pruebas unitarias de todo el proyecto (ver abajo).
 
@@ -193,8 +198,12 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   GitHub, `{#id}` o un `id` de HTML) llevan a ella, y `otro.md#sección` abre
   ese fichero por esa sección. Los atajos siguen valiendo: `Ctrl+F` marca lo
   buscado en lo que se ve y `F3` / `Shift+F3` van de uno a otro; `Ctrl+Z` /
-  `Ctrl+Y`; `Ctrl++` / `Ctrl+-` / `Ctrl+0` y `Ctrl+rueda` cambian el tamaño
-  de la letra.
+  `Ctrl+Y`. **Zoom**, también en la de al lado: los botones `−` `100 %` `+`
+  de abajo a la derecha (salen al pasar el ratón; el porcentaje vuelve al
+  normal), `Ctrl++` / `Ctrl+-` / `Ctrl+0`, `Ctrl+rueda` y el pellizco del
+  touchpad. Las imágenes crecen con la letra, lo que se estaba leyendo no se
+  mueve de su sitio y las vistas previas siguientes se abren con el último
+  tamaño elegido.
 - **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
   acerca, arrastrar mueve, doble clic ajusta) y los PDF (hace falta
   `poppler`; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
@@ -482,6 +491,12 @@ guarda en `imagenes/`; lo copiado de una **web** conserva títulos, negritas,
 listas, enlaces y tablas; una tabla de una hoja de cálculo se vuelve tabla; una
 **dirección** se vuelve enlace. Escribir «- », «1. », «[] » o «> » al principio
 de una línea crea la lista, la tarea o la cita.
+
+**Zoom**, como en el resto del programa: `Ctrl+rueda` (hacia donde está el
+ratón), `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del touchpad agrandan o
+encogen toda la página (letra, sangrías, tablas e imágenes) sin cambiar la
+nota ni perder lo que se estaba leyendo. Vale para todas las notas y se
+recuerda; si no es el 100 %, sale abajo, junto a las palabras.
 
 La vista **Agenda** es un calendario del mes con puntos en los días con
 eventos. Doble clic en un día (o `+`) abre el formulario del evento: título,

@@ -1,6 +1,6 @@
 [package]
 name = "cid"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Un editor de texto y código ligero escrito en Rust"
 authors = ["Julio Albisua"]

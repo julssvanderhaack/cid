@@ -101,6 +101,8 @@ const EN: &[(&str, &str)] = &[
     ("Vista partida (Ctrl+\\)", "Split view (Ctrl+\\)"), ("Nuevo archivo (Ctrl+N)", "New file (Ctrl+N)"),
     ("Cerrar", "Close"), ("Cerrar las demás", "Close the others"), ("Ver al lado", "Show to the side"),
     ("Comparar con la pestaña activa", "Compare with the active tab"), ("Copiar la ruta", "Copy path"),
+    ("Mostrar en el Explorador de archivos", "Show in File Explorer"), ("Mostrar en el Finder", "Reveal in Finder"),
+    ("Abrir la carpeta que lo contiene", "Open containing folder"),
     // ---- varias ventanas y soltar ficheros ----
     ("No caben más ventanas", "No room for more windows"),
     ("Ventana nueva", "New window"), ("Cerrar la ventana", "Close window"),
@@ -877,6 +879,7 @@ const EN: &[(&str, &str)] = &[
     ("Página {}…", "Page {}…"), ("No se pudo leer la imagen: {}", "Could not read the image: {}"), ("no se pudo leer", "could not be read"),
     ("hace falta poppler (pdfinfo y pdftoppm) para ver los PDF", "poppler (pdfinfo and pdftoppm) is needed to view PDFs"),
     ("No se pudo abrir el PDF: {}", "Could not open the PDF: {}"), ("Nada que mostrar", "Nothing to show"), ("imagen", "image"),
+    ("Alejar (Ctrl+-)", "Zoom out (Ctrl+-)"), ("Acercar (Ctrl++)", "Zoom in (Ctrl++)"), ("Tamaño normal (Ctrl+0)", "Actual size (Ctrl+0)"),
     ("Copiar el vínculo", "Copy link"), ("Copiar la imagen", "Copy picture"), ("Imagen copiada", "Picture copied"),
 ];
 

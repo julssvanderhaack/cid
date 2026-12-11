@@ -118,6 +118,16 @@ pub struct NoteView {
     jump: Option<bool>,
     blink: f64,
     textures: HashMap<String, Option<(egui::TextureHandle, [usize; 2])>>,
+    /// El zoom con el que se ha colocado la página (el de los ajustes; si
+    /// cambia, lo que se estaba viendo sigue en su sitio).
+    zoom: f32,
+}
+
+/// Un sitio de la página que no depende del zoom: un bloque y cuánto de su alto.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    b: usize,
+    t: f32,
 }
 
 /// La tipografía que toca: una familia de egui y si la cursiva va inclinada a mano.
@@ -173,7 +183,8 @@ fn kind_look(k: Kind, t: &Theme) -> (f32, bool, bool, Color32) {
     }
 }
 
-fn para_job(p: &Para, t: &Theme, wrap: f32, fc: &mut FontCtx) -> LayoutJob {
+/// El texto de un párrafo, para colocarlo; `z`: el zoom con el que se ve.
+fn para_job(p: &Para, t: &Theme, wrap: f32, z: f32, fc: &mut FontCtx) -> LayoutJob {
     let (ksize, kb, ki, kcolor) = kind_look(p.kind, t);
     let code = p.kind == Kind::Code;
     let mut job = LayoutJob::default();
@@ -184,7 +195,7 @@ fn para_job(p: &Para, t: &Theme, wrap: f32, fc: &mut FontCtx) -> LayoutJob {
         Align::Right => egui::Align::RIGHT,
     };
     let fmt = |st: &Style, fc: &mut FontCtx| {
-        let size = if st.size > 0.0 { st.size } else { ksize };
+        let size = if st.size > 0.0 { st.size } else { ksize } * z;
         let (family, synth_i) = fc.family(st, kb, ki, code);
         let mut color = st.color.unwrap_or(if st.link.is_empty() { kcolor } else { t.blue });
         if st.mark.is_some() && st.color.is_none() {
@@ -291,6 +302,7 @@ impl NoteView {
             jump: None,
             blink: 0.0,
             textures: HashMap::new(),
+            zoom: 1.0,
         };
         // Una nota nueva: el título, elegido para escribir encima.
         if v.page.title().is_empty() || v.page.title() == tr("Nota nueva") {
@@ -1119,7 +1131,9 @@ impl NoteView {
     /// Coloca la página: los textos y los bloques, en coordenadas de pantalla.
     fn layout(&mut self, ui: &Ui, area: Rect, t: &Theme, fc: &mut FontCtx) {
         let p = ui.painter();
-        let width = (area.width() - 80.0).clamp(200.0, 980.0);
+        // Con zoom, todo lo de la página crece (o mengua) a la vez, el ancho también.
+        let z = self.zoom;
+        let width = (area.width() - 80.0).clamp(200.0, 980.0 * z);
         let x0 = area.left() + 40.0;
         let mut y = area.top() + 24.0 - self.scroll;
         self.texts.clear();
@@ -1135,8 +1149,8 @@ impl NoteView {
             let top = y;
             match b {
                 Block::Text(para) => {
-                    let ind = para.indent as f32 * INDENT;
-                    let marker = if para.kind.is_list() { 24.0 } else if para.kind == Kind::Quote { 14.0 } else { 0.0 };
+                    let ind = para.indent as f32 * INDENT * z;
+                    let marker = z * if para.kind.is_list() { 24.0 } else if para.kind == Kind::Quote { 14.0 } else { 0.0 };
                     if para.kind == Kind::Number {
                         let k = (para.indent as usize).min(15);
                         number[k] += 1;
@@ -1155,10 +1169,11 @@ impl NoteView {
                         k if k.is_list() => (0.0, 3.0),
                         _ => (0.0, 6.0),
                     };
+                    let (before, after) = (before * z, after * z);
                     y += before;
                     let left = x0 + ind + marker;
                     let w = (width - ind - marker).max(60.0);
-                    let job = para_job(para, t, w, fc);
+                    let job = para_job(para, t, w, z, fc);
                     let galley = p.layout_job(job);
                     let ox = match para.align {
                         Align::Left => left,
@@ -1167,16 +1182,16 @@ impl NoteView {
                     };
                     let origin = pos2(ox, y);
                     let check = if let Kind::Todo(_) = para.kind {
-                        let row_h = galley.rows.first().map(|r| r.height()).unwrap_or(16.0);
-                        Some(Rect::from_center_size(pos2(x0 + ind + 9.0, y + row_h * 0.5), vec2(14.0, 14.0)))
+                        let row_h = galley.rows.first().map(|r| r.height()).unwrap_or(16.0 * z);
+                        Some(Rect::from_center_size(pos2(x0 + ind + 9.0 * z, y + row_h * 0.5), vec2(14.0 * z, 14.0 * z)))
                     } else {
                         None
                     };
-                    let h = galley.rect.height().max(galley.rows.first().map(|r| r.height()).unwrap_or(16.0));
+                    let h = galley.rect.height().max(galley.rows.first().map(|r| r.height()).unwrap_or(16.0 * z));
                     self.texts.push(TextLay { b: bi, cell: None, origin, galley, check });
                     y += h;
                     if para.kind == Kind::Title {
-                        y += 6.0 + 18.0; // la raya y la fecha
+                        y += (6.0 + 18.0) * z; // la raya y la fecha
                     }
                     y += after;
                     self.blocks.push(BlockLay { rect: Rect::from_min_max(pos2(x0, top), pos2(x0 + width, y)), grip: None });
@@ -1187,45 +1202,46 @@ impl NoteView {
                 }
                 Block::Table(tb) => {
                     number.iter_mut().for_each(|n| *n = 0);
-                    y += 6.0;
+                    y += 6.0 * z;
                     let n = tb.cols().max(1);
-                    let cw = (width / n as f32).max(70.0);
+                    let cw = (width / n as f32).max(70.0 * z);
                     for (ri, row) in tb.rows.iter().enumerate() {
                         let mut row_h: f32 = 0.0;
                         let start = self.texts.len();
                         for (ci, cell) in row.iter().enumerate() {
-                            let job = para_job(cell, t, cw - 16.0, fc);
+                            let job = para_job(cell, t, cw - 16.0 * z, z, fc);
                             let galley = p.layout_job(job);
-                            let left = x0 + ci as f32 * cw + 8.0;
-                            let w = cw - 16.0;
+                            let left = x0 + ci as f32 * cw + 8.0 * z;
+                            let w = cw - 16.0 * z;
                             let ox = match cell.align {
                                 Align::Left => left,
                                 Align::Center => left + w / 2.0,
                                 Align::Right => left + w,
                             };
-                            row_h = row_h.max(galley.rect.height().max(galley.rows.first().map(|r| r.height()).unwrap_or(16.0)));
-                            self.texts.push(TextLay { b: bi, cell: Some((ri, ci)), origin: pos2(ox, y + 6.0), galley, check: None });
+                            row_h = row_h.max(galley.rect.height().max(galley.rows.first().map(|r| r.height()).unwrap_or(16.0 * z)));
+                            self.texts.push(TextLay { b: bi, cell: Some((ri, ci)), origin: pos2(ox, y + 6.0 * z), galley, check: None });
                         }
                         let _ = start;
-                        y += row_h + 12.0;
+                        y += row_h + 12.0 * z;
                     }
-                    y += 8.0;
+                    y += 8.0 * z;
                     self.blocks.push(BlockLay { rect: Rect::from_min_max(pos2(x0, top), pos2(x0 + cw * n as f32, y)), grip: None });
                 }
                 Block::Image(im) => {
                     number.iter_mut().for_each(|n| *n = 0);
-                    y += 4.0;
+                    y += 4.0 * z;
                     let nat = img_sizes.get(&bi).copied().flatten().map(|(_, s)| s).unwrap_or([320, 60]);
-                    let w = if im.w > 0.0 { im.w } else { nat[0] as f32 }.clamp(24.0, width);
+                    // Su ancho en la nota (`im.w`) es sin zoom.
+                    let w = (if im.w > 0.0 { im.w } else { nat[0] as f32 } * z).clamp(24.0, width);
                     let h = w * nat[1] as f32 / nat[0].max(1) as f32;
                     let r = Rect::from_min_size(pos2(x0, y), vec2(w, h));
-                    y += h + 8.0;
+                    y += h + 8.0 * z;
                     self.blocks.push(BlockLay { rect: r, grip: Some(Rect::from_center_size(r.right_bottom(), vec2(12.0, 12.0))) });
                 }
                 Block::Rule => {
-                    y += 8.0;
-                    let r = Rect::from_min_size(pos2(x0, y), vec2(width, 12.0));
-                    y += 20.0;
+                    y += 8.0 * z;
+                    let r = Rect::from_min_size(pos2(x0, y), vec2(width, 12.0 * z));
+                    y += 20.0 * z;
                     self.blocks.push(BlockLay { rect: r, grip: None });
                 }
             }
@@ -1255,7 +1271,7 @@ impl NoteView {
                 }
                 Block::Table(_) => {
                     for tl in self.texts.iter().filter(|t| t.b == bi) {
-                        let cell = Rect::from_min_max(pos2(tl.origin.x - 8.0, tl.origin.y - 6.0), pos2(tl.origin.x + tl.galley.rect.width().max(40.0) + 400.0, tl.origin.y + 400.0));
+                        let cell = Rect::from_min_max(pos2(tl.origin.x - 8.0 * self.zoom, tl.origin.y - 6.0 * self.zoom), pos2(tl.origin.x + tl.galley.rect.width().max(40.0) + 400.0, tl.origin.y + 400.0));
                         let d = (pos.y - tl.origin.y).max(0.0);
                         if pos.y >= cell.top() && pos.x >= cell.left() {
                             let score = d + (pos.x - tl.origin.x).max(0.0) * 0.001;
@@ -1403,6 +1419,32 @@ impl NoteView {
                 self.scroll += r.bottom() - (area.bottom() - 20.0);
             }
             self.scroll = self.scroll.clamp(0.0, (self.content_h - area.height()).max(0.0));
+        }
+    }
+
+    /// El zoom con el que se ve la página (1: el normal).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// El sitio de la altura `y` de la pantalla en la página tal y como se
+    /// colocó la última vez: el bloque de esa altura (o el siguiente).
+    fn spot(&self, y: f32) -> Option<Spot> {
+        let b = self.blocks.iter().position(|bl| y < bl.rect.bottom()).or(self.blocks.len().checked_sub(1))?;
+        let r = self.blocks[b].rect;
+        let t = if r.height() > 0.0 { ((y - r.top()) / r.height()).clamp(0.0, 1.0) } else { 0.0 };
+        Some(Spot { b, t })
+    }
+
+    /// Pasa a otro zoom sin perder el sitio: lo que estaba a la altura `y`
+    /// de la pantalla sigue ahí.
+    fn rezoom(&mut self, ui: &Ui, area: Rect, t: &Theme, fc: &mut FontCtx, zoom: f32, y: f32) {
+        let spot = self.spot(y);
+        self.zoom = zoom;
+        self.layout(ui, area, t, fc);
+        if let Some(r) = spot.and_then(|s| self.blocks.get(s.b).map(|bl| (bl.rect, s.t))) {
+            let now = r.0.top() + r.1 * r.0.height();
+            self.scroll = (self.scroll + now - y).clamp(0.0, (self.content_h - area.height()).max(0.0));
         }
     }
 }
@@ -1556,6 +1598,21 @@ impl App {
         let have = self.note_fonts_ctx(&ctx);
         let italic_real = self.note_font_italic.clone();
         let mut fc = FontCtx { have: &have, italic_real: &italic_real, want: vec![] };
+        // El zoom, el de los ajustes (para todas las notas): Ctrl+rueda sobre la
+        // página lo cambia hacia el ratón; Ctrl++ / Ctrl+- / Ctrl+0 y el pellizco,
+        // desde fuera. Al cambiar, lo que se estaba viendo sigue en su sitio.
+        let pointer_y = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p) && ui.rect_contains_pointer(area)).map(|p| p.y);
+        if !modal && pointer_y.is_some() {
+            let zd = ui.input(|i| i.zoom_delta());
+            if (zd - 1.0).abs() > 0.0005 {
+                self.settings.note_zoom = crate::preview::clamp_zoom(self.settings.note_zoom * zd);
+                self.settings_dirty = true;
+            }
+        }
+        let zoom = crate::preview::clamp_zoom(self.settings.note_zoom);
+        if (zoom - nv.zoom).abs() > 0.0005 {
+            nv.rezoom(ui, area, &t, &mut fc, zoom, pointer_y.unwrap_or(area.center().y));
+        }
         nv.layout(ui, area, &t, &mut fc);
         // Lo pedido desde Buscar o Navegar, a la vista.
         if let Some(top) = nv.jump.take() {
@@ -1685,7 +1742,8 @@ impl App {
                         }
                         Drag::Image(bi, w0, x0) => {
                             if let Some(Block::Image(im)) = nv.page.blocks.get_mut(bi) {
-                                im.w = (w0 + pp.x - x0).clamp(24.0, 2400.0).round();
+                                // Lo arrastrado es en pantalla; el ancho de la nota, sin zoom.
+                                im.w = ((w0 + pp.x - x0) / nv.zoom).clamp(24.0, 2400.0).round();
                                 nv.dirty = true;
                                 nv.version += 1;
                             }
@@ -1900,6 +1958,7 @@ impl App {
         let texs: HashMap<usize, Option<(egui::TextureId, [usize; 2])>> = srcs.into_iter().map(|(i, src)| (i, nv.texture(&ctx, &src))).collect();
         // El número de cada línea de lista numerada.
         let mut numbers = vec![0usize; 16];
+        let z = nv.zoom;
         for (bi, b) in nv.page.blocks.iter().enumerate() {
             let Some(bl) = nv.blocks.get(bi) else { continue };
             if bl.rect.bottom() < area.top() - 200.0 || bl.rect.top() > area.bottom() + 200.0 {
@@ -1919,21 +1978,21 @@ impl App {
                     let Some(tl) = nv.text_of(bi, None) else { continue };
                     let g = tl.galley.clone();
                     let origin = tl.origin;
-                    let first_h = g.rows.first().map(|r| r.height()).unwrap_or(16.0);
-                    let mx = bl.rect.left() + para.indent as f32 * INDENT;
+                    let first_h = g.rows.first().map(|r| r.height()).unwrap_or(16.0 * z);
+                    let mx = bl.rect.left() + para.indent as f32 * INDENT * z;
                     match para.kind {
                         Kind::Bullet => {
                             // Por nivel: punto, círculo y cuadrado (dibujados: no todas las letras los tienen).
-                            let c = pos2(mx + 9.0, origin.y + first_h * 0.5);
+                            let c = pos2(mx + 9.0 * z, origin.y + first_h * 0.5);
                             match para.indent % 3 {
                                 0 => {
-                                    p.circle_filled(c, 2.6, t.fg);
+                                    p.circle_filled(c, 2.6 * z, t.fg);
                                 }
                                 1 => {
-                                    p.circle_stroke(c, 2.6, Stroke::new(1.2, t.fg));
+                                    p.circle_stroke(c, 2.6 * z, Stroke::new(1.2, t.fg));
                                 }
                                 _ => {
-                                    p.rect_filled(Rect::from_center_size(c, vec2(4.6, 4.6)), 0.0, t.fg);
+                                    p.rect_filled(Rect::from_center_size(c, vec2(4.6 * z, 4.6 * z)), 0.0, t.fg);
                                 }
                             }
                         }
@@ -1942,22 +2001,22 @@ impl App {
                             numbers[k] += 1;
                             numbers.iter_mut().skip(k + 1).for_each(|n| *n = 0);
                             let label = if para.indent % 2 == 1 { format!("{})", (b'a' + ((numbers[k] - 1) % 26) as u8) as char) } else { format!("{}.", numbers[k]) };
-                            p.text(pos2(mx + 20.0, origin.y + first_h * 0.5), Align2::RIGHT_CENTER, label, FontId::proportional(BASE), mix(t.fg, t.muted, 0.3));
+                            p.text(pos2(mx + 20.0 * z, origin.y + first_h * 0.5), Align2::RIGHT_CENTER, label, FontId::proportional(BASE * z), mix(t.fg, t.muted, 0.3));
                         }
                         Kind::Todo(done) => {
                             if let Some(c) = tl.check {
                                 p.rect_stroke(c, 3.0, Stroke::new(1.4, if done { t.accent } else { t.muted }), StrokeKind::Inside);
                                 if done {
                                     p.rect_filled(c.shrink(1.0), 3.0, t.accent);
-                                    p.line(vec![c.left_center() + vec2(3.0, 0.0), c.center_bottom() + vec2(-1.0, -3.5), c.right_top() + vec2(-3.0, 3.5)], Stroke::new(1.8, t.on_accent));
+                                    p.line(vec![c.left_center() + vec2(3.0, 0.0) * z, c.center_bottom() + vec2(-1.0, -3.5) * z, c.right_top() + vec2(-3.0, 3.5) * z], Stroke::new(1.8, t.on_accent));
                                 }
                             }
                         }
                         Kind::Quote => {
-                            p.rect_filled(Rect::from_min_max(pos2(mx + 2.0, bl.rect.top()), pos2(mx + 5.0, bl.rect.bottom() - 4.0)), 1.5, alpha(t.accent, 0.6));
+                            p.rect_filled(Rect::from_min_max(pos2(mx + 2.0 * z, bl.rect.top()), pos2(mx + 5.0 * z, bl.rect.bottom() - 4.0 * z)), 1.5, alpha(t.accent, 0.6));
                         }
                         Kind::Code => {
-                            p.rect_filled(Rect::from_min_max(pos2(mx - 6.0, bl.rect.top()), pos2(bl.rect.right(), bl.rect.bottom())), 0.0, mix(t.bg, t.raised, 0.8));
+                            p.rect_filled(Rect::from_min_max(pos2(mx - 6.0 * z, bl.rect.top()), pos2(bl.rect.right(), bl.rect.bottom())), 0.0, mix(t.bg, t.raised, 0.8));
                         }
                         _ => {}
                     }
@@ -1969,13 +2028,13 @@ impl App {
                     paint_sel(&p, &g, origin, bi, None, para.len(), sa, sb, sel_col);
                     p.galley(origin, g.clone(), t.fg);
                     if para.kind == Kind::Title {
-                        let y = origin.y + g.rect.height() + 4.0;
+                        let y = origin.y + g.rect.height() + 4.0 * z;
                         p.hline(bl.rect.left()..=bl.rect.right(), y, Stroke::new(1.0, t.border));
                         // La fecha de la nota, como en OneNote.
                         let when = pretty_date(&nv.page.created);
-                        p.text(pos2(bl.rect.left(), y + 11.0), Align2::LEFT_CENTER, when, ui_font(12.0), t.muted);
+                        p.text(pos2(bl.rect.left(), y + 11.0 * z), Align2::LEFT_CENTER, when, ui_font(12.0 * z), t.muted);
                         if para.is_empty() && !(focused && nv.cur.b == 0) {
-                            p.text(origin + vec2(0.0, g.rect.height() * 0.5), Align2::LEFT_CENTER, tr("Título de la página"), FontId::proportional(28.0), alpha(t.muted, 0.6));
+                            p.text(origin + vec2(0.0, g.rect.height() * 0.5), Align2::LEFT_CENTER, tr("Título de la página"), FontId::proportional(28.0 * z), alpha(t.muted, 0.6));
                         }
                     }
                 }
@@ -1984,9 +2043,14 @@ impl App {
                     let n = tb.cols().max(1);
                     let cw = r.width() / n as f32;
                     // Las rayas: por filas, según la altura de cada una.
-                    let mut ys = vec![r.top() + 6.0];
+                    let mut ys = vec![r.top() + 6.0 * z];
                     for ri in 0..tb.rows.len() {
-                        let bottom = nv.texts.iter().filter(|tl| tl.b == bi && tl.cell.is_some_and(|c| c.0 == ri)).map(|tl| tl.origin.y - 6.0 + tl.galley.rect.height().max(tl.galley.rows.first().map(|r| r.height()).unwrap_or(16.0)) + 12.0).fold(0.0f32, f32::max);
+                        let bottom = nv
+                            .texts
+                            .iter()
+                            .filter(|tl| tl.b == bi && tl.cell.is_some_and(|c| c.0 == ri))
+                            .map(|tl| tl.origin.y - 6.0 * z + tl.galley.rect.height().max(tl.galley.rows.first().map(|r| r.height()).unwrap_or(16.0 * z)) + 12.0 * z)
+                            .fold(0.0f32, f32::max);
                         ys.push(bottom);
                     }
                     let grid = Stroke::new(1.0, mix(t.border, t.muted, 0.35));
@@ -2021,7 +2085,7 @@ impl App {
                         }
                         None => {
                             p.rect_stroke(r, 4.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
-                            p.text(r.center(), Align2::CENTER_CENTER, format!("{} {}", tr("No se encuentra la imagen"), im.src), ui_font(12.0), t.muted);
+                            p.text(r.center(), Align2::CENTER_CENTER, format!("{} {}", tr("No se encuentra la imagen"), im.src), ui_font(12.0 * z), t.muted);
                         }
                     }
                     let picked = sa.b <= bi && bi <= sb.b && sa != sb;
@@ -2805,5 +2869,45 @@ mod tests {
         // Ir a una coincidencia la elige.
         nv.show(Pos::new(2, 10), Pos::new(2, 13), false);
         assert_eq!(nv.selection(), (Pos::new(2, 10), Pos::new(2, 13)));
+    }
+
+    /// Con zoom crece toda la página, y lo que estaba en el centro de la
+    /// vista sigue ahí; al volver, la página está donde estaba.
+    #[test]
+    fn zoom_scales_the_page_and_keeps_the_place() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let theme = crate::theme::builtin().remove(0);
+        let mut nv = NoteView::open(Path::new("no-existe/nota.html"));
+        let mut blocks = vec![Block::Text(Para::with_text(Kind::Title, "Zoom", Style::default()))];
+        for i in 0..60 {
+            let kind = if i % 5 == 0 { Kind::H2 } else { Kind::P };
+            blocks.push(Block::Text(Para::with_text(kind, &format!("Párrafo {i} con algo de texto"), Style::default())));
+        }
+        nv.page = Page { created: String::new(), blocks };
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 600.0));
+        let (have, italic) = (HashSet::new(), HashMap::new());
+        let run = |nv: &mut NoteView, zoom: Option<f32>| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(area), ..Default::default() }, |ui| {
+                let mut fc = FontCtx { have: &have, italic_real: &italic, want: vec![] };
+                if let Some(z) = zoom {
+                    nv.rezoom(ui, area, &theme, &mut fc, z, 300.0);
+                }
+                nv.layout(ui, area, &theme, &mut fc);
+            });
+            out.textures_delta.clear();
+        };
+        nv.scroll = 800.0;
+        run(&mut nv, None);
+        let (row_h, before) = (nv.texts[5].galley.rect.height(), nv.spot(300.0).unwrap());
+        run(&mut nv, Some(2.0));
+        assert_eq!(nv.zoom(), 2.0);
+        let ratio = nv.texts[5].galley.rect.height() / row_h;
+        assert!((ratio - 2.0).abs() < 0.15, "la letra: ×{ratio}");
+        let now = nv.spot(300.0).unwrap();
+        assert_eq!(now.b, before.b);
+        assert!((now.t - before.t).abs() < 0.05, "{now:?} en vez de {before:?}");
+        run(&mut nv, Some(1.0));
+        assert!((nv.scroll - 800.0).abs() < 3.0, "{}", nv.scroll);
     }
 }

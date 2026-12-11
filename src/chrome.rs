@@ -1104,25 +1104,8 @@ impl App {
             }
             if resp.secondary_clicked() {
                 self.explorer.selected = Some(row.entry.path.clone());
-                let path = row.entry.path.clone();
-                let dir = if row.entry.dir { path.clone() } else { path.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.root.clone()) };
-                let mut items = vec![];
-                if !row.entry.dir {
-                    items.push(MenuItem::new("Abrir", "", Action::OpenPath(path.clone())));
-                    let mut cmp = self.compare_items(crate::diff::Side::File(path.clone()));
-                    if let Some(first) = cmp.first_mut() {
-                        first.sep = true;
-                    }
-                    items.extend(cmp);
-                } else {
-                    items.extend(self.compare_items(crate::diff::Side::File(path.clone())));
-                }
-                let first_new = MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(dir.clone())).sep();
-                items.push(first_new);
-                items.push(MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(dir)));
-                items.push(MenuItem::new("Renombrar…", "", Action::ExRename(path.clone())).sep());
-                items.push(MenuItem::new("Eliminar…", "", Action::ExDelete(path.clone())));
-                items.push(MenuItem::new("Copiar la ruta", "", Action::CopyText(path.to_string_lossy().into_owned())).sep());
+                let open = (!row.entry.dir).then(|| Action::OpenPath(row.entry.path.clone()));
+                let items = self.path_menu(&row.entry.path, row.entry.dir, open);
                 if let Some(at) = resp.interact_pointer_pos() {
                     self.menu = Some(Menu::new(at, items));
                 }
@@ -1131,6 +1114,32 @@ impl App {
         if rows.is_empty() {
             p.text(pos2(list.left() + 16.0, list.top() + 14.0), Align2::LEFT_CENTER, tr("Carpeta vacía"), ui_font(s), t.muted);
         }
+    }
+
+    /// El menú del clic derecho en un fichero o una carpeta: el del explorador
+    /// y el de lo encontrado al buscar en el proyecto. `open` es lo que hace
+    /// «Abrir» (en un fichero).
+    pub(crate) fn path_menu(&self, path: &std::path::Path, dir: bool, open: Option<Action>) -> Vec<MenuItem> {
+        let path = path.to_path_buf();
+        let parent = if dir { path.clone() } else { path.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.root.clone()) };
+        let mut items = vec![];
+        if let Some(open) = open {
+            items.push(MenuItem::new("Abrir", "", open));
+            let mut cmp = self.compare_items(crate::diff::Side::File(path.clone()));
+            if let Some(first) = cmp.first_mut() {
+                first.sep = true;
+            }
+            items.extend(cmp);
+        } else {
+            items.extend(self.compare_items(crate::diff::Side::File(path.clone())));
+        }
+        items.push(MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(parent.clone())).sep());
+        items.push(MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(parent)));
+        items.push(MenuItem::new("Renombrar…", "", Action::ExRename(path.clone())).sep());
+        items.push(MenuItem::new("Eliminar…", "", Action::ExDelete(path.clone())));
+        items.push(MenuItem::new("Copiar la ruta", "", Action::CopyText(path.to_string_lossy().into_owned())).sep());
+        items.push(MenuItem::new(crate::sys::REVEAL, "", Action::Reveal(path)));
+        items
     }
 
     fn search_panel(&mut self, ui: &mut Ui, rect: Rect, lk: &Look) {
@@ -1349,6 +1358,13 @@ impl App {
                 // Una nota, con su cinta.
                 self.popup = None;
                 self.caret_screen = None;
+                // El pellizco del touchpad: el zoom de las notas (Ctrl+rueda lo lleva la nota).
+                if !modal && ui.rect_contains_pointer(ed) {
+                    if let Some(f) = self.pinch.as_mut().map(|p| p.take()).filter(|f| (f - 1.0).abs() > 0.0005) {
+                        self.settings.note_zoom = crate::preview::clamp_zoom(self.settings.note_zoom * f);
+                        self.settings_dirty = true;
+                    }
+                }
                 if self.note_ui(ui, ed, lk, editor_keys) {
                     self.focus = Focus::Editor;
                     release_focus(&ctx);
@@ -1367,15 +1383,17 @@ impl App {
                 let mut link = None;
                 // El pellizco del touchpad cambia el tamaño de lo que se ve.
                 let over = !modal && ui.rect_contains_pointer(ed);
+                // Sobre el panel de al lado, el pellizco es suyo: se le deja.
+                let over_side = other.is_some_and(|r| ui.rect_contains_pointer(r));
                 let pinch = match self.pinch.as_mut() {
-                    Some(p) => {
+                    Some(p) if !over_side => {
                         let f = p.take();
                         if over && doc.is_media() {
                             ctx.request_repaint_after(std::time::Duration::from_millis(30));
                         }
                         if over { f } else { 1.0 }
                     }
-                    None => 1.0,
+                    _ => 1.0,
                 };
                 let fs = self.settings.font_size;
                 // El menú del botón derecho del visor (copiar, seleccionar todo).
@@ -1425,16 +1443,22 @@ impl App {
                     let pv = doc.preview.as_mut().unwrap();
                     pv.find = find;
                     pv.find_ignore_case = ignore_case;
-                    // Ctrl+rueda y el pellizco: el tamaño de la letra de la vista previa.
-                    let z = if over { ui.input(|i| i.zoom_delta()) * pinch } else { 1.0 };
-                    if (z - 1.0).abs() > 0.0005 {
-                        pv.zoom = (pv.zoom * z).clamp(0.5, 3.0);
+                    // El pellizco: el tamaño de la vista previa (Ctrl+rueda y
+                    // sus botones los lleva ella).
+                    let before = pv.zoom();
+                    if (pinch - 1.0).abs() > 0.0005 {
+                        pv.set_zoom(before * pinch, ui.input(|i| i.pointer.hover_pos()));
                     }
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
                     (clicked, link) = pv.ui(ui, ed, buf.version(), || buf.text(), &base, lk, !modal, editor_keys);
                     vmenu = pv.context.take();
                     picked = pv.picked.take();
+                    // Las vistas previas que se abran luego, con el tamaño elegido.
+                    if pv.zoom() != before {
+                        self.settings.preview_zoom = pv.zoom();
+                        self.settings_dirty = true;
+                    }
                 }
                 if let Some((line, col)) = picked {
                     self.preview_picked(line, col);
@@ -2097,6 +2121,11 @@ impl App {
                 right = pdf.info();
             } else if let Some(nv) = &doc.note {
                 right = nv.stats();
+                // Con zoom, cuánto.
+                let zoom = (nv.zoom() * 100.0).round() as i32;
+                if zoom != 100 {
+                    right = format!("{right} · {zoom} %");
+                }
             } else {
                 let (line, col) = doc.buf.line_col(doc.caret.min(doc.buf.len_chars()));
                 let sel = if doc.multi() {

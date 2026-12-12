@@ -614,7 +614,8 @@ mod tests {
         let (t, all) = find(&dir.join("tests/pila_pruebas.adb"), src, &dir);
         assert_eq!(t.iter().map(|x| (x.line, x.name.as_str())).collect::<Vec<_>>(), vec![(1, "Meter y sacar"), (9, "Pila vacía")]);
         let all = all.unwrap();
-        assert!(all.contains("bin/probar"), "{all}");
+        // En Windows, «bin\probar.exe».
+        assert!(all.contains("bin/probar") || all.contains("bin\\probar.exe"), "{all}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

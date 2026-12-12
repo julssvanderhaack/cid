@@ -8,9 +8,9 @@ use crate::i18n::tr;
 use crate::media::Picture;
 use crate::theme::{alpha, mix};
 use crate::viewsel::{Piece, TPos, TextSel};
-use crate::widgets::{icon_button, mono, ui_bold, ui_font, Icon, Look};
+use crate::widgets::{mono, ui_bold, ui_font, Look};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, FontFamily, FontId, Galley, Key, Painter, Pos2, Rect, Sense, Stroke, Ui};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -827,10 +827,6 @@ pub struct PreviewState {
     zoom: f32,
     /// Lo que se estaba viendo al cambiar el tamaño, para seguir ahí.
     zoom_spot: Option<Spot>,
-    /// Se acaba de cambiar el tamaño: los botones se ven un momento (hasta
-    /// `zoom_until`) aunque el ratón no esté encima.
-    zoom_flash: bool,
-    zoom_until: f64,
     /// Dónde se dibujó la última vez, y el alto de todo el documento.
     view: Rect,
     height: f32,
@@ -921,20 +917,13 @@ struct Spot {
     off: f32,
 }
 
-/// Dónde van los botones del tamaño, abajo a la derecha (sin tapar la barra
-/// de desplazamiento): [−] [100 %] [+].
-fn zoom_rects(rect: Rect, lk: &Look) -> [Rect; 3] {
-    let h = (lk.size * 1.9).round();
-    let label_w = (lk.size * 4.2).round();
-    let (right, bottom) = (rect.right() - 20.0, rect.bottom() - 10.0);
-    let plus = Rect::from_min_max(pos2(right - h, bottom - h), pos2(right, bottom));
-    let label = Rect::from_min_max(pos2(plus.left() - label_w, plus.top()), pos2(plus.left(), bottom));
-    let minus = Rect::from_min_max(pos2(label.left() - h, plus.top()), pos2(label.left(), bottom));
-    [minus, label, plus]
-}
-
 impl PreviewState {
     /// Ir a la parte de la línea `line` del código (desde el panel Navegar).
+    /// Volver a leer el texto en el próximo fotograma (el fichero ha cambiado).
+    pub fn refresh(&mut self) {
+        self.version = None;
+    }
+
     pub fn goto_line(&mut self, line: usize) {
         self.follow = Some(line);
         self.followed = None;
@@ -968,7 +957,6 @@ impl PreviewState {
             self.zoom_spot = Some(self.spot((self.scroll - PAD_TOP + off).max(0.0), off));
         }
         self.zoom = zoom;
-        self.zoom_flash = true;
     }
 
     /// Un paso más grande (`d` > 0), más pequeño (`d` < 0) o el normal (0).
@@ -1461,8 +1449,6 @@ impl PreviewState {
             counted: (String::new(), true, None),
             zoom: 1.0,
             zoom_spot: None,
-            zoom_flash: false,
-            zoom_until: 0.0,
             view: Rect::ZERO,
             height: 0.0,
             follow: None,
@@ -1635,24 +1621,10 @@ impl PreviewState {
         if blocks_empty(&self.blocks) {
             p.text(rect.center(), Align2::CENTER_CENTER, tr("Nada que mostrar"), ui_font(lk.size), t.muted);
         }
-        // Los botones del tamaño: con el ratón encima de la vista, o un momento
-        // después de cambiarlo (con el teclado, por ejemplo).
-        let now = ui.input(|i| i.time);
-        if std::mem::take(&mut self.zoom_flash) {
-            self.zoom_until = now + 1.5;
-        }
-        let hovering = ui.rect_contains_pointer(rect);
-        let show_zoom = interactive && (hovering || now < self.zoom_until);
-        if show_zoom && !hovering {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((self.zoom_until - now).max(0.0)));
-        }
-        let zr = zoom_rects(rect, lk);
-        let pill = zr[0].union(zr[2]).expand(3.0);
-        let on_pill = show_zoom && ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| pill.contains(m));
         // Los enlaces: la mano al pasar y abrirlos al pulsar.
         let mut clicked_link = None;
         let mut over_link = None;
-        if interactive && !on_pill {
+        if interactive {
             if let Some(mouse) = resp.hover_pos() {
                 // Sobre un texto, el cursor de elegirlo.
                 if !self.sel.dragging() && pieces.iter().any(|pc| Rect::from_min_size(pc.at, pc.galley.size()).contains(mouse)) {
@@ -1677,7 +1649,7 @@ impl PreviewState {
         }
         // Elegir texto con el ratón (no en la barra de desplazamiento).
         let area = Rect::from_min_max(rect.min, pos2(rect.right() - sb, rect.bottom()));
-        let out = self.sel.interact(ui, area, interactive && resp.contains_pointer() && !on_pill, &pieces);
+        let out = self.sel.interact(ui, area, interactive && resp.contains_pointer() , &pieces);
         self.scroll += out.scroll;
         let started = out.started;
         if let Some(at) = out.menu {
@@ -1695,32 +1667,6 @@ impl PreviewState {
             let thumb = Rect::from_min_size(pos2(track.left() + 2.0, track.top() + span * self.scroll / max_scroll), vec2(sb - 4.0, th));
             ui.painter_at(track).rect_filled(thumb, 3.0, if r.hovered() || r.dragged() { t.muted } else { t.border });
         }
-        // [−] [100 %] [+]: alejar, el tamaño normal y acercar.
-        let mut zoom_clicked = false;
-        if show_zoom {
-            let rad = lk.radius.min(pill.height() * 0.5);
-            ui.painter().rect_filled(pill, rad, t.raised);
-            ui.painter().rect_stroke(pill, rad, Stroke::new(1.0, t.border), StrokeKind::Inside);
-            let id = ui.scope_id().with("preview-zoom");
-            let minus = icon_button(ui, zr[0], id.with(-1), Icon::Minimize, lk, false, false);
-            let label = ui.interact(zr[1], id.with(0), Sense::click());
-            if label.hovered() {
-                ui.painter().rect_filled(zr[1], rad, mix(t.raised, t.border, 0.6));
-            }
-            let pct = format!("{} %", (self.zoom * 100.0).round() as i32);
-            ui.painter().text(zr[1].center(), Align2::CENTER_CENTER, pct, ui_bold(lk.size * 0.95), t.fg);
-            let plus = icon_button(ui, zr[2], id.with(1), Icon::Plus, lk, false, false);
-            for (resp, d) in [(&minus, -1), (&label, 0), (&plus, 1)] {
-                if resp.clicked() {
-                    self.step_zoom(d);
-                    zoom_clicked = true;
-                    ui.ctx().request_repaint();
-                }
-            }
-            minus.on_hover_text(tr("Alejar (Ctrl+-)"));
-            label.on_hover_text(tr("Tamaño normal (Ctrl+0)"));
-            plus.on_hover_text(tr("Acercar (Ctrl++)"));
-        }
         // Un enlace a otra parte de este documento no sale de aquí.
         if let Some(url) = clicked_link.as_deref().filter(|u| u.starts_with('#')) {
             match self.anchor_y(url) {
@@ -1732,13 +1678,36 @@ impl PreviewState {
                 None => {} // se queda: lo avisa quien lo recibe
             }
         }
-        (resp.clicked() || started || zoom_clicked, clicked_link)
+        (resp.clicked() || started, clicked_link)
     }
 }
 
 fn blocks_empty(b: &[Block]) -> bool {
     b.is_empty()
 }
+
+/// Lo que cabe en pasos de un acumulado (en logaritmo), quitándolo de él.
+pub fn steps_of(acc: &mut f32) -> i32 {
+    const STEP: f32 = 0.113; // ln(1.12)
+    let mut n = 0;
+    while *acc >= STEP {
+        *acc -= STEP;
+        n += 1;
+    }
+    while *acc <= -STEP {
+        *acc += STEP;
+        n -= 1;
+    }
+    n
+}
+
+/// Repetir un paso de zoom `n` veces (con su signo).
+pub fn repeat_steps(n: i32, mut f: impl FnMut(i32)) {
+    for _ in 0..n.unsigned_abs() {
+        f(n.signum());
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1968,37 +1937,29 @@ mod tests {
         assert!((pv.scroll - 2000.0).abs() < 2.0, "{}", pv.scroll);
     }
 
-    /// Los botones de abajo a la derecha y Ctrl+rueda (o el pellizco).
     #[test]
-    fn zoom_buttons_and_wheel() {
-        use egui::{Event, Modifiers, PointerButton};
+    fn pasos_de_zoom() {
+        let mut acc = 1.3f32.ln();
+        assert_eq!(steps_of(&mut acc), 2);
+        acc += 0.9f32.ln();
+        assert_eq!(steps_of(&mut acc), 0);
+        acc += 0.8f32.ln();
+        assert_eq!(steps_of(&mut acc), -2);
+    }
+
+    /// Ctrl+rueda (o el pellizco) sobre la vista.
+    #[test]
+    fn zoom_with_wheel() {
+        use egui::Event;
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, "", "", &[]);
         let src = "# Título\n\nUn texto cualquiera.\n";
-        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
-        let [minus, label, plus] = zoom_rects(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)), &lk);
         let mut pv = PreviewState::new(false);
-        let mut t = 0.0;
-        let mut click = |pv: &mut PreviewState, at: Pos2| {
-            for events in [
-                vec![Event::PointerMoved(at)],
-                vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
-                vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
-            ] {
-                t += 0.05;
-                frame(&ctx, pv, src, t, events);
-            }
-        };
-        click(&mut pv, plus.center());
+        pv.step_zoom(1);
         assert_eq!(pv.zoom(), 1.1);
-        click(&mut pv, plus.center());
-        assert_eq!(pv.zoom(), 1.25);
-        click(&mut pv, label.center());
+        pv.step_zoom(0);
         assert_eq!(pv.zoom(), 1.0);
-        click(&mut pv, minus.center());
-        assert_eq!(pv.zoom(), 0.9);
-        // Pulsar en ellos no elige texto.
-        assert!(!pv.sel.has());
+        pv.set_zoom(0.9, None);
         // Ctrl+rueda sobre la vista.
         let mid = pos2(300.0, 300.0);
         frame(&ctx, &mut pv, src, 10.0, vec![Event::PointerMoved(mid)]);

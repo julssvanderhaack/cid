@@ -106,33 +106,16 @@ pub fn word_at(doc: &Doc, pos: usize) -> Option<(usize, usize, String)> {
     (b > a).then(|| (a, b, doc.buf.slice(a, b)))
 }
 
-/// Dónde aparece la palabra entera en el proyecto (con ripgrep).
+/// Dónde aparece la palabra entera en el proyecto (se busca aquí mismo).
 fn rg_word(root: &Path, word: &str) -> Vec<(PathBuf, usize, usize)> {
-    if !crate::sys::have("rg") {
-        // Sin ripgrep (lo normal en Windows): se busca aquí mismo.
-        let Ok(re) = regex::Regex::new(&format!(r"\b{}\b", regex::escape(word))) else { return vec![] };
-        return crate::psearch::native_grep(root, &re, 2000)
-            .lines()
-            .filter_map(|l| {
-                let mut it = l.splitn(3, ':');
-                let (file, line, body) = (it.next()?, it.next()?.parse::<usize>().ok()?, it.next()?);
-                let col = re.find(body).map(|m| m.start()).unwrap_or(0);
-                Some((root.join(file), line.saturating_sub(1), col))
-            })
-            .collect();
-    }
-    let out = crate::sys::command("rg")
-        .args(["--line-number", "--column", "--no-heading", "--color", "never", "-w", "-F", "--max-count", "200", "--", word])
-        .current_dir(root)
-        .output();
-    let Ok(out) = out else { return vec![] };
-    String::from_utf8_lossy(&out.stdout)
+    let Ok(re) = regex::Regex::new(&format!(r"\b{}\b", regex::escape(word))) else { return vec![] };
+    crate::psearch::native_grep(root, &re, 2000)
         .lines()
-        .take(2000)
         .filter_map(|l| {
-            let mut it = l.splitn(4, ':');
-            let (file, line, col) = (it.next()?, it.next()?.parse::<usize>().ok()?, it.next()?.parse::<usize>().ok()?);
-            Some((root.join(file), line.saturating_sub(1), col.saturating_sub(1)))
+            let mut it = l.splitn(3, ':');
+            let (file, line, body) = (it.next()?, it.next()?.parse::<usize>().ok()?, it.next()?);
+            let col = re.find(body).map(|m| body[..m.start()].chars().count()).unwrap_or(0);
+            Some((root.join(file), line.saturating_sub(1), col))
         })
         .collect()
 }
@@ -574,6 +557,12 @@ impl App {
         }
         if let Some((msg, sev)) = diag {
             self.code.tip = Some((at, msg, sev));
+            return;
+        }
+        // La cobertura: por qué no está cubierta del todo esta línea.
+        if let Some(note) = self.coverage_note(line).filter(|n| n.contains('\n')) {
+            self.code.tip = Some((at, note, 2));
+            self.ctx.request_repaint();
             return;
         }
         if word_at(doc, pos).is_none() {

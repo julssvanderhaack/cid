@@ -116,6 +116,19 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
         "r" => script("Rscript", format!("Rscript {file}"), None),
         "c" => compiled("gcc", format!("gcc -g -O0 -Wall -o {stem} {file} -lm")),
         "cpp" | "cc" | "cxx" | "c++" => compiled("g++", format!("g++ -std=c++20 -g -O0 -Wall -o {stem} {file}")),
+        "adb" | "ads" if crate::ada::find_gpr(path, root).is_some() => {
+            let g = crate::ada::find_gpr(path, root)?;
+            let tool = crate::ada::tool(&g);
+            let build = crate::ada::build_cmd(&g);
+            let main = crate::ada::main_for(&g, path);
+            let run = main.as_ref().map(|m| match tool {
+                crate::ada::Tool::Alire => format!("alr run {}", q(Path::new(m).file_stem().unwrap_or_default())),
+                _ => crate::ada::run_cmd(&g, m),
+            });
+            let binary = main.as_ref().map(|m| crate::ada::exe(&g, m));
+            let tool = format!("{} {}", tool.name(), g.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            Some(Plan { dir: g.dir.clone(), script: false, tool, run, debug: None, dap: None, build: build.or_else(|| Some(format!("gnatmake -gnatc {file}"))), binary })
+        }
         "adb" => compiled("gnatmake", format!("gnatmake -g -o {stem} {file}")),
         // Una especificación de Ada no se ejecuta: solo se comprueba.
         "ads" => Some(Plan { dir: dir.clone(), script: false, tool: "gnatmake".into(), run: None, debug: None, dap: None, build: Some(format!("gnatmake -gnatc {file}")), binary: None }),

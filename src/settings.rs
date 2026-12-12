@@ -86,6 +86,8 @@ pub struct Settings {
     // Claude: modelo («» el de la CLI), permisos, contexto, programa y ancho del panel.
     pub agent_model: String,
     pub agent_permission: String,
+    /// El nivel de GNATcoverage: «stmt», «stmt+decision» o «stmt+mcdc».
+    pub coverage_level: String,
     pub agent_context: bool,
     pub agent_cli: String,
     pub agent_width: f32,
@@ -173,6 +175,7 @@ impl Default for Settings {
             license: String::new(),
             agent_model: String::new(),
             agent_permission: "acceptEdits".into(),
+            coverage_level: "stmt+decision".into(),
             agent_context: true,
             agent_cli: String::new(),
             agent_width: 420.0,

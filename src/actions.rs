@@ -116,7 +116,7 @@ impl App {
 
     /// El menú de los arreglos, junto a `at`.
     pub fn show_actions(&mut self, list: Vec<CodeAction>, at: egui::Pos2) {
-        let items = list
+        let mut items: Vec<MenuItem> = list
             .iter()
             .enumerate()
             .map(|(i, a)| {
@@ -132,6 +132,12 @@ impl App {
                 MenuItem::new(&a.title, &kind, Action::RunCodeAction(i))
             })
             .collect();
+        // Y, como en VS Code, que lo arregle Claude.
+        if self.settings.agent_panel {
+            if let Some((msg, line)) = self.diag_at_caret() {
+                items.push(MenuItem::new("Arreglar con Claude", "Claude", Action::AgentAsk(crate::agent::AiAsk::FixError(msg, line))).sep());
+            }
+        }
         self.code.menu_actions = list;
         self.menu = Some(Menu::new(at, items));
     }

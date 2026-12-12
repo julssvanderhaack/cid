@@ -51,6 +51,17 @@ impl App {
             let status_h = (s * 2.0).round();
             let status = Rect::from_min_max(pos2(full.left(), full.bottom() - status_h), full.max);
             let mut main = Rect::from_min_max(full.min, pos2(full.right(), status.top()));
+            // La barra lateral, si se abre con su botón (o Ctrl+B): con los iconos.
+            if self.zen_side {
+                let rail_w = (s * 3.3).round();
+                let rail = Rect::from_min_max(main.min, pos2(main.left() + rail_w, main.bottom()));
+                let side_w = self.settings.sidebar_width.min(main.width() - rail_w - 200.0).max(120.0);
+                let side = Rect::from_min_max(pos2(rail.right(), main.top()), pos2(rail.right() + side_w, main.bottom()));
+                self.rail(ui, rail, &lk);
+                ui.painter().vline(rail.right(), rail.y_range(), Stroke::new(1.0, t.border));
+                self.side_panel(ui, side, &lk);
+                main.min.x = side.right();
+            }
             main.max.x -= agent_w;
             self.agent_rect = (agent_w > 0.0).then(|| Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())));
             { let _t = crate::prof::t("main_area"); self.main_area(ui, main, &lk); }
@@ -96,29 +107,7 @@ impl App {
         }
         { let _t = crate::prof::t("rail"); self.rail(ui, rail, &lk); }
         if self.settings.sidebar {
-            match side_tab {
-                SideTab::Explorer => { let _t = crate::prof::t("explorer"); self.explorer_panel(ui, side, &lk) }
-                SideTab::Tabs => self.tabs_panel(ui, side, &lk),
-                SideTab::Outline => self.outline_panel(ui, side, &lk),
-                SideTab::Snippets => self.snippets_panel(ui, side, &lk),
-                SideTab::Notes => self.notes_panel(ui, side, &lk),
-                SideTab::Search => self.search_panel(ui, side, &lk),
-                SideTab::Git => self.git_panel(ui, side, &lk),
-                SideTab::Tests => self.tests_panel(ui, side, &lk),
-            }
-            // El borde: se arrastra para cambiar el ancho.
-            let grip = Rect::from_min_max(pos2(side.right() - 3.0, side.top()), pos2(side.right() + 3.0, side.bottom()));
-            let r = ui.interact(grip, Id::unique("side-grip"), Sense::drag());
-            if r.hovered() || r.dragged() {
-                ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
-            if r.dragged() {
-                self.settings.sidebar_width = (self.settings.sidebar_width + r.drag_delta().x).clamp(160.0, 700.0);
-            }
-            if r.drag_stopped() {
-                self.settings.save();
-            }
-            ui.painter().vline(side.right(), side.y_range(), Stroke::new(1.0, if r.hovered() || r.dragged() { t.accent } else { t.border }));
+            self.side_panel(ui, side, &lk);
         }
         ui.painter().hline(full.x_range(), top.bottom(), Stroke::new(1.0, t.border));
         if tabs_h > 0.0 {
@@ -337,6 +326,7 @@ impl App {
             at,
             vec![
                 MenuItem::new("Nuevo archivo", "Ctrl+N", Action::NewFile),
+                MenuItem::new("Plantillas…", "", Action::Templates),
                 MenuItem::new("Ventana nueva", "Ctrl+Alt+N", Action::NewWindow),
                 MenuItem::new("Abrir archivo…", "Ctrl+O", Action::OpenFileDialog),
                 MenuItem::new("Abrir carpeta…", "Ctrl+Shift+O", Action::OpenFolderDialog),
@@ -434,8 +424,8 @@ impl App {
                 !d.is_media() && !d.temp && (d.buf.dirty() || d.path.is_none()),
                 d.buf.can_undo(),
                 d.buf.can_redo(),
-                d.previewable().is_some(),
-                d.preview.is_some(),
+                d.can_preview(),
+                if d.office { !d.reading } else { d.preview.is_some() || d.sheet.is_some() } || (d.is_tex() && self.split.view == Some(crate::split::Split::Preview)),
                 !d.is_media(),
             ),
             None => (false, false, false, false, false, false, false),
@@ -535,9 +525,12 @@ impl App {
             self.actions.push(Action::ToggleSplit);
         }
         x += 8.0;
-        // El «+» solo cuando no se ve la fila de pestañas (que ya lleva el suyo).
-        let tab_row = self.docs.len() > 1 && !(self.settings.sidebar && self.side_shown() == SideTab::Tabs);
-        if !tab_row && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
+        // El «+» solo cuando no se ve la fila de pestañas ni las de la barra
+        // lateral (que ya llevan el suyo); con la fila llena (desplazándose),
+        // el suyo deja sitio a las flechas y sale aquí.
+        let side_tabs = self.settings.sidebar && self.side_shown() == SideTab::Tabs;
+        let tab_row = self.docs.len() > 1 && !side_tabs;
+        if (!tab_row || self.tabs_overflow) && !side_tabs && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
             self.actions.push(Action::NewFile);
         }
         // El hueco se queda limpio (el fichero ya sale en su pestaña y abajo).
@@ -594,33 +587,101 @@ impl App {
         let tabs_right = bar.right() - 8.0;
 
         // Las pestañas, una por fichero, con el color de su tipo (los del tema).
-        let mut x = bar.left() + 8.0;
+        // Si no caben, no se encogen: la fila se desplaza (las flechas de los
+        // lados, la rueda o el touchpad).
         let plus_w = h;
-        let avail = (tabs_right - x - plus_w - 6.0).max(60.0);
         let n = self.docs.len();
         let font = ui_font(s);
         let bold = ui_bold(s);
-        let mut widths: Vec<f32> = self
+        let widths: Vec<f32> = self
             .docs
             .iter()
             .map(|d| (text_w(ui.painter(), &d.name, bold.clone()) + 58.0 + if d.buf.dirty() { 14.0 } else { 0.0 }).clamp(96.0, 260.0))
             .collect();
         let total: f32 = widths.iter().sum::<f32>() + 5.0 * n as f32;
-        if total > avail && n > 0 {
-            let k = (avail - 5.0 * n as f32) / (total - 5.0 * n as f32);
-            for w in widths.iter_mut() {
-                *w = (*w * k).max(34.0);
+        let full_avail = (tabs_right - bar.left() - 8.0 - plus_w - 6.0).max(60.0);
+        let overflow = total > full_avail && n > 0;
+        self.tabs_overflow = overflow;
+        let arrow_w = (h * 0.85).round();
+        let (clip, prev, next) = if overflow {
+            let prev = Rect::from_min_size(pos2(bar.left() + 6.0, y), vec2(arrow_w, h));
+            let next = Rect::from_min_size(pos2(tabs_right - arrow_w, y), vec2(arrow_w, h));
+            (Rect::from_min_max(pos2(prev.right() + 4.0, bar.top()), pos2(next.left() - 4.0, bar.bottom())), Some(prev), Some(next))
+        } else {
+            (Rect::from_min_max(pos2(bar.left() + 8.0, bar.top()), pos2(tabs_right, bar.bottom())), None, None)
+        };
+        let max_scroll = if overflow { (total - 5.0 - clip.width()).max(0.0) } else { 0.0 };
+        let starts: Vec<f32> = widths.iter().scan(0.0, |acc, w| {
+            let at = *acc;
+            *acc += w + 5.0;
+            Some(at)
+        }).collect();
+        if overflow {
+            let modal = self.menu.is_some() || self.dialog.is_some();
+            // La rueda (de arriba abajo o de lado) y el touchpad, sobre la fila.
+            if !modal && ui.rect_contains_pointer(bar) {
+                let d = ui.input(|i| i.smooth_scroll_delta());
+                let delta = if d.x.abs() > d.y.abs() { d.x } else { d.y };
+                self.tab_scroll -= delta;
             }
+            let step = (clip.width() * 0.6).max(120.0);
+            for (r, dir, icon, key) in [(prev.unwrap(), -1.0, Icon::ChevronLeft, "tab-prev"), (next.unwrap(), 1.0, Icon::ChevronRight, "tab-next")] {
+                let can = if dir < 0.0 { self.tab_scroll > 0.5 } else { self.tab_scroll < max_scroll - 0.5 };
+                let resp = ui.interact(r, Id::unique(key), if can { Sense::click() } else { Sense::hover() });
+                if can && resp.hovered() {
+                    ui.painter().rect_filled(r, lk.radius.min(h * 0.5), t.raised);
+                }
+                let col = if can { t.fg } else { mix(t.fg, t.bg, 0.65) };
+                draw_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), icon, col, col);
+                if resp.clicked() {
+                    // Hasta el principio de la pestaña siguiente (o la anterior) que no se ve entera.
+                    let target = if dir > 0.0 {
+                        starts.iter().zip(&widths).map(|(a, w)| a + w - clip.width()).find(|&e| e > self.tab_scroll + 1.0).unwrap_or(self.tab_scroll + step)
+                    } else {
+                        starts.iter().rev().copied().find(|&a| a < self.tab_scroll - 1.0).unwrap_or(0.0)
+                    };
+                    self.tab_scroll = target;
+                }
+            }
+            // La que se acaba de elegir (o abrir), a la vista.
+            let shown = self.docs.get(self.active).map(|d| d.id);
+            if shown != self.tab_revealed && self.tab_drag.is_none() {
+                self.tab_revealed = shown;
+                if let Some(i) = shown.and(Some(self.active)) {
+                    let (a, b) = (starts[i], starts[i] + widths[i]);
+                    if a < self.tab_scroll {
+                        self.tab_scroll = a;
+                    } else if b > self.tab_scroll + clip.width() {
+                        self.tab_scroll = b - clip.width();
+                    }
+                }
+            }
+            // Arrastrando una pestaña cerca de un lado, la fila se mueve.
+            if self.tab_drag.is_some() {
+                if let Some(p) = ui.input(|i| i.pointer.latest_pos()).filter(|p| bar.expand2(vec2(0.0, 14.0)).contains(*p)) {
+                    if p.x < clip.left() + 30.0 {
+                        self.tab_scroll -= 8.0;
+                    } else if p.x > clip.right() - 30.0 {
+                        self.tab_scroll += 8.0;
+                    }
+                }
+            }
+        } else {
+            self.tab_revealed = self.docs.get(self.active).map(|d| d.id);
         }
+        self.tab_scroll = self.tab_scroll.clamp(0.0, max_scroll);
+        let painter = ui.painter().with_clip_rect(clip);
         let mut rects: Vec<Rect> = Vec::with_capacity(n);
         for i in 0..n {
             let w = widths[i];
-            let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
+            let r = Rect::from_min_size(pos2(clip.left() + starts[i] - self.tab_scroll, y), vec2(w, h));
             rects.push(r);
-            x += w + 5.0;
+            if !r.intersects(clip) {
+                continue;
+            }
             let active = i == self.active;
             let dirty = self.docs[i].buf.dirty();
-            let resp = ui.interact(r, Id::unique(("tab", self.docs[i].id)), Sense::click_and_drag());
+            let resp = ui.interact(r.intersect(clip), Id::unique(("tab", self.docs[i].id)), Sense::click_and_drag());
             // Arrastrarla: cambia de sitio en la fila o, fuera de la ventana, de ventana.
             if resp.drag_started_by(egui::PointerButton::Primary) {
                 self.tab_drag = Some(self.docs[i].id);
@@ -631,22 +692,25 @@ impl App {
             let kind = self.docs[i].tab_kind();
             let color = tab_colors[kind];
             let ink = if custom[kind].is_empty() { theme_ink } else { crate::theme::ink_on(color) };
+            // `contains_pointer` y no `hovered`: encima del × la pestaña ya no
+            // está «hovered» (el × la tapa), y el × desaparecería al ir a pulsarlo.
+            let over = resp.contains_pointer();
             let (bg, fg) = if active {
                 (color, ink)
-            } else if resp.hovered() {
+            } else if over {
                 (mix(t.bg, color, 0.45), t.fg)
             } else {
                 (mix(t.bg, color, 0.24), mix(t.fg, t.bg, 0.15))
             };
-            ui.painter().rect_filled(r, lk.radius.min(h * 0.5), bg);
+            painter.rect_filled(r, lk.radius.min(h * 0.5), bg);
             let mut tx = r.left() + 12.0;
             if dirty {
-                ui.painter().circle_filled(pos2(tx + 4.0, r.center().y), 4.0, if active { ink } else { t.warn });
+                painter.circle_filled(pos2(tx + 4.0, r.center().y), 4.0, if active { ink } else { t.warn });
                 tx += 14.0;
             }
-            let close_w = if active || resp.hovered() { 26.0 } else { 8.0 };
-            let label = elide(ui.painter(), &self.docs[i].name, if active { bold.clone() } else { font.clone() }, (r.right() - close_w - tx).max(8.0));
-            ui.painter().text(pos2(tx, r.center().y), Align2::LEFT_CENTER, label, if active { bold.clone() } else { font.clone() }, fg);
+            let close_w = if active || over { 26.0 } else { 8.0 };
+            let label = elide(&painter, &self.docs[i].name, if active { bold.clone() } else { font.clone() }, (r.right() - close_w - tx).max(8.0));
+            painter.text(pos2(tx, r.center().y), Align2::LEFT_CENTER, label, if active { bold.clone() } else { font.clone() }, fg);
             if resp.clicked() {
                 self.active = i;
                 self.focus = Focus::Editor;
@@ -659,20 +723,24 @@ impl App {
             if resp.secondary_clicked() {
                 self.menu = Some(self.tab_menu(i, pos2(r.left(), bar.bottom() + 2.0)));
             }
-            if (active || resp.hovered()) && w > 60.0 {
-                let cr = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(20.0, 20.0));
+            let cr = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(20.0, 20.0));
+            if (active || over) && w > 60.0 && clip.contains_rect(cr) {
                 let c = ui.interact(cr, Id::unique(("tab-x", self.docs[i].id)), Sense::click());
                 if c.hovered() {
-                    ui.painter().rect_filled(cr, 4.0, alpha(fg, 0.22));
+                    painter.rect_filled(cr, 4.0, alpha(fg, 0.22));
                 }
-                draw_icon(ui.painter(), Rect::from_center_size(cr.center(), vec2(9.0, 9.0)), Icon::Close, fg, fg);
+                draw_icon(&painter, Rect::from_center_size(cr.center(), vec2(9.0, 9.0)), Icon::Close, fg, fg);
                 if c.clicked() {
                     self.actions.push(Action::CloseTab(i));
                 }
             }
         }
+        let x = match next {
+            Some(nr) => nr.right() + 4.0,
+            None => clip.left() + total,
+        };
         let plus = Rect::from_min_size(pos2(x + 2.0, y), vec2(plus_w, h));
-        if icon_button(ui, plus, Id::unique("tab-new"), Icon::Plus, lk, false, true).clicked() {
+        if !overflow && icon_button(ui, plus, Id::unique("tab-new"), Icon::Plus, lk, false, true).clicked() {
             self.actions.push(Action::NewFile);
         }
         self.tab_dragging(ui, bar, &rects, lk);
@@ -735,7 +803,7 @@ impl App {
         let side = (rail.width() - 10.0).round();
         let mut y = rail.top() + 8.0;
         let x = rail.left() + 5.0;
-        let shown = self.settings.sidebar;
+        let shown = if self.zen { self.zen_side } else { self.settings.sidebar };
         let current = self.side_shown();
         let code = self.is_code();
         let tabs = [
@@ -806,9 +874,10 @@ impl App {
             }
             let resp = ui.interact(r.intersect(list), Id::unique(("side-tab", self.docs[i].id)), Sense::click());
             let active = i == self.active;
+            let over = resp.contains_pointer();
             let color = tab_colors[self.docs[i].tab_kind()];
             let rad = lk.radius.min(row_h * 0.5);
-            p.rect_filled(r, rad, if active { mix(t.bg, color, 0.30) } else if resp.hovered() { mix(t.bg, color, 0.16) } else { mix(t.bg, color, 0.07) });
+            p.rect_filled(r, rad, if active { mix(t.bg, color, 0.30) } else if over { mix(t.bg, color, 0.16) } else { mix(t.bg, color, 0.07) });
             p.rect_filled(Rect::from_min_max(r.min + vec2(0.0, 3.0), pos2(r.left() + 4.0, r.bottom() - 3.0)), 2.0, color);
             let mut tx = r.left() + 14.0;
             if self.docs[i].buf.dirty() {
@@ -839,7 +908,7 @@ impl App {
                     self.menu = Some(self.tab_menu(i, at));
                 }
             }
-            if active || resp.hovered() {
+            if active || over {
                 let cr = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(20.0, 20.0));
                 let c = ui.interact(cr.intersect(list), Id::unique(("side-tab-x", self.docs[i].id)), Sense::click());
                 if c.hovered() {
@@ -1021,7 +1090,8 @@ impl App {
         let y = rect.top() + s * 1.5;
         ui.painter().text(pos2(rect.left() + 16.0, y), Align2::LEFT_CENTER, tr("Explorador"), ui_font(s), t.muted);
         let nx = fb.right() + 6.0;
-        let name = elide(ui.painter(), &root_name, ui_bold(s), (rect.right() - nx - 10.0).max(10.0));
+        let rb = Rect::from_center_size(pos2(rect.right() - 8.0 - s * 0.85, y), vec2(s * 1.7, s * 1.7));
+        let name = elide(ui.painter(), &root_name, ui_bold(s), (rb.left() - nx - 6.0).max(10.0));
         ui.painter().text(pos2(nx, y), Align2::LEFT_CENTER, name, ui_bold(s), t.blue);
         let top = rect.top() + s * 2.9;
         let fr = icon_button(ui, fb, Id::unique("explorer-chdir"), Icon::Folder, lk, false, true);
@@ -1039,10 +1109,16 @@ impl App {
                 items.push(MenuItem::new("Subir a la carpeta de arriba", "", Action::OpenFolder(parent.to_path_buf())).sep());
             }
             let hidden = if self.settings.show_hidden { "Ocultar los archivos ocultos" } else { "Ver los archivos ocultos" };
-            items.push(MenuItem::new(hidden, "", Action::ToggleHidden).sep());
+            items.push(MenuItem::new("Volver a leer la carpeta", "", Action::RefreshExplorer).sep());
+            items.push(MenuItem::new(hidden, "", Action::ToggleHidden));
             self.menu = Some(Menu::new(fb.left_bottom() + vec2(0.0, 2.0), items));
         }
         fr.on_hover_text(tr("Cambiar de carpeta"));
+        let rr = icon_button(ui, rb, Id::unique("explorer-refresh"), Icon::Refresh, lk, false, true);
+        if rr.clicked() {
+            self.actions.push(Action::RefreshExplorer);
+        }
+        rr.on_hover_text(tr("Volver a leer la carpeta"));
         let list = Rect::from_min_max(pos2(rect.left(), top), rect.max);
         self.explorer.hidden = self.settings.show_hidden;
         let rows = self.explorer.rows();
@@ -1092,8 +1168,12 @@ impl App {
             } else {
                 (ui_font(s), if hidden { t.muted } else { mix(t.fg, t.muted, 0.25) })
             };
-            let name = elide(&p, &row.entry.name, font.clone(), (r.right() - x - 22.0).max(10.0));
-            p.text(pos2(x + 18.0, r.center().y), Align2::LEFT_CENTER, name, font, color);
+            // Su icono: la carpeta, o el del tipo de fichero.
+            let isz = (s * 1.05).round();
+            crate::fileicons::draw(&p, Rect::from_center_size(pos2(x + 18.0 + isz * 0.5, r.center().y), vec2(isz, isz)), &row.entry.name, row.entry.dir, row.open, &t);
+            let nx = x + 18.0 + isz + 7.0;
+            let name = elide(&p, &row.entry.name, font.clone(), (r.right() - nx - 4.0).max(10.0));
+            p.text(pos2(nx, r.center().y), Align2::LEFT_CENTER, name, font, color);
             if resp.clicked() {
                 self.explorer.selected = Some(row.entry.path.clone());
                 if row.entry.dir {
@@ -1137,6 +1217,9 @@ impl App {
         items.push(MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(parent)));
         items.push(MenuItem::new("Renombrar…", "", Action::ExRename(path.clone())).sep());
         items.push(MenuItem::new("Eliminar…", "", Action::ExDelete(path.clone())));
+        if !dir && self.settings.agent_panel {
+            items.push(MenuItem::new("Añadir a la conversación con Claude", "", Action::AgentAttach(path.clone())).sep());
+        }
         items.push(MenuItem::new("Copiar la ruta", "", Action::CopyText(path.to_string_lossy().into_owned())).sep());
         items.push(MenuItem::new(crate::sys::REVEAL, "", Action::Reveal(path)));
         items
@@ -1205,8 +1288,10 @@ impl App {
         ui.painter().text(pos2(x + 2.0 * (bw + 6.0) + 10.0, y + bw * 0.4), Align2::LEFT_CENTER, count, ui_font(s), t.muted);
         y += bw * 0.8 + 10.0;
 
-        // Reemplazar.
+        // Reemplazar (no en un Word, que es de solo lectura).
+        let office = self.doc().is_some_and(|d| d.office);
         let rid = Id::unique("search-replace");
+        if !office {
         let resp = field(ui, Rect::from_min_size(pos2(x, y), vec2(w, fh)), rid, &mut self.search.replace, "Reemplazar por (Ctrl+H)", lk, false);
         if self.search.focus == 2 {
             self.search.focus = 0;
@@ -1233,6 +1318,8 @@ impl App {
             self.replace_all();
         }
         y += bh + 8.0;
+        }
+        let bh = (s * 2.3).round();
         let mut ignore = self.settings.ignore_case;
         if checkbox(ui, pos2(x, y), bh, Id::unique("search-case"), "Ignorar mayúsculas", &mut ignore, lk).0 {
             self.settings.ignore_case = ignore;
@@ -1264,7 +1351,7 @@ impl App {
         let scroll = self.search.scroll;
         let p = ui.painter_at(list);
         let first = (scroll / row_h) as usize;
-        let in_note = self.docs.get(self.active).is_some_and(|d| d.note.is_some());
+        let in_note = self.docs.get(self.active).is_some_and(|d| d.note.is_some() || d.office);
         let num_w = if in_note { 8.0 } else { s * 3.4 };
         let mut pick = None;
         if let Some(doc) = self.docs.get(self.active) {
@@ -1282,9 +1369,18 @@ impl App {
                 let text = match self.search.spots.get(m.line).filter(|_| doc.note.is_some()) {
                     Some((_, text)) => text.clone(),
                     None => {
-                        p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, m.line + 1, ui_font(s), t.muted);
+                        if !doc.office {
+                            p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, m.line + 1, ui_font(s), t.muted);
+                        }
                         doc.buf.line_text(m.line).to_string()
                     }
+                };
+                // En un Word, la línea como se lee (sin las etiquetas del HTML).
+                let (text, m) = if doc.office {
+                    let (v, a, b) = crate::office::visible(&text, m.start, m.end);
+                    (v, crate::search::Match { start: a, end: b, ..m })
+                } else {
+                    (text, m)
                 };
                 // El texto desde un poco antes de lo encontrado, que va resaltado.
                 let chars: Vec<char> = text.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
@@ -1348,20 +1444,21 @@ impl App {
         } else {
             self.active = self.active.min(self.docs.len() - 1);
             // Las pestañas de paso (una versión antigua...) son de solo lectura.
-            for d in self.docs.iter_mut().filter(|d| d.temp && d.diff.is_none()) {
+            for d in self.docs.iter_mut().filter(|d| (d.temp || d.office) && d.diff.is_none()) {
                 while d.buf.dirty() && d.buf.can_undo() {
                     d.undo();
                 }
             }
-            let viewing = self.docs[self.active].is_media() || self.docs[self.active].preview.is_some();
+            let viewing = self.docs[self.active].is_media() || self.docs[self.active].preview.is_some() || self.docs[self.active].sheet.is_some();
             if self.docs[self.active].note.is_some() {
                 // Una nota, con su cinta.
                 self.popup = None;
                 self.caret_screen = None;
-                // El pellizco del touchpad: el zoom de las notas (Ctrl+rueda lo lleva la nota).
+                // El pellizco del touchpad: el zoom de las notas, a pasos (Ctrl+rueda lo lleva la nota).
                 if !modal && ui.rect_contains_pointer(ed) {
-                    if let Some(f) = self.pinch.as_mut().map(|p| p.take()).filter(|f| (f - 1.0).abs() > 0.0005) {
-                        self.settings.note_zoom = crate::preview::clamp_zoom(self.settings.note_zoom * f);
+                    if let Some(n) = self.pinch.as_mut().map(|p| p.steps()).filter(|n| *n != 0) {
+                        let z = &mut self.settings.note_zoom;
+                        crate::preview::repeat_steps(n, |d| *z = crate::preview::zoom_step(crate::preview::clamp_zoom(*z), d));
                         self.settings_dirty = true;
                     }
                 }
@@ -1385,15 +1482,13 @@ impl App {
                 let over = !modal && ui.rect_contains_pointer(ed);
                 // Sobre el panel de al lado, el pellizco es suyo: se le deja.
                 let over_side = other.is_some_and(|r| ui.rect_contains_pointer(r));
-                let pinch = match self.pinch.as_mut() {
+                // A pasos, como los botones − y + de la barra de abajo.
+                let steps = match self.pinch.as_mut() {
                     Some(p) if !over_side => {
-                        let f = p.take();
-                        if over && doc.is_media() {
-                            ctx.request_repaint_after(std::time::Duration::from_millis(30));
-                        }
-                        if over { f } else { 1.0 }
+                        let n = p.steps();
+                        if over { n } else { 0 }
                     }
-                    _ => 1.0,
+                    _ => 0,
                 };
                 let fs = self.settings.font_size;
                 // El menú del botón derecho del visor (copiar, seleccionar todo).
@@ -1408,7 +1503,8 @@ impl App {
                         self.actions.push(a);
                     }
                 } else if let Some(img) = doc.image.as_mut() {
-                    clicked = img.ui(ui, ed, lk, !modal, pinch);
+                    crate::preview::repeat_steps(steps, |d| img.step_zoom(d));
+                    clicked = img.ui(ui, ed, lk, !modal, 1.0);
                     vmenu = img.context.take();
                     // Ctrl+C: la imagen, al portapapeles.
                     if editor_keys && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
@@ -1416,12 +1512,25 @@ impl App {
                             self.actions.push(Action::CopyImage(p));
                         }
                     }
+                } else if let Some(sh) = doc.sheet.as_mut() {
+                    // Un CSV visto como tabla: si el texto ha cambiado, la tabla también.
+                    if sh.csv && sh.version != doc.buf.version() {
+                        sh.set_csv(&doc.buf.text(), doc.buf.version());
+                    }
+                    crate::preview::repeat_steps(steps, |d| sh.step_zoom(d));
+                    clicked = sh.ui(ui, ed, lk, !modal, editor_keys);
+                    vmenu = sh.context.take();
                 } else if let Some(pdf) = doc.pdf.as_mut() {
-                    if (pinch - 1.0).abs() > 0.0005 {
-                        pdf.set_zoom(pdf.zoom * pinch);
+                    if steps != 0 {
+                        pdf.set_zoom(pdf.zoom * 1.15f32.powi(steps));
                     }
                     clicked = pdf.ui(ui, ed, lk, !modal, editor_keys);
                     vmenu = pdf.context.take();
+                } else if doc.office && doc.pages_rx.is_some() && !doc.reading {
+                    // Mientras se reparte en páginas (la primera vez tarda un poco).
+                    let p = ui.painter_at(ed);
+                    p.rect_filled(ed, 0.0, lk.t.bg);
+                    p.text(ed.center(), egui::Align2::CENTER_CENTER, tr("Preparando las páginas…"), crate::widgets::ui_font(lk.size), lk.t.muted);
                 } else if doc.preview.is_some() {
                     // Deshacer y rehacer también valen aquí; copiar (Ctrl+C) y
                     // seleccionar todo (Ctrl+A) son de lo que se ve: los lleva la vista.
@@ -1446,9 +1555,7 @@ impl App {
                     // El pellizco: el tamaño de la vista previa (Ctrl+rueda y
                     // sus botones los lleva ella).
                     let before = pv.zoom();
-                    if (pinch - 1.0).abs() > 0.0005 {
-                        pv.set_zoom(before * pinch, ui.input(|i| i.pointer.hover_pos()));
-                    }
+                    crate::preview::repeat_steps(steps, |d| pv.step_zoom(d));
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
                     (clicked, link) = pv.ui(ui, ed, buf.version(), || buf.text(), &base, lk, !modal, editor_keys);
@@ -1474,6 +1581,13 @@ impl App {
                     self.actions.push(Action::OpenLink(url));
                 }
             } else {
+            // El pellizco sobre el texto: la letra, punto a punto (como Ctrl++ / Ctrl+-).
+            if !modal && ui.rect_contains_pointer(ed) && !other.is_some_and(|r| ui.rect_contains_pointer(r)) {
+                if let Some(n) = self.pinch.as_mut().map(|p| p.steps()).filter(|n| *n != 0) {
+                    self.settings.font_size = (self.settings.font_size + n as f32).clamp(8.0, 40.0);
+                    self.settings_dirty = true;
+                }
+            }
             self.docs[self.active].auto_pairs = self.settings.auto_pairs;
             if editor_keys {
                 let events = ctx.input(|i| i.events.clone());
@@ -1489,6 +1603,8 @@ impl App {
                 let page = self.page;
                 let mut typed = false;
                 let mut other = false;
+                // La sugerencia se ha dejado de lado (→, Intro): que no vuelva a salir ya.
+                let mut dismissed = false;
                 for ev in &events {
                     if self.popup.is_some() {
                         if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
@@ -1502,9 +1618,12 @@ impl App {
                                     self.popup.as_mut().unwrap().step(-1);
                                     continue;
                                 }
-                                Key::Enter if plain => {
-                                    self.accept_completion();
-                                    continue;
+                                // La sugerencia solo se pone con Tab: Intro y →
+                                // la cierran y hacen lo de siempre (una línea
+                                // nueva, mover el cursor).
+                                Key::Enter | Key::ArrowRight => {
+                                    self.popup = None;
+                                    dismissed = true;
                                 }
                                 Key::Escape => {
                                     self.popup = None;
@@ -1564,7 +1683,10 @@ impl App {
                 }
                 if typed {
                     { let _t = crate::prof::t("signature_tick"); self.signature_tick(); }
-                    { let _t = crate::prof::t("update_completion"); self.update_completion(&ctx, false); }
+                    if !dismissed {
+                        let _t = crate::prof::t("update_completion");
+                        self.update_completion(&ctx, false);
+                    }
                 } else if other {
                     self.popup = None;
                 }
@@ -1575,6 +1697,7 @@ impl App {
             let show_matches = self.search_active();
             let hints = self.eol_hints();
             let test_marks = self.test_marks();
+            let cov_marks = self.coverage_marks();
             let cx = EdCx {
                 theme: &t,
                 syn: &self.syn,
@@ -1604,6 +1727,7 @@ impl App {
                 hints: &hints,
                 rainbow: self.settings.rainbow,
                 tests: &test_marks,
+                coverage: &cov_marks,
             };
             let doc = &mut self.docs[self.active];
             let out = { let _t = crate::prof::t("editor_ui"); editor_ui(ui, ed, doc, &cx) };
@@ -1669,6 +1793,23 @@ impl App {
                         MenuItem::new("Comparar…", "", Action::Compare),
                         MenuItem::new("Punto de parada", "F9", Action::ToggleBreakpoint(None)).enabled(d.path.is_some()),
                     ];
+                // Claude: preguntar por lo elegido (o por el fichero).
+                if self.settings.agent_panel {
+                    use crate::agent::AiAsk;
+                    let mut ai = Vec::new();
+                    if let Some((msg, line)) = self.diag_at_caret() {
+                        ai.push(MenuItem::new("Arreglar este error con Claude", "", Action::AgentAsk(AiAsk::FixError(msg, line))));
+                    }
+                    let add = if sel { "Añadir lo elegido a la conversación" } else { "Añadir esta línea a la conversación" };
+                    ai.push(MenuItem::new(add, "Alt+K", Action::AgentAsk(AiAsk::Add)));
+                    ai.push(MenuItem::new("Explicar", "", Action::AgentAsk(AiAsk::Explain)).sep());
+                    ai.push(MenuItem::new("Arreglar", "", Action::AgentAsk(AiAsk::Fix)));
+                    ai.push(MenuItem::new("Mejorar", "", Action::AgentAsk(AiAsk::Improve)));
+                    ai.push(MenuItem::new("Escribir pruebas", "", Action::AgentAsk(AiAsk::Tests)));
+                    let title = if sel { "Preguntar a Claude por esto" } else { "Preguntar a Claude por el fichero" };
+                    rest.insert(0, MenuItem::sub(title, ai));
+                    rest[1].sep = true;
+                }
                 if !test_marks.is_empty() {
                     rest.push(MenuItem::new("Ejecutar esta prueba", "", Action::RunTest(None)).sep());
                     rest.push(MenuItem::new("Ejecutar las pruebas del fichero", "", Action::RunFileTests));
@@ -2029,6 +2170,34 @@ impl App {
 
     // ---- la línea de estado ----
 
+    /// El panel de la barra lateral que toque, con su borde para cambiar el ancho.
+    fn side_panel(&mut self, ui: &mut Ui, side: Rect, lk: &Look) {
+        let t = lk.t.clone();
+        match self.side_shown() {
+            SideTab::Explorer => { let _t = crate::prof::t("explorer"); self.explorer_panel(ui, side, lk) }
+            SideTab::Tabs => self.tabs_panel(ui, side, lk),
+            SideTab::Outline => self.outline_panel(ui, side, lk),
+            SideTab::Snippets => self.snippets_panel(ui, side, lk),
+            SideTab::Notes => self.notes_panel(ui, side, lk),
+            SideTab::Search => self.search_panel(ui, side, lk),
+            SideTab::Git => self.git_panel(ui, side, lk),
+            SideTab::Tests => self.tests_panel(ui, side, lk),
+        }
+        // El borde: se arrastra para cambiar el ancho.
+        let grip = Rect::from_min_max(pos2(side.right() - 3.0, side.top()), pos2(side.right() + 3.0, side.bottom()));
+        let r = ui.interact(grip, Id::unique("side-grip"), Sense::drag());
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if r.dragged() {
+            self.settings.sidebar_width = (self.settings.sidebar_width + r.drag_delta().x).clamp(160.0, 700.0);
+        }
+        if r.drag_stopped() {
+            self.settings.save();
+        }
+        ui.painter().vline(side.right(), side.y_range(), Stroke::new(1.0, if r.hovered() || r.dragged() { t.accent } else { t.border }));
+    }
+
     fn status_bar(&mut self, ui: &mut Ui, bar: Rect, lk: &Look) {
         let t = &lk.t;
         let s = lk.size;
@@ -2041,7 +2210,7 @@ impl App {
         let mut problems = (0usize, 0usize);
         // A la izquierda del todo, el botón de la barra lateral.
         let sb = Rect::from_min_max(pos2(bar.left() + 4.0, bar.top() + 3.0), pos2(bar.left() + 4.0 + bar.height() * 1.25, bar.bottom() - 2.0));
-        let resp = icon_button(ui, sb, Id::unique("status-sidebar"), Icon::Sidebar, lk, self.settings.sidebar, true);
+        let resp = icon_button(ui, sb, Id::unique("status-sidebar"), Icon::Sidebar, lk, if self.zen { self.zen_side } else { self.settings.sidebar }, true);
         if resp.clicked() {
             self.actions.push(Action::ToggleSidebar);
         }
@@ -2096,7 +2265,7 @@ impl App {
                 }
             } else if doc.diff.is_some() {
                 "Comparación"
-            } else if doc.is_media() || doc.temp {
+            } else if doc.is_media() || doc.temp || doc.office {
                 "Solo lectura"
             } else if doc.preview.is_some() {
                 "Vista previa"
@@ -2115,17 +2284,11 @@ impl App {
             if let Some(dv) = &doc.diff {
                 right = if dv.same() { tr("Son iguales").into_owned() } else { tr(&format!("{} añadidas · {} borradas · {} cambiadas", dv.added, dv.deleted, dv.changed)).into_owned() };
             } else if let Some(img) = &doc.image {
-                let zoom = img.zoom_percent().map(|z| format!(" · {z} %")).unwrap_or_else(|| format!(" · {}", tr("ajustada")));
-                right = if img.info().is_empty() { String::new() } else { format!("{}{zoom}", img.info()) };
+                right = img.info().to_string();
             } else if let Some(pdf) = &doc.pdf {
                 right = pdf.info();
             } else if let Some(nv) = &doc.note {
                 right = nv.stats();
-                // Con zoom, cuánto.
-                let zoom = (nv.zoom() * 100.0).round() as i32;
-                if zoom != 100 {
-                    right = format!("{right} · {zoom} %");
-                }
             } else {
                 let (line, col) = doc.buf.line_col(doc.caret.min(doc.buf.len_chars()));
                 let sel = if doc.multi() {
@@ -2179,6 +2342,48 @@ impl App {
                 resp.on_hover_text(tr(&format!("{} (Ctrl+Shift+A) · clic derecho: cambiar de agente", self.agent.name())));
             }
             right_edge = r.left() - 10.0;
+        }
+        // El zoom de lo que se ve (letra, vista previa, nota, imagen o PDF):
+        // [−] [100 %] [+], a la izquierda del agente.
+        if let Some(pct) = self.zoom_label() {
+            let h = bar.height() - 5.0;
+            let lw = text_w(&p, &pct, ui_font(s)).max(text_w(&p, "100 %", ui_font(s))) + 12.0;
+            let plus = Rect::from_min_max(pos2(right_edge - h, bar.top() + 3.0), pos2(right_edge, bar.bottom() - 2.0));
+            let label = Rect::from_min_max(pos2(plus.left() - lw, plus.top()), pos2(plus.left(), plus.bottom()));
+            let minus = Rect::from_min_max(pos2(label.left() - h, plus.top()), pos2(label.left(), plus.bottom()));
+            let rm = icon_button(ui, minus, Id::unique("status-zoom-out"), Icon::Minimize, lk, false, true);
+            let rl = ui.interact(label, Id::unique("status-zoom-0"), Sense::click());
+            if rl.hovered() {
+                p.rect_filled(label, lk.radius.min(label.height() * 0.5), t.raised);
+            }
+            p.text(label.center(), Align2::CENTER_CENTER, &pct, ui_font(s), t.fg);
+            let rp = icon_button(ui, plus, Id::unique("status-zoom-in"), Icon::Plus, lk, false, true);
+            for (resp, d) in [(&rm, -1), (&rl, 0), (&rp, 1)] {
+                if resp.clicked() {
+                    self.actions.push(Action::Zoom(d));
+                }
+            }
+            rm.on_hover_text(tr("Alejar (Ctrl+-)"));
+            rl.on_hover_text(tr("Tamaño normal (Ctrl+0)"));
+            rp.on_hover_text(tr("Acercar (Ctrl++)"));
+            right_edge = minus.left() - 8.0;
+            // En un PDF: la página entera y dos páginas a la vez.
+            if let Some(two) = self.doc().and_then(|d| d.pdf.as_ref()).map(|pdf| pdf.two) {
+                let fit = Rect::from_min_max(pos2(right_edge - h, plus.top()), pos2(right_edge, plus.bottom()));
+                let pair = fit.translate(vec2(-(h + 3.0), 0.0));
+                let rf = icon_button(ui, fit, Id::unique("status-pdf-fit"), Icon::FitPage, lk, false, true);
+                let rt = icon_button(ui, pair, Id::unique("status-pdf-two"), Icon::TwoPages, lk, two, true);
+                if rf.clicked() {
+                    self.actions.push(Action::PdfFitPage);
+                }
+                if rt.clicked() {
+                    self.actions.push(Action::PdfTwoPages);
+                }
+                rf.on_hover_text(tr(if two { "Ver las dos páginas enteras" } else { "Ver la página entera" }));
+                rt.on_hover_text(tr(if two { "Una página cada vez" } else { "Dos páginas, una al lado de la otra" }));
+                right_edge = pair.left() - 8.0;
+            }
+            right_edge -= 4.0;
         }
         // Luego el lenguaje: se pulsa para cambiarlo.
         if let Some(name) = lang {

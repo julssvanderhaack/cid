@@ -446,6 +446,7 @@ impl App {
             let errors = self.output.lines.iter().filter(|l| !file_refs(l).is_empty()).count();
             let next = self.after_task.take();
             self.tests_finished(code);
+            self.coverage_finished();
             if code == Some(0) {
                 if let Some(a) = next {
                     self.actions.push(a);

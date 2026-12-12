@@ -45,7 +45,7 @@ impl App {
         if let Some(o) = other {
             self.split.view = Some(Split::Doc(o));
             self.split.right = false;
-        } else if doc.previewable().is_some() {
+        } else if doc.can_preview() {
             self.split.view = Some(Split::Preview);
         } else {
             self.say("Abre otro fichero para verlo al lado", true);
@@ -65,7 +65,7 @@ impl App {
         if self.split.view == Some(Split::Preview) {
             self.split.view = None;
             self.split.preview = None;
-        } else if self.doc().is_some_and(|d| d.previewable().is_some()) {
+        } else if self.doc().is_some_and(|d| d.can_preview()) {
             self.split.view = Some(Split::Preview);
         }
     }
@@ -174,14 +174,19 @@ impl App {
             Split::Preview => true,
             Split::Doc(id) => self.docs.iter().find(|d| d.id == id).is_some_and(|d| d.preview.is_some() && !d.is_media()),
         };
-        let pinch = match self.pinch.as_mut() {
-            Some(p) if over && previewing => p.take(),
-            _ => 1.0,
+        let steps = match self.pinch.as_mut() {
+            Some(p) if over && previewing => p.steps(),
+            _ => 0,
         };
         let mut zoomed = None;
         ui.push_id("other-pane", |ui| match view {
             Split::Preview => {
                 let Some(doc) = self.docs.get(self.active) else { return };
+                // LaTeX: compilado, en el visor de PDF.
+                if doc.is_tex() {
+                    side_used = self.tex_preview_ui(ui, rect, lk, !modal, steps);
+                    return;
+                }
                 let Some(html) = doc.previewable() else {
                     ui.painter().rect_filled(rect, 0.0, lk.t.surface);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Este fichero no tiene vista previa"), ui_font(lk.size), lk.t.muted);
@@ -205,9 +210,7 @@ impl App {
                     pv.find = find;
                     pv.find_ignore_case = ignore_case;
                     let before = pv.zoom();
-                    if (pinch - 1.0).abs() > 0.0005 {
-                        pv.set_zoom(before * pinch, ui.input(|i| i.pointer.hover_pos()));
-                    }
+                    crate::preview::repeat_steps(steps, |d| pv.step_zoom(d));
                     (side_used, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
                     if pv.zoom() != before {
@@ -232,9 +235,7 @@ impl App {
                     let base = doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or(root);
                     let buf = &doc.buf;
                     let before = pv.zoom();
-                    if (pinch - 1.0).abs() > 0.0005 {
-                        pv.set_zoom(before * pinch, ui.input(|i| i.pointer.hover_pos()));
-                    }
+                    crate::preview::repeat_steps(steps, |d| pv.step_zoom(d));
                     (clicked, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
                     if pv.zoom() != before {
@@ -249,6 +250,7 @@ impl App {
                         hints: &[],
                         rainbow: self.settings.rainbow,
                         tests: &[],
+                        coverage: &[],
                         theme: &lk.t,
                         syn: &self.syn,
                         font_size: fs,

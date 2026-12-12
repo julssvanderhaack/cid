@@ -6,6 +6,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agenda;
+mod ada;
 mod agent;
 mod agents;
 mod app;
@@ -16,6 +17,7 @@ mod cliphist;
 mod code;
 mod complete;
 mod dialogs;
+mod coverage;
 mod debug;
 mod decor;
 mod crumbs;
@@ -31,7 +33,9 @@ mod filedrop;
 #[path = "nowayland.rs"]
 mod filedrop;
 mod files;
+mod fileicons;
 mod fold;
+mod gallery;
 mod fonts;
 mod fsutil;
 #[cfg(all(unix, not(target_os = "macos"), feature = "wayland"))]
@@ -41,6 +45,8 @@ mod gestures;
 mod gestures;
 mod procs;
 mod keys;
+mod pdf;
+mod latex;
 mod launch;
 mod prof;
 mod tags;
@@ -56,16 +62,19 @@ mod index;
 mod logo;
 mod lsp;
 mod notes;
+mod office;
 mod media;
 mod palette;
 mod preview;
 mod print;
 mod psearch;
 mod remote;
+mod review;
 mod rich;
 mod search;
 mod session;
 mod settings;
+mod sheet;
 mod snippets;
 mod spell;
 mod split;
@@ -518,6 +527,11 @@ fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> (bool, Vec<std::pa
 }
 
 fn main() -> eframe::Result {
+    // Lo que hace Cid después de medir la cobertura (sin abrir ventana).
+    let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if raw.first().is_some_and(|a| a == "--cid-cobertura") {
+        std::process::exit(coverage::helper(&raw[1..]));
+    }
     // Un solo Cid (si se compila con la característica `una-instancia`).
     let (new, args) = cli(std::env::args_os().skip(1));
     let single = cfg!(feature = "una-instancia") && std::env::var_os("CID_NEW_INSTANCE").is_none() && !new;

@@ -1,7 +1,9 @@
 //! Ejecutar las pruebas desde el editor: cada prueba del fichero lleva un ▶
 //! al final de su línea (Rust `#[test]`, pytest `def test_…`, Go
 //! `func TestX`, y `test(…)` / `it(…)` de JavaScript y TypeScript); al
-//! acabar, se queda con ✓ o ✗. También «las pruebas del fichero», el panel
+//! acabar, se queda con ✓ o ✗. En Ada, las de AUnit (`Register_Routine`,
+//! `Test_Caller.Create`): se ejecuta el programa de pruebas del proyecto
+//! `.gpr` y se lee lo que dice de cada una («OK …», «FAIL …»). También «las pruebas del fichero», el panel
 //! de las del proyecto entero (testpanel.rs) y crear las pruebas de un fichero.
 
 use crate::app::App;
@@ -38,7 +40,9 @@ pub struct Tests {
     /// Las de todo el proyecto (el panel Pruebas), de qué carpeta, y la búsqueda en marcha.
     pub project: Vec<FileTests>,
     pub scanned: Option<PathBuf>,
-    pub scan_rx: Option<Receiver<Vec<FileTests>>>,
+    pub scan_rx: Option<Receiver<(Vec<FileTests>, Vec<PathBuf>)>>,
+    /// Los proyectos de Ada (`.gpr`) de la carpeta, para la cobertura.
+    pub gprs: Vec<PathBuf>,
     /// Los ficheros plegados en el panel, y lo que se filtra.
     pub collapsed: HashSet<PathBuf>,
     pub filter: String,
@@ -49,16 +53,19 @@ fn may_have_tests(path: &Path) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "rs" | "py" => true,
+        "rs" | "py" | "adb" => true,
         "go" => name.ends_with("_test.go"),
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "mts" => name.contains(".test.") || name.contains(".spec."),
         _ => false,
     }
 }
 
-/// Las pruebas de todo el proyecto, por fichero (ordenados por ruta).
-pub fn scan_project(root: &Path) -> Vec<FileTests> {
-    let mut files: Vec<PathBuf> = crate::index::project_files(root).into_iter().filter(|p| may_have_tests(p)).collect();
+/// Las pruebas de todo el proyecto, por fichero (ordenados por ruta), y sus
+/// proyectos de Ada.
+pub fn scan_project(root: &Path) -> (Vec<FileTests>, Vec<PathBuf>) {
+    let all = crate::index::project_files(root);
+    let gprs = crate::ada::project_gprs(&all);
+    let mut files: Vec<PathBuf> = all.into_iter().filter(|p| may_have_tests(p)).collect();
     files.sort();
     let mut out = Vec::new();
     for path in files {
@@ -71,7 +78,7 @@ pub fn scan_project(root: &Path) -> Vec<FileTests> {
             out.push(FileTests { path, items, all });
         }
     }
-    out
+    (out, gprs)
 }
 
 /// Varias órdenes, una tras otra pase lo que pase con la anterior; con `sh`,
@@ -301,6 +308,35 @@ pub fn find(path: &Path, text: &str, root: &Path) -> (Vec<TestItem>, Option<Stri
             }
             (out, Some(runner(None)))
         }
+        "adb" => {
+            if !(text.contains("Register_Routine") || text.contains("Test_Caller")) {
+                return (vec![], None);
+            }
+            let Some(g) = crate::ada::find_gpr(path, root) else { return (vec![], None) };
+            let Some(cmd) = crate::ada::build_and_run_all(&g) else { return (vec![], None) };
+            let line_of = |byte: usize| text[..byte].matches('\n').count();
+            // La línea de la prueba: donde está su procedimiento, o donde se registra.
+            let proc_line = |routine: &str, at: usize| -> usize {
+                let short = routine.rsplit('.').next().unwrap_or(routine);
+                regex::Regex::new(&format!(r"(?im)^[ \t]*procedure[ \t]+{}\b", regex::escape(short)))
+                    .ok()
+                    .and_then(|re| re.find(text))
+                    .map(|m| line_of(m.start()))
+                    .unwrap_or_else(|| line_of(at))
+            };
+            let acc = r"'(?:Unrestricted_|Unchecked_)?Access";
+            let reg = regex::Regex::new(&format!(r#"(?is)Register_Routine\s*\(\s*[\w.]+\s*,\s*([\w.]+){acc}\s*,\s*"([^"]*)""#)).unwrap();
+            for c in reg.captures_iter(text) {
+                out.push(TestItem { line: proc_line(&c[1], c.get(0).unwrap().start()), name: c[2].to_string(), cmd: cmd.clone() });
+            }
+            let caller = regex::Regex::new(&format!(r#"(?is)\bCreate\s*\(\s*"([^"]*)"\s*,\s*([\w.]+){acc}"#)).unwrap();
+            for c in caller.captures_iter(text) {
+                out.push(TestItem { line: proc_line(&c[2], c.get(0).unwrap().start()), name: c[1].to_string(), cmd: cmd.clone() });
+            }
+            out.sort_by_key(|t| t.line);
+            let all = (!out.is_empty()).then_some(cmd);
+            (out, all)
+        }
         _ => (vec![], None),
     }
 }
@@ -327,6 +363,12 @@ pub fn parse_results(lines: &[String]) -> Vec<(String, bool)> {
                     _ => rest,
                 };
                 out.push((name.trim().to_string(), ok));
+            }
+        }
+        // AUnit: «OK Caso : Prueba», «FAIL Caso : Prueba», «ERROR …».
+        for (k, ok) in [("OK ", true), ("FAIL ", false), ("ERROR ", false)] {
+            if let Some(rest) = l.strip_prefix(k) {
+                out.push((rest.trim().to_string(), ok));
             }
         }
         // go: «--- PASS: TestX (0.00s)».
@@ -418,7 +460,7 @@ impl App {
         let found = parse_results(&self.output.lines);
         let single = which.len() == 1;
         for (path, n) in which {
-            let r = found.iter().find(|(f, _)| *f == n || f.ends_with(&format!("::{n}"))).map(|x| x.1);
+            let r = found.iter().find(|(f, _)| *f == n || f.ends_with(&format!("::{n}")) || f.ends_with(&format!(" : {n}"))).map(|x| x.1);
             // Sin línea propia en la salida: lo dice el código (si era solo una).
             let r = r.or_else(|| single.then_some(code == Some(0)));
             match r {
@@ -558,6 +600,22 @@ mod tests {
         assert!(r.contains(&("TestCosa::test_dos".into(), true)));
         assert!(r.contains(&("falla a propósito".into(), false)));
         assert!(r.contains(&("suma".into(), true)));
+        let aunit: Vec<String> = ["OK Pilas : Meter y sacar", "FAIL Pilas : Pila vacía", "    se esperaba 0"].iter().map(|s| s.to_string()).collect();
+        let r = parse_results(&aunit);
+        assert_eq!(r, vec![("Pilas : Meter y sacar".into(), true), ("Pilas : Pila vacía".into(), false)]);
+    }
+
+    #[test]
+    fn pruebas_de_aunit() {
+        let dir = std::env::temp_dir().join(format!("cid-aunit-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tests/pruebas.gpr"), "project Pruebas is\n   for Main use (\"probar.adb\");\n   for Exec_Dir use \"bin\";\nend Pruebas;\n").unwrap();
+        let src = "package body Pila_Pruebas is\n   procedure Meter (T : in out Test_Case'Class) is\n   begin\n      null;\n   end Meter;\n\n   procedure Register_Tests (T : in out Caso) is\n   begin\n      Register_Routine (T, Meter'Access, \"Meter y sacar\");\n      Registration.Register_Routine\n        (T, Vacia'Unrestricted_Access, \"Pila vacía\");\n   end Register_Tests;\nend Pila_Pruebas;\n";
+        let (t, all) = find(&dir.join("tests/pila_pruebas.adb"), src, &dir);
+        assert_eq!(t.iter().map(|x| (x.line, x.name.as_str())).collect::<Vec<_>>(), vec![(1, "Meter y sacar"), (9, "Pila vacía")]);
+        let all = all.unwrap();
+        assert!(all.contains("bin/probar"), "{all}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! El corrector ortográfico, con el `hunspell` del sistema. En los textos
+//! El corrector ortográfico, dentro de Cid (spellbook, con diccionarios de
+//! hunspell: trae el español y el inglés, y usa los del sistema si los hay). En los textos
 //! (texto plano, Markdown, LaTeX…) mira todo; en el código, solo los
 //! comentarios de línea. Las palabras mal escritas se subrayan; el menú del
 //! clic derecho trae las sugerencias y «Añadir al diccionario».
@@ -6,9 +7,7 @@
 use crate::app::{Action, App};
 use crate::i18n::tr;
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -40,7 +39,7 @@ pub fn scope_for(syntax: &str) -> Scope {
         "Python" | "Shell-Unix-Generic" | "Bourne Again Shell (bash)" | "Ruby" | "Perl" | "YAML" | "TOML" | "Makefile" | "R" | "Nix" | "Fish" | "CMake" | "Dockerfile" | "Julia" | "Elixir" => {
             Scope::Comments("#")
         }
-        "Lua" | "SQL" | "Haskell" => Scope::Comments("--"),
+        "Lua" | "SQL" | "Haskell" | "Ada" => Scope::Comments("--"),
         _ => Scope::Nothing,
     }
 }
@@ -110,44 +109,85 @@ fn personal() -> Option<PathBuf> {
     Some(crate::sys::config_base()?.join("cid").join("palabras.dic"))
 }
 
-fn hunspell(lang: &str, mode: &str, input: &str) -> Result<String, String> {
-    let mut c = crate::sys::command("hunspell");
-    c.args([mode, "-i", "utf-8", "-d", lang]);
-    if let Some(p) = personal() {
-        if !p.exists() {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let _ = std::fs::write(&p, "");
+/// Los diccionarios que trae Cid (los de hunspell: el español de RLA-ES y
+/// el inglés de SCOWL; sus licencias, en `assets/dict`).
+const BUNDLED: &[(&str, &str, &str)] = &[
+    ("es_ES", include_str!("../assets/dict/es_ES.aff"), include_str!("../assets/dict/es_ES.dic")),
+    ("en_US", include_str!("../assets/dict/en_US.aff"), include_str!("../assets/dict/en_US.dic")),
+];
+
+/// Dónde se buscan otros diccionarios de hunspell (`<idioma>.aff` y `.dic`):
+/// los de Cid del usuario y los del sistema.
+fn dict_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = Vec::new();
+    if let Some(c) = crate::sys::config_base() {
+        v.push(c.join("cid").join("diccionarios"));
+    }
+    for d in ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts", "/usr/local/share/hunspell", "/Library/Spelling"] {
+        v.push(PathBuf::from(d));
+    }
+    if let Some(h) = std::env::var_os("HOME") {
+        v.push(PathBuf::from(h).join("Library").join("Spelling"));
+    }
+    v
+}
+
+type Dict = std::sync::Arc<spellbook::Dictionary>;
+
+/// El diccionario de un idioma («es_ES», «en_US», «es»…), leído una vez. Sin
+/// programas aparte: se mira con spellbook, que entiende los de hunspell.
+fn dictionary(lang: &str) -> Result<Dict, String> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Vec<(String, Dict)>> = Mutex::new(Vec::new());
+    let lang = lang.trim().replace('-', "_");
+    if let Some((_, d)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(l, _)| *l == lang) {
+        return Ok(d.clone());
+    }
+    let mut found: Option<(String, String)> = None;
+    for dir in dict_dirs() {
+        let (aff, dic) = (dir.join(format!("{lang}.aff")), dir.join(format!("{lang}.dic")));
+        if let (Ok(a), Ok(d)) = (std::fs::read(&aff), std::fs::read(&dic)) {
+            found = Some((String::from_utf8_lossy(&a).into_owned(), String::from_utf8_lossy(&d).into_owned()));
+            break;
         }
-        c.arg("-p").arg(p);
     }
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("hunspell: {e}"))?;
-    if let Some(mut si) = child.stdin.take() {
-        let data = input.to_string();
-        std::thread::spawn(move || {
-            let _ = si.write_all(data.as_bytes());
-        });
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if !out.status.success() || (out.stdout.is_empty() && !err.is_empty()) {
-        return Err(if err.is_empty() { format!("hunspell: {}", out.status) } else { err.lines().next().unwrap_or("").to_string() });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let parsed = match found {
+        Some((a, d)) => spellbook::Dictionary::new(&a, &d).map_err(|e| format!("{lang}: {e}"))?,
+        None => {
+            // Los que trae Cid: el mismo o, si no, el de la misma lengua («es_MX» → «es_ES»).
+            let base = lang.split('_').next().unwrap_or("");
+            let (_, a, d) = BUNDLED
+                .iter()
+                .find(|(l, _, _)| *l == lang)
+                .or_else(|| BUNDLED.iter().find(|(l, _, _)| l.split('_').next() == Some(base)))
+                .ok_or_else(|| format!("{} {lang}", tr("no hay diccionario de")))?;
+            spellbook::Dictionary::new(a, d).map_err(|e| format!("{lang}: {e}"))?
+        }
+    };
+    let d = std::sync::Arc::new(parsed);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).push((lang, d.clone()));
+    Ok(d)
+}
+
+/// Las palabras del diccionario personal.
+fn personal_words() -> HashSet<String> {
+    personal().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+}
+
+/// Las palabras mal escritas de `words`.
+fn misspelled(lang: &str, words: impl IntoIterator<Item = String>) -> Result<HashSet<String>, String> {
+    let dict = dictionary(lang)?;
+    let mine = personal_words();
+    Ok(words.into_iter().filter(|w| !mine.contains(w) && !mine.contains(&w.to_lowercase()) && !dict.check(w)).collect())
 }
 
 /// Las sugerencias para una palabra.
 pub fn suggest(lang: &str, word: &str) -> Vec<String> {
-    let Ok(out) = hunspell(lang, "-a", word) else { return vec![] };
-    for l in out.lines() {
-        if let Some(rest) = l.strip_prefix("& ") {
-            if let Some((_, list)) = rest.split_once(": ") {
-                return list.split(", ").take(8).map(str::to_string).collect();
-            }
-        }
-    }
-    vec![]
+    let Ok(dict) = dictionary(lang) else { return vec![] };
+    let mut out = Vec::new();
+    dict.suggest(word, &mut out);
+    out.truncate(8);
+    out
 }
 
 pub fn lang_default() -> String {
@@ -222,8 +262,7 @@ impl App {
         let (tx, rx) = channel();
         let c2 = ctx.clone();
         std::thread::spawn(move || {
-            let input: String = uniq.into_iter().collect::<Vec<_>>().join("\n");
-            let r = hunspell(&lang, "-l", &input).map(|out| out.lines().map(str::to_string).filter(|w| !w.is_empty()).collect());
+            let r = misspelled(&lang, uniq);
             let _ = tx.send(r);
             c2.request_repaint();
         });
@@ -256,6 +295,9 @@ impl App {
 
     pub fn spell_add(&mut self, w: String) {
         if let Some(p) = personal() {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
             let mut text = std::fs::read_to_string(&p).unwrap_or_default();
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
@@ -281,5 +323,20 @@ mod tests {
         assert_eq!(w, ["un", "comentaryo"]);
         assert!(words("x = 1", Scope::Comments("#")).is_empty());
         assert_eq!(scope_for("Rust"), Scope::Comments("//"));
+    }
+
+    #[test]
+    fn diccionarios_de_cid() {
+        // Los que trae Cid, sin hunspell; «es_MX» usa el español.
+        for (lang, ok, bad) in [("es_ES", "canción", "cancion"), ("en_US", "houses", "housse"), ("es_MX", "pingüino", "pinguino")] {
+            let d = dictionary(lang).unwrap();
+            assert!(d.check(ok) && !d.check(bad), "{lang}");
+        }
+        assert!(suggest("es_ES", "cancion").iter().any(|s| s == "canción"));
+        // Los que van dentro de Cid se leen bien (aunque haya otros en el sistema).
+        for (lang, aff, dic) in BUNDLED {
+            let d = spellbook::Dictionary::new(aff, dic).unwrap();
+            assert!(d.check(if *lang == "es_ES" { "ñandú" } else { "color" }), "{lang}");
+        }
     }
 }

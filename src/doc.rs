@@ -51,6 +51,15 @@ pub struct Doc {
     /// Lo que no es texto: una imagen o un PDF, que se ven en lugar del editor.
     pub image: Option<Box<crate::media::ImageView>>,
     pub pdf: Option<Box<crate::media::PdfView>>,
+    /// Una hoja de cálculo (o un CSV visto como tabla con el ojo).
+    pub sheet: Option<Box<crate::sheet::SheetView>>,
+    /// Un documento (Word, OpenDocument…) repartido en páginas: se prepara en
+    /// otro hilo y se ve con el visor de PDF (en `pdf`).
+    pub pages_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    /// Las páginas apartadas mientras se lee de corrido (con el ojo, o al buscar).
+    pub pages_off: Option<Box<crate::media::PdfView>>,
+    /// El documento se lee de corrido, sin páginas.
+    pub reading: bool,
     /// Una nota (con formato), que se edita en lugar del texto.
     pub note: Option<Box<crate::rich::NoteView>>,
     /// La vista previa de un Markdown o un HTML, si está puesta.
@@ -59,6 +68,9 @@ pub struct Doc {
     pub diff: Option<Box<crate::diff::DiffView>>,
     /// Una pestaña de paso (una versión antigua de git...): no se guarda ni se recuerda.
     pub temp: bool,
+    /// Un documento de Word, pasado a HTML: se ve siempre con la vista
+    /// previa y no se guarda (sería escribir HTML encima del .docx).
+    pub office: bool,
     /// Cerrar solos los paréntesis y las comillas (lo dicen los ajustes).
     pub auto_pairs: bool,
     /// Los pliegues y los marcadores.
@@ -178,9 +190,14 @@ impl Doc {
             image: None,
             note: None,
             pdf: None,
+            sheet: None,
+            pages_rx: None,
+            pages_off: None,
+            reading: false,
             preview: None,
             diff: None,
             temp: false,
+            office: false,
             auto_pairs: false,
             folds: Default::default(),
             edit_line: 0,
@@ -200,7 +217,7 @@ impl Doc {
     }
 
     pub fn is_media(&self) -> bool {
-        self.image.is_some() || self.pdf.is_some() || self.diff.is_some() || self.note.is_some()
+        self.image.is_some() || self.pdf.is_some() || self.diff.is_some() || self.note.is_some() || self.sheet.as_ref().is_some_and(|s| !s.csv)
     }
 
     /// El color de su pestaña: 0 código, 1 cabecera, 2 documento (PDF, HTML, Markdown, nota).
@@ -209,11 +226,30 @@ impl Doc {
             return 1;
         }
         let ext = self.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if self.pdf.is_some() || self.note.is_some() || matches!(ext.as_str(), "pdf" | "html" | "htm" | "xhtml" | "md" | "markdown" | "mdown" | "mkd") {
+        if self.pdf.is_some() || self.note.is_some() || self.office || self.sheet.is_some() || matches!(ext.as_str(), "pdf" | "html" | "htm" | "xhtml" | "md" | "markdown" | "mdown" | "mkd") {
             2
         } else {
             0
         }
+    }
+
+    /// Un documento LaTeX (su vista previa se compila).
+    pub fn is_tex(&self) -> bool {
+        let ext = match self.path.as_ref().and_then(|p| p.extension()) {
+            Some(e) => e.to_string_lossy().to_lowercase(),
+            None => self.name.rsplit('.').next().unwrap_or("").to_lowercase(),
+        };
+        !self.is_media() && matches!(ext.as_str(), "tex" | "ltx" | "latex")
+    }
+
+    /// Se puede ver además de leer: Markdown, HTML o LaTeX.
+    pub fn can_preview(&self) -> bool {
+        self.previewable().is_some() || self.is_tex() || self.is_csv()
+    }
+
+    /// Un CSV o un TSV: con el ojo se ve como tabla.
+    pub fn is_csv(&self) -> bool {
+        self.sheet.as_ref().is_some_and(|s| s.csv) || (!self.is_media() && crate::sheet::is_csv(&self.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| self.name.clone())))
     }
 
     /// Un fichero de cabecera (su pestaña es amarilla).
@@ -228,6 +264,10 @@ impl Doc {
 
     /// Markdown o HTML: se puede ver además de leer.
     pub fn previewable(&self) -> Option<bool> {
+        // Un documento: en páginas o de corrido.
+        if self.office {
+            return Some(true);
+        }
         if self.is_media() {
             return None;
         }
@@ -236,6 +276,9 @@ impl Doc {
             Some(e) => e.to_string_lossy().to_lowercase(),
             None => self.name.rsplit('.').next().unwrap_or("").to_lowercase(),
         };
+        if self.office {
+            return Some(true);
+        }
         match ext.as_str() {
             "md" | "markdown" | "mdown" | "mkd" => Some(false),
             "html" | "htm" | "xhtml" => Some(true),
@@ -245,6 +288,17 @@ impl Doc {
 
     pub fn open(id: u64, path: &Path, syn: &Syntaxes) -> Result<Self, String> {
         let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        if crate::office::is_word(path) {
+            // Word: se lee (pasado a HTML) y se ve con la vista previa.
+            let w = crate::office::word_to_html(path)?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut doc = Self::from_text(id, &w.html, Some(path.to_path_buf()), name, syn);
+            doc.office = true;
+            doc.syn.set_syntax(syn.plain);
+            doc.mtime = meta.modified().ok();
+            doc.preview = Some(Box::new(crate::preview::PreviewState::new(true)));
+            return Ok(doc);
+        }
         if meta.len() > MAX_BYTES {
             return Err("el fichero es demasiado grande (más de 64 MB)".into());
         }
@@ -274,6 +328,9 @@ impl Doc {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
+        if self.office {
+            return Err("es de solo lectura".into());
+        }
         let path = self.path.clone().ok_or("sin nombre")?;
         let mut text = self.buf.text();
         if self.crlf {

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// Lo que viene con Cid, por extensión.
-fn builtin(ext: &str) -> Option<&'static str> {
+pub(crate) fn builtin(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "c" => "#include <stdio.h>\n\nint main(void)\n{\n    ${cursor}\n    return 0;\n}\n",
         "cpp" | "cc" | "cxx" => "#include <iostream>\n\nint main()\n{\n    ${cursor}\n    return 0;\n}\n",
@@ -22,7 +22,10 @@ fn builtin(ext: &str) -> Option<&'static str> {
         "html" | "htm" => "<!DOCTYPE html>\n<html lang=\"es\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>${nombre}</title>\n</head>\n<body>\n  ${cursor}\n</body>\n</html>\n",
         "md" => "# ${nombre}\n\n${cursor}\n",
         "adb" => "procedure ${nombre} is\nbegin\n   ${cursor}\n   null;\nend ${nombre};\n",
+        "ads" => "package ${nombre} is\n\n   ${cursor}\n\nend ${nombre};\n",
+        "gpr" => "project ${nombre} is\n   for Source_Dirs use (\"src\");\n   for Object_Dir use \"obj\";\n   for Exec_Dir use \"bin\";\n   for Main use (\"${cursor}main.adb\");\nend ${nombre};\n",
         "f90" | "f95" | "f03" | "f08" => "program ${nombre}\n    implicit none\n    ${cursor}\nend program ${nombre}\n",
+        "tex" => "\\documentclass[a4paper,12pt]{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\usepackage[spanish]{babel}\n\\usepackage{amsmath}\n\\usepackage{graphicx}\n\\usepackage{hyperref}\n\n\\title{${nombre}}\n\\author{${autor}}\n\\date{\\today}\n\n\\begin{document}\n\n\\maketitle\n\n\\section{Introducción}\n\n${cursor}\n\n\\end{document}\n",
         "zig" => "const std = @import(\"std\");\n\npub fn main() !void {\n    ${cursor}\n}\n",
         _ => return None,
     })
@@ -33,7 +36,8 @@ fn comment(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
         "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "rs" | "go" | "java" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "kt" | "swift" | "zig" | "cs" | "dart" | "scala" => ("// ", ""),
         "py" | "sh" | "bash" | "zsh" | "rb" | "pl" | "r" | "toml" | "yaml" | "yml" | "cmake" | "nix" | "jl" | "ex" | "exs" => ("# ", ""),
-        "lua" | "sql" | "hs" | "adb" | "ads" | "vhd" => ("-- ", ""),
+        "lua" | "sql" | "hs" | "adb" | "ads" | "gpr" | "vhd" => ("-- ", ""),
+        "tex" | "sty" | "cls" | "bib" => ("% ", ""),
         "f90" | "f95" | "f03" | "f08" => ("! ", ""),
         "css" | "scss" => ("/* ", " */"),
         "html" | "htm" | "xml" | "svg" | "vue" => ("<!-- ", " -->"),
@@ -60,7 +64,7 @@ fn author(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn today() -> (String, String) {
+pub(crate) fn today() -> (String, String) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     // Días desde 1970 → fecha (algoritmo de Howard Hinnant), en UTC.
     let z = now.div_euclid(86400) + 719468;
@@ -75,12 +79,26 @@ fn today() -> (String, String) {
     (format!("{y:04}-{m:02}-{d:02}"), y.to_string())
 }
 
+/// La plantilla propia de una extensión (`plantilla.<ext>`), si la hay.
+pub fn user_template(ext: &str) -> Option<String> {
+    std::fs::read_to_string(user_dir()?.join(format!("plantilla.{ext}"))).ok()
+}
+
 /// El texto de un fichero nuevo y dónde va el cursor (en caracteres), o nada.
+#[cfg(test)]
 pub fn for_new(path: &Path, license: &str) -> Option<(String, usize)> {
+    for_new_with(path, license, None)
+}
+
+/// Igual, con una plantilla dada (la elegida en Plantillas…).
+pub fn for_new_with(path: &Path, license: &str, given: Option<String>) -> Option<(String, usize)> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let user = user_dir().and_then(|d| std::fs::read_to_string(d.join(&name)).ok().or_else(|| std::fs::read_to_string(d.join(format!("plantilla.{ext}"))).ok()));
-    let body = user.clone().or_else(|| builtin(&ext).map(String::from));
+    let user = match &given {
+        Some(_) => None,
+        None => user_dir().and_then(|d| std::fs::read_to_string(d.join(&name)).ok().or_else(|| std::fs::read_to_string(d.join(format!("plantilla.{ext}"))).ok())),
+    };
+    let body = given.or_else(|| user.clone()).or_else(|| builtin(&ext).map(String::from));
     let license = license.trim();
     let header = match (comment(&ext), license.is_empty()) {
         (Some((a, b)), false) if user.is_none() => {

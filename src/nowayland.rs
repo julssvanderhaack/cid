@@ -22,6 +22,10 @@ impl Pinch {
         None
     }
 
+    pub fn steps(&mut self) -> i32 {
+        0
+    }
+
     pub fn take(&mut self) -> f32 {
         1.0
     }

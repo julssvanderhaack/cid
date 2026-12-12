@@ -68,6 +68,17 @@ pub struct DiffView {
     pub want_all: bool,
     /// Se ha pulsado con el botón derecho: el menú que toca.
     pub context: Option<crate::viewsel::ViewMenu>,
+    /// Las líneas de los dos textos, tal cual (sin tabuladores cambiados), y
+    /// lo que cambia en cada bloque: (líneas de la izquierda, de la derecha).
+    /// Con eso se rehace el texto con solo los cambios aceptados.
+    a_lines: Vec<String>,
+    b_lines: Vec<String>,
+    hunks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    /// Revisando lo que propone Claude: qué se ha decidido de cada bloque
+    /// (sí, no o aún nada). `None`: es una comparación sin más.
+    pub review: Option<Vec<Option<bool>>>,
+    /// Si se puede decidir bloque a bloque o solo todo a la vez.
+    pub review_parts: bool,
 }
 
 /// Un sitio del texto que se ve: la fila (de `disp`) y la letra.
@@ -197,6 +208,26 @@ impl DiffView {
             }
         }
         let patch = diff.unified_diff().context_radius(3).header(left_name, right_name).to_string();
+        // Los bloques de cambios: las operaciones distintas de «igual» seguidas.
+        let mut hunks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
+        let mut open = false;
+        for op in diff.ops() {
+            if matches!(op, DiffOp::Equal { .. }) {
+                open = false;
+                continue;
+            }
+            let (o, n) = (op.old_range(), op.new_range());
+            match hunks.last_mut() {
+                Some(h) if open => {
+                    h.0.end = o.end;
+                    h.1.end = n.end;
+                }
+                _ => hunks.push((o, n)),
+            }
+            open = true;
+        }
+        let a_lines: Vec<String> = a.iter().map(|l| l.to_string()).collect();
+        let b_lines: Vec<String> = b.iter().map(|l| l.to_string()).collect();
         let mut v = Self {
             left_name: left_name.to_string(),
             right_name: right_name.to_string(),
@@ -222,6 +253,11 @@ impl DiffView {
             dragging: false,
             want_all: false,
             context: None,
+            a_lines,
+            b_lines,
+            hunks,
+            review: None,
+            review_parts: true,
         };
         v.layout();
         v
@@ -235,6 +271,65 @@ impl DiffView {
         };
         self.lcol = colors(syn, syntax, &norm(left));
         self.rcol = colors(syn, syntax, &norm(right));
+    }
+
+    /// Empieza a revisar: cada bloque se acepta o se rechaza (o, sin
+    /// `parts`, todo a la vez).
+    pub fn start_review(&mut self, parts: bool) {
+        self.review = Some(vec![None; self.hunks.len()]);
+        self.review_parts = parts;
+        self.only_changes = true;
+        self.layout();
+        self.jump = true;
+    }
+
+    /// Ya se ha decidido cada bloque.
+    pub fn review_done(&self) -> bool {
+        self.review.as_ref().is_some_and(|r| r.iter().all(|d| d.is_some()))
+    }
+
+    /// (aceptados, bloques)
+    pub fn review_count(&self) -> (usize, usize) {
+        self.review.as_ref().map_or((0, 0), |r| (r.iter().filter(|d| **d == Some(true)).count(), r.len()))
+    }
+
+    /// El texto de la izquierda con los bloques aceptados (finales de línea «\n»).
+    pub fn merged(&self) -> String {
+        let dec = self.review.clone().unwrap_or_default();
+        let mut out = String::new();
+        let mut at = 0;
+        for (k, (o, n)) in self.hunks.iter().enumerate() {
+            for l in &self.a_lines[at..o.start] {
+                out.push_str(l);
+            }
+            let lines = if dec.get(k).copied().flatten() == Some(true) { &self.b_lines[n.clone()] } else { &self.a_lines[o.clone()] };
+            for l in lines {
+                out.push_str(l);
+            }
+            at = o.end;
+        }
+        for l in &self.a_lines[at..] {
+            out.push_str(l);
+        }
+        out
+    }
+
+    /// Decide un bloque (o todos, con `None`) y pasa al siguiente sin decidir.
+    fn decide(&mut self, block: Option<usize>, yes: bool) {
+        let parts = self.review_parts;
+        let Some(r) = self.review.as_mut() else { return };
+        match block {
+            Some(k) if parts => {
+                if let Some(d) = r.get_mut(k) {
+                    *d = Some(yes);
+                }
+            }
+            _ => r.iter_mut().for_each(|d| *d = Some(yes)),
+        }
+        if let Some(next) = (0..r.len()).map(|i| (self.current + 1 + i) % r.len()).find(|&i| r[i].is_none()) {
+            self.current = next;
+            self.jump = true;
+        }
     }
 
     pub fn same(&self) -> bool {
@@ -292,6 +387,14 @@ impl DiffView {
             }
         }
         self.current = self.current.min(self.blocks.len().saturating_sub(1));
+    }
+
+    /// De qué clase es la fila `k` de las que se ven (nada si es un separador).
+    fn disp_kind(&self, k: usize) -> Option<Kind> {
+        match self.disp.get(k)? {
+            Disp::Row(idx) => Some(self.rows[idx & !NEW_SIDE].kind),
+            Disp::Sep(_) => None,
+        }
     }
 
     /// El texto de la fila `k` (de las que se ven) en ese lado; nada si ahí no hay línea.
@@ -393,20 +496,40 @@ impl DiffView {
             x += h * 1.15 + 4.0;
         }
         x += 8.0;
+        // Revisando: «Aceptar todo» y «Rechazar todo» a la derecha; lo demás, si cabe.
+        let mut limit = bar.right() - 10.0;
+        if self.review.is_some() {
+            for (label, yes, accent) in [("Rechazar todo", false, false), ("Aceptar todo", true, true)] {
+                let w = text_w(&p, &tr(label), ui_font(s)) + 24.0;
+                limit -= w;
+                if button(ui, Rect::from_min_size(pos2(limit, y), vec2(w, h)), id.with(label), label, lk, true, accent).clicked() {
+                    self.decide(None, yes);
+                    action = Some(Action::ReviewDecided);
+                }
+                limit -= 6.0;
+            }
+        }
         let pos = if self.blocks.is_empty() { tr("Son iguales").into_owned() } else { tr(&format!("Cambio {} de {}", self.current + 1, self.blocks.len())).into_owned() };
-        p.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &pos, ui_font(s), t.muted);
-        x += text_w(&p, &pos, ui_font(s)) + 18.0;
-        for (text, color) in [(format!("+{}", self.added), t.green), (format!("−{}", self.deleted), t.red), (format!("~{}", self.changed), t.warn)] {
-            p.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &text, ui_bold(s), color);
-            x += text_w(&p, &text, ui_bold(s)) + 10.0;
+        if x + text_w(&p, &pos, ui_font(s)) < limit - 10.0 {
+            p.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &pos, ui_font(s), t.muted);
+            x += text_w(&p, &pos, ui_font(s)) + 18.0;
+            for (text, color) in [(format!("+{}", self.added), t.green), (format!("−{}", self.deleted), t.red), (format!("~{}", self.changed), t.warn)] {
+                if x + text_w(&p, &text, ui_bold(s)) > limit - 10.0 {
+                    break;
+                }
+                p.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &text, ui_bold(s), color);
+                x += text_w(&p, &text, ui_bold(s)) + 10.0;
+            }
         }
         if self.approximate {
             p.text(pos2(x + 4.0, bar.center().y), Align2::LEFT_CENTER, tr("(aproximada)"), ui_font(s), t.muted);
         }
-        let w = text_w(&p, &crate::i18n::tr("Guardar .patch"), ui_font(s)) + 24.0;
-        let r = Rect::from_min_size(pos2(bar.right() - 10.0 - w, y), vec2(w, h));
-        if r.left() > x + 20.0 && button(ui, r, id.with("patch"), "Guardar .patch", lk, !self.same(), false).clicked() {
-            action = Some(Action::SavePatch(self.patch.clone()));
+        if self.review.is_none() {
+            let w = text_w(&p, &crate::i18n::tr("Guardar .patch"), ui_font(s)) + 24.0;
+            let r = Rect::from_min_size(pos2(bar.right() - 10.0 - w, y), vec2(w, h));
+            if r.left() > x + 20.0 && button(ui, r, id.with("patch"), "Guardar .patch", lk, !self.same(), false).clicked() {
+                action = Some(Action::SavePatch(self.patch.clone()));
+            }
         }
 
         // ---- las cabeceras ----
@@ -474,6 +597,11 @@ impl DiffView {
                             Key::End => self.scroll = f32::MAX,
                             Key::N | Key::F8 => self.step(1),
                             Key::P | Key::F7 => self.step(-1),
+                            Key::Enter | Key::Delete if self.review.is_some() => {
+                                let cur = self.current;
+                                self.decide(Some(cur), *key == Key::Enter);
+                                action = Some(Action::ReviewDecided);
+                            }
                             _ => {}
                         }
                     }
@@ -708,6 +836,75 @@ impl DiffView {
             }
         }
         self.max_w = max_w;
+        // Revisando: en la primera fila de cada bloque, aceptarlo o rechazarlo
+        // (o lo ya decidido, que se puede cambiar pulsándolo).
+        if let Some(dec) = self.review.clone() {
+            let c = *cols.last().unwrap();
+            let bh = (lh * 1.05).round().max(s * 1.5);
+            let mut hit = None;
+            for (k, &row) in self.blocks.iter().enumerate() {
+                let y = body.top() + row as f32 * lh - self.scroll;
+                if y + bh < body.top() || y > body.bottom() {
+                    continue;
+                }
+                // Lo rechazado se ve apagado.
+                if dec.get(k).copied().flatten() == Some(false) {
+                    let mut j = row;
+                    while j < n && !matches!(self.disp[j], Disp::Sep(_)) && self.blocks.get(k + 1) != Some(&j) && self.disp_kind(j) != Some(Kind::Equal) {
+                        j += 1;
+                    }
+                    let r = Rect::from_min_max(pos2(body.left(), y), pos2(body.right() - sb, body.top() + j as f32 * lh - self.scroll));
+                    p.with_clip_rect(body).rect_filled(r, 0.0, alpha(t.surface, 0.6));
+                }
+                // ✓ y ✗ pequeños a la derecha (lo decidido, uno solo, que se
+                // puede pulsar para volver a decidirlo).
+                let cur = dec.get(k).copied().flatten();
+                let btns: Vec<(Icon, Option<bool>, &str)> = match cur {
+                    None if self.review_parts => vec![(Icon::Close, Some(false), "Rechazar este cambio (Supr)"), (Icon::Check, Some(true), "Aceptar este cambio (Intro)")],
+                    None => vec![],
+                    Some(true) => vec![(Icon::Check, None, "Aceptado: pulsa para volver a decidirlo")],
+                    Some(false) => vec![(Icon::Close, None, "Rechazado: pulsa para volver a decidirlo")],
+                };
+                let mut bx = c.right() - 6.0;
+                for (icon, yes, tip) in btns {
+                    let r = Rect::from_min_size(pos2(bx - bh * 1.2, y + 1.0), vec2(bh * 1.2, bh - 2.0));
+                    bx -= bh * 1.2 + 3.0;
+                    if r.top() < body.top() || r.bottom() > body.bottom() {
+                        continue;
+                    }
+                    let rr = ui.interact(r, id.with(("rev", k, tip)), Sense::click());
+                    let good = yes.unwrap_or(cur == Some(true));
+                    let (fill, fg) = match (yes, good) {
+                        (Some(true), _) => (if rr.hovered() { mix(t.green, t.fg, 0.15) } else { t.green }, t.bg),
+                        (Some(false), _) => (if rr.hovered() { mix(t.red, t.fg, 0.15) } else { t.red }, t.bg),
+                        (None, true) => (mix(t.surface, t.green, 0.35), t.green),
+                        (None, false) => (mix(t.surface, t.red, 0.35), t.red),
+                    };
+                    p.rect_filled(r, 4.0, fill);
+                    draw_icon(&p, Rect::from_center_size(r.center(), vec2(bh * 0.5, bh * 0.5)), icon, fg, fg);
+                    if rr.clicked() {
+                        hit = Some((k, yes));
+                    }
+                    rr.on_hover_text(tr(tip));
+                }
+            }
+            if let Some((k, yes)) = hit {
+                match yes {
+                    Some(y) => self.decide(Some(k), y),
+                    // Volver a decidirlo.
+                    None if self.review_parts => {
+                        if let Some(r) = self.review.as_mut() {
+                            r[k] = None;
+                        }
+                        self.current = k;
+                    }
+                    None => {}
+                }
+                if yes.is_some() {
+                    action = Some(Action::ReviewDecided);
+                }
+            }
+        }
         if self.same() && n == 0 {
             p.text(body.center(), Align2::CENTER_CENTER, tr("Los dos textos están vacíos"), ui_font(s), t.muted);
         }

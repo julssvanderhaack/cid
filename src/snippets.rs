@@ -181,6 +181,22 @@ const LUA: &[Snippet] = &[
     s("function", "local function nombre($0)\n\t\nend"),
 ];
 
+const ADA: &[Snippet] = &[
+    s("if", "if $0 then\n\t\nend if;"),
+    s("if / else", "if $0 then\n\t\nelse\n\t\nend if;"),
+    s("case", "case $0 is\n\twhen 1 =>\n\t\tnull;\n\twhen others =>\n\t\tnull;\nend case;"),
+    s("for", "for I in $0 loop\n\t\nend loop;"),
+    s("while", "while $0 loop\n\t\nend loop;"),
+    s("procedure", "procedure Nombre ($0) is\nbegin\n\tnull;\nend Nombre;"),
+    s("function", "function Nombre ($0) return Integer is\nbegin\n\treturn 0;\nend Nombre;"),
+    s("package", "package Nombre is\n\t$0\nend Nombre;"),
+    s("package body", "package body Nombre is\n\t$0\nend Nombre;"),
+    s("record", "type Nombre is record\n\t$0\nend record;"),
+    s("declare", "declare\n\t$0\nbegin\n\tnull;\nend;"),
+    s("exception", "exception\n\twhen E : others =>\n\t\t$0"),
+    s("Put_Line", "Ada.Text_IO.Put_Line ($0);"),
+];
+
 const RUBY: &[Snippet] = &[
     s("if", "if $0\n\t\nend"),
     s("if / else", "if $0\n\t\nelse\n\t\nend"),
@@ -229,6 +245,25 @@ const MARKDOWN: &[Snippet] = &[
     s("cita", "> $0"),
 ];
 
+const LATEX: &[Snippet] = &[
+    s("sección", "\\section{$0}\n"),
+    s("subsección", "\\subsection{$0}\n"),
+    s("lista", "\\begin{itemize}\n\t\\item $0\n\\end{itemize}"),
+    s("lista numerada", "\\begin{enumerate}\n\t\\item $0\n\\end{enumerate}"),
+    s("entorno", "\\begin{$0}\n\t\n\\end{}"),
+    s("ecuación", "\\begin{equation}\n\t$0\n\\end{equation}"),
+    s("ecuaciones alineadas", "\\begin{align}\n\t$0 &= \\\\\n\\end{align}"),
+    s("fracción", "\\frac{$0}{}"),
+    s("figura", "\\begin{figure}[htbp]\n\t\\centering\n\t\\includegraphics[width=0.8\\textwidth]{$0}\n\t\\caption{}\n\t\\label{fig:}\n\\end{figure}"),
+    s("tabla", "\\begin{table}[htbp]\n\t\\centering\n\t\\begin{tabular}{lll}\n\t\t\\hline\n\t\t$0 &  &  \\\\\n\t\t\\hline\n\t\\end{tabular}\n\t\\caption{}\n\t\\label{tab:}\n\\end{table}"),
+    s("código", "\\begin{verbatim}\n$0\n\\end{verbatim}"),
+    s("referencia", "\\ref{$0}"),
+    s("cita", "\\cite{$0}"),
+    s("negrita", "\\textbf{$0}"),
+    s("cursiva", "\\emph{$0}"),
+    s("diapositiva", "\\begin{frame}{$0}\n\t\n\\end{frame}"),
+];
+
 /// Los esqueletos del lenguaje con ese nombre de sintaxis.
 pub fn for_syntax(name: &str) -> &'static [Snippet] {
     let n = name.to_lowercase();
@@ -245,10 +280,12 @@ pub fn for_syntax(name: &str) -> &'static [Snippet] {
         "c#" => CSHARP,
         "lua" => LUA,
         "ruby" => RUBY,
+        "ada" => ADA,
         "kotlin" => KOTLIN,
         "sql" => SQL,
         "makefile" => MAKE,
         "markdown" | "multimarkdown" => MARKDOWN,
+        "latex" | "tex" => LATEX,
         _ if n.contains("javascript") || n.contains("typescript") || n == "jsx" || n == "tsx" => JS,
         _ if n.contains("bash") || n.contains("shell") || n == "zsh" || n == "fish" => SHELL,
         _ if n.starts_with("html") => HTML,

@@ -160,7 +160,7 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     p
 }
 
-/// El texto de un PDF (con `pdftotext`) en párrafos: las líneas de un mismo
+/// El texto de un PDF en párrafos: las líneas de un mismo
 /// párrafo se juntan, y las palabras partidas con guion al final de línea, también.
 /// Un párrafo acaba en una línea en blanco, en una línea corta (un título, el
 /// final de un párrafo) o en una que acaba en punto, dos puntos, ? o !.
@@ -213,9 +213,13 @@ pub fn import_page(src: &Path, folder: &Path) -> Result<PathBuf, String> {
             let md = std::fs::read_to_string(src).map_err(|e| format!("{name}: {e}"))?;
             crate::rich::html::fragment_from_html(&md_note_html(&md))
         }
-        "html" | "htm" | "xhtml" => {
-            let bytes = std::fs::read(src).map_err(|e| format!("{name}: {e}"))?;
-            let html = String::from_utf8_lossy(&bytes);
+        "html" | "htm" | "xhtml" | "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "fodt" | "rtf" => {
+            // Un Word, pasado antes a HTML (sus imágenes quedan en la caché y se copian como las de un HTML).
+            let html: String = if crate::office::is_word(src) {
+                crate::office::word_to_html(src).map_err(|e| format!("{name}: {e}"))?.html
+            } else {
+                String::from_utf8_lossy(&std::fs::read(src).map_err(|e| format!("{name}: {e}"))?).into_owned()
+            };
             title = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").ok().and_then(|re| re.captures(&html).map(|c| unescape(c[1].trim()))).filter(|t| !t.is_empty());
             // Solo el cuerpo: lo de <head> (estilos, guiones) no es texto.
             let body = Regex::new(r"(?is)<body[^>]*>(.*)</body>").ok().and_then(|re| re.captures(&html).map(|c| c[1].to_string()));
@@ -224,16 +228,7 @@ pub fn import_page(src: &Path, folder: &Path) -> Result<PathBuf, String> {
             crate::rich::html::fragment_from_html(&clean)
         }
         "pdf" => {
-            let out = crate::sys::command("pdftotext")
-                .args(["-enc", "UTF-8"])
-                .arg(src)
-                .arg("-")
-                .output()
-                .map_err(|_| tr("Para importar un PDF hace falta pdftotext (poppler)").into_owned())?;
-            if !out.status.success() {
-                return Err(format!("{name}: {}", String::from_utf8_lossy(&out.stderr).trim()));
-            }
-            let text = String::from_utf8_lossy(&out.stdout);
+            let text = crate::pdf::plain_text(src).map_err(|e| format!("{name}: {e}"))?;
             // El PDF va también, adjunto, con un enlace al principio.
             let att = folder.join("adjuntos");
             let _ = std::fs::create_dir_all(&att);
@@ -865,7 +860,7 @@ impl App {
                     vec![
                         crate::dialogs::MenuItem::new("Página nueva", "", Action::NewNoteIn(root.clone())),
                         crate::dialogs::MenuItem::new("Carpeta nueva…", "", Action::NewNoteFolder(root.clone())),
-                        crate::dialogs::MenuItem::new("Importar Markdown, HTML o PDF…", "", Action::AskImportNotes(root.clone())).sep(),
+                        crate::dialogs::MenuItem::new("Importar Markdown, HTML, Word, OpenDocument o PDF…", "", Action::AskImportNotes(root.clone())).sep(),
                     ],
                 ));
             }
@@ -923,7 +918,7 @@ impl App {
                             vec![
                                 crate::dialogs::MenuItem::new("Página nueva aquí", "", Action::NewNoteIn(path.clone())),
                                 crate::dialogs::MenuItem::new("Subcarpeta nueva…", "", Action::NewNoteFolder(path.clone())),
-                                crate::dialogs::MenuItem::new("Importar Markdown, HTML o PDF aquí…", "", Action::AskImportNotes(path.clone())),
+                                crate::dialogs::MenuItem::new("Importar Markdown, HTML, Word, OpenDocument o PDF aquí…", "", Action::AskImportNotes(path.clone())),
                                 crate::dialogs::MenuItem::new("Cambiar el nombre…", "", Action::RenameNoteFolder(path.clone())).sep(),
                                 crate::dialogs::MenuItem::new("Mandar la carpeta a la papelera", "", Action::DeleteNoteFolder(path.clone())).sep(),
                             ],

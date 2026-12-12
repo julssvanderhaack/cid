@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "Cid Text Editor";
 /// La fecha de esta versión (la 0.6).
-pub const RELEASE_DATE: &str = "11 de diciembre de 2026";
+pub const RELEASE_DATE: &str = "12 de diciembre de 2026";
 /// El aviso de la licencia, en «Acerca de».
 pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA; ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR.";
 pub const DEFAULT_FONT: f32 = 14.0;
@@ -47,6 +47,8 @@ pub enum Focus {
 #[derive(Clone, Debug)]
 pub enum Action {
     NewFile,
+    /// Plantillas… (menú de Cid).
+    Templates,
     OpenFileDialog,
     OpenFolderDialog,
     OpenPath(PathBuf),
@@ -78,6 +80,9 @@ pub enum Action {
     FindPrev,
     GotoLine,
     Zoom(i32),
+    /// En un PDF: dos páginas una al lado de la otra, y ver la página entera.
+    PdfTwoPages,
+    PdfFitPage,
     Complete,
     Undo,
     Redo,
@@ -109,6 +114,8 @@ pub enum Action {
     TogglePreview,
     ToggleWrap,
     ToggleHidden,
+    /// Vuelve a leer las carpetas del explorador (lo cambiado desde fuera).
+    RefreshExplorer,
     InsertSnippet(String),
     GotoLineN(usize),
     /// En la nota abierta, ir a ese bloque (un título, desde Navegar).
@@ -187,6 +194,14 @@ pub enum Action {
     /// El panel Pruebas: todas, las que fallaron, las de un fichero o una.
     RunAllTests,
     RunFailedTests,
+    /// Pasar las pruebas midiendo la cobertura (con la herramienta n, o
+    /// preguntando si hay varias), mostrarla u ocultarla, y el nivel de gnatcov.
+    RunCoverage(Option<usize>),
+    /// Instalar la herramienta de cobertura que falta, y medir.
+    ToggleCoverage,
+    /// El informe de cobertura en HTML, en el navegador.
+    OpenCoverageHtml,
+    SetCoverageLevel(String),
     RunTestIn(PathBuf, Option<String>),
     RescanTests,
     NewTests,
@@ -230,6 +245,16 @@ pub enum Action {
     NewNoteIn(PathBuf),
     CompareSides(crate::diff::Side, crate::diff::Side),
     SavePatch(String),
+    /// Preguntar a Claude por lo elegido en el editor.
+    AgentAsk(crate::agent::AiAsk),
+    /// Deshacer lo que Claude cambió desde ese mensaje de la conversación.
+    AgentRewind(usize),
+    /// Comparar un fichero como estaba antes de Claude con como está.
+    AgentShowChange(PathBuf),
+    /// Añadir un fichero a la conversación con Claude.
+    AgentAttach(PathBuf),
+    /// En la revisión de un cambio de Claude se ha decidido algo.
+    ReviewDecided,
     /// Otra ventana de Cid, con la misma carpeta.
     NewWindow,
     /// Lleva la pestaña a otra ventana (la del número) o a una nueva.
@@ -273,7 +298,7 @@ pub struct App {
     pub syn: Syntaxes,
     pub docs: Vec<Doc>,
     pub active: usize,
-    next_id: u64,
+    pub(crate) next_id: u64,
     pub untitled: usize,
     pub root: PathBuf,
     pub explorer: Explorer,
@@ -321,12 +346,17 @@ pub struct App {
     pub theme_drop: bool,
     /// F11 en «solo el editor».
     pub zen: bool,
+    /// En «solo el editor», la barra lateral abierta (empieza cerrada).
+    pub zen_side: bool,
+    /// Ctrl+rueda sobre el texto que aún no llega a un paso de zoom.
+    pub zoom_acc: f32,
     /// Lo elegido para comparar después con otro (pestaña o fichero).
     pub compare_pick: Option<crate::diff::Side>,
     /// Lo que se hace cuando la tarea de «Salida» termina bien (p. ej. ejecutar lo compilado).
     pub after_task: Option<Action>,
     /// Las pruebas del fichero y lo que han dado.
     pub tests: crate::testrun::Tests,
+    pub coverage: crate::coverage::Coverage,
     /// Lo último copiado (Ctrl+Alt+V).
     pub clips: crate::cliphist::Clips,
     /// El desplegable de los botones de la ventana, abierto (Ajustes).
@@ -383,6 +413,14 @@ pub struct App {
     pub win_focused: bool,
     /// La pestaña (su fichero) que se está arrastrando.
     pub tab_drag: Option<u64>,
+    /// Cuánto se ha desplazado la fila de pestañas (cuando no caben).
+    pub tab_scroll: f32,
+    /// La vista previa de LaTeX (compilada).
+    pub tex: Option<Box<crate::latex::TexPreview>>,
+    /// Las pestañas no caben en su fila (y el «+ Nuevo» sale arriba).
+    pub tabs_overflow: bool,
+    /// La pestaña que se hizo ver la última vez (al cambiar, se la lleva a la vista).
+    pub tab_revealed: Option<u64>,
     /// Dónde se dibujó la barra del agente (soltar ficheros en ella se los da).
     pub agent_rect: Option<Rect>,
     /// Ficheros soltados que esperan a saberse dónde (X11 no lo dice al soltar).
@@ -464,9 +502,12 @@ impl App {
             settings_flash: None,
             theme_drop: false,
             zen: false,
+            zen_side: false,
+            zoom_acc: 0.0,
             compare_pick: None,
             after_task: None,
             tests: Default::default(),
+            coverage: Default::default(),
             clips: Default::default(),
             winbtn_drop: false,
             note_clip: None,
@@ -507,6 +548,10 @@ impl App {
             pointer_in: None,
             win_focused: false,
             tab_drag: None,
+            tab_scroll: 0.0,
+            tex: None,
+            tabs_overflow: false,
+            tab_revealed: None,
             agent_rect: None,
             pending_drop: None,
             settings_seen: Settings::saves(),
@@ -629,6 +674,10 @@ impl App {
                 let mut doc = Doc::media(self.next_id, &path, &self.syn);
                 doc.image = Some(Box::new(crate::media::ImageView::open(&path, &self.ctx)));
                 Ok(doc)
+            } else if crate::sheet::is_sheet(&path) {
+                let mut doc = Doc::media(self.next_id, &path, &self.syn);
+                doc.sheet = Some(Box::new(crate::sheet::SheetView::open(&path, &self.ctx)));
+                Ok(doc)
             } else if crate::media::is_pdf(&path) {
                 let mut doc = Doc::media(self.next_id, &path, &self.syn);
                 doc.pdf = Some(Box::new(crate::media::PdfView::open(&path)));
@@ -641,7 +690,15 @@ impl App {
                 doc.note = Some(Box::new(nv));
                 Ok(doc)
             } else {
-                Doc::open(self.next_id, &path, &self.syn)
+                Doc::open(self.next_id, &path, &self.syn).map(|mut d| {
+                    // Un Word se ve con el tamaño de las vistas previas.
+                    if d.office {
+                        d.preview = d.preview.take().map(|pv| Box::new(pv.with_zoom(self.settings.preview_zoom)));
+                        // Y en páginas, en cuanto estén.
+                        d.pages_rx = Some(crate::office::start_pages(&path, &self.ctx));
+                    }
+                    d
+                })
             };
             match opened {
                 Ok(doc) => {
@@ -714,8 +771,8 @@ impl App {
             return true;
         }
         let Some(doc) = self.docs.get_mut(i) else { return false };
-        if doc.is_media() || doc.temp {
-            return true; // una imagen, un PDF o una versión antigua solo se miran
+        if doc.is_media() || doc.temp || doc.office {
+            return true; // una imagen, un PDF, un Word o una versión antigua solo se miran
         }
         if trim {
             doc.trim_trailing();
@@ -993,6 +1050,7 @@ impl App {
     pub fn run(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::NewFile => self.new_doc(),
+            Action::Templates => self.open_gallery(),
             Action::OpenFileDialog => self.open_file_dialog(FileMode::OpenFile),
             Action::OpenFolderDialog => self.open_file_dialog(FileMode::OpenFolder),
             Action::OpenPath(p) => self.open_path(&p),
@@ -1095,12 +1153,22 @@ impl App {
             }
             Action::Settings => self.dialog = Some(Dialog::Settings),
             Action::About => self.dialog = Some(Dialog::About),
+            Action::ToggleSidebar if self.zen => self.zen_side = !self.zen_side,
             Action::ToggleSidebar => {
                 self.settings.sidebar = !self.settings.sidebar;
                 self.settings_dirty = true;
             }
             Action::ShowSide(tab) => {
-                if self.settings.sidebar && self.side == tab {
+                // En «solo el editor», la barra lateral de ese modo.
+                if self.zen {
+                    if self.zen_side && self.side == tab {
+                        self.zen_side = false;
+                        return;
+                    }
+                    self.zen_side = true;
+                    self.settings.sidebar = true;
+                }
+                if self.settings.sidebar && self.side == tab && !self.zen {
                     self.settings.sidebar = false;
                 } else {
                     self.settings.sidebar = true;
@@ -1154,6 +1222,7 @@ impl App {
                 if self.zen || self.settings.f11_mode == "editor" {
                     // Solo el editor: sin barras ni paneles, a pantalla completa.
                     self.zen = !self.zen;
+                    self.zen_side = false;
                     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.zen));
                     if self.zen {
                         self.say("Solo el editor · F11 para volver", false);
@@ -1165,6 +1234,9 @@ impl App {
             }
             Action::Find | Action::Replace => {
                 self.settings.sidebar = true;
+                if self.zen {
+                    self.zen_side = true;
+                }
                 self.side = SideTab::Search;
                 self.psearch.on = false;
                 self.search.focus = if matches!(action, Action::Replace) { 2 } else { 1 };
@@ -1185,10 +1257,12 @@ impl App {
                     self.dialog = Some(Dialog::prompt("Ir a la línea", String::new(), PromptKind::GotoLine));
                 }
             }
-            Action::Zoom(d) if self.doc().is_some_and(|x| x.is_media()) => {
-                // En un PDF o una imagen, el tamaño de lo que se ve.
+            Action::Zoom(d) if self.doc().is_some_and(|x| x.pdf.is_some() || x.image.is_some() || x.sheet.is_some()) => {
+                // En un PDF, una imagen o una hoja, el tamaño de lo que se ve.
                 if let Some(doc) = self.doc_mut() {
-                    if let Some(pdf) = doc.pdf.as_mut() {
+                    if let Some(sh) = doc.sheet.as_mut() {
+                        sh.step_zoom(d);
+                    } else if let Some(pdf) = doc.pdf.as_mut() {
                         pdf.set_zoom(if d == 0 { 1.0 } else { pdf.zoom * 1.15f32.powi(d) });
                     } else if let Some(img) = doc.image.as_mut() {
                         img.step_zoom(d);
@@ -1226,6 +1300,18 @@ impl App {
                 self.settings.font_size =
                     if d == 0 { DEFAULT_FONT } else { (self.settings.font_size + d as f32).clamp(8.0, 40.0) };
                 self.settings_dirty = true;
+            }
+            Action::PdfTwoPages => {
+                if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    pdf.two = !pdf.two;
+                    // Al cambiar, enteras y sin perder la página por la que se iba.
+                    pdf.fit = true;
+                }
+            }
+            Action::PdfFitPage => {
+                if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    pdf.fit = true;
+                }
             }
             Action::Complete => self.update_completion(ctx, true),
             Action::Undo => self.edit(|d| d.undo()),
@@ -1410,16 +1496,40 @@ impl App {
                     release_focus(ctx);
                 }
             }
+            Action::TogglePreview if self.doc().is_some_and(|d| d.is_tex()) => {
+                // LaTeX se ve compilado, al lado.
+                self.split_preview();
+                self.popup = None;
+            }
             Action::TogglePreview => {
                 let zoom = self.settings.preview_zoom;
                 if let Some(doc) = self.doc_mut() {
-                    if doc.preview.is_some() {
+                    if doc.office {
+                        // Un documento: en páginas, o de corrido (sin páginas).
+                        doc.reading = !doc.reading;
+                        if doc.reading {
+                            doc.pages_off = doc.pdf.take();
+                        } else if doc.pages_off.is_some() {
+                            doc.pdf = doc.pages_off.take();
+                        }
+                    } else if doc.is_csv() {
+                        // Un CSV: la tabla, en lugar del texto (y otra vez, el texto).
+                        if doc.sheet.is_some() {
+                            doc.sheet = None;
+                        } else if let Some(p) = doc.path.clone().or_else(|| Some(PathBuf::from(&doc.name))) {
+                            doc.sheet = Some(Box::new(crate::sheet::SheetView::from_csv(&p, &doc.buf.text(), doc.buf.version())));
+                        }
+                    } else if doc.preview.is_some() {
                         doc.preview = None;
                     } else if let Some(html) = doc.previewable() {
                         doc.preview = Some(Box::new(crate::preview::PreviewState::new(html).with_zoom(zoom)));
                     }
                 }
                 self.popup = None;
+            }
+            Action::RefreshExplorer => {
+                self.explorer.refresh();
+                self.say("Carpeta leída de nuevo", false);
             }
             Action::ToggleHidden => {
                 self.settings.show_hidden = !self.settings.show_hidden;
@@ -1675,6 +1785,22 @@ impl App {
             Action::RunFileTests => self.run_file_tests(ctx),
             Action::RunAllTests => self.run_all_tests(ctx),
             Action::RunFailedTests => self.run_failed_tests(ctx),
+            Action::RunCoverage(which) => self.run_coverage(which, None, ctx),
+            Action::OpenCoverageHtml => {
+                let path = self.coverage_html_path();
+                if !path.is_file() {
+                    self.write_coverage_html();
+                }
+                if path.is_file() {
+                    ctx.open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
+                    self.say(format!("{} {}", tr("Informe en"), crate::chrome::short_path(&path.to_string_lossy())), false);
+                }
+            }
+            Action::ToggleCoverage => self.coverage.show = !self.coverage.show,
+            Action::SetCoverageLevel(l) => {
+                self.settings.coverage_level = l;
+                self.settings.save();
+            }
             Action::RunTestIn(p, n) => self.run_test_in(p, n, ctx),
             Action::RescanTests => self.rescan_tests(ctx),
             Action::NewTests => self.new_tests(),
@@ -1749,6 +1875,16 @@ impl App {
             }
             Action::Compare => self.compare_menu(),
             Action::CompareWith(with) => self.compare_with(with),
+            Action::ReviewDecided => self.review_decided(),
+            Action::AgentAsk(k) => self.agent_ask(k, ctx),
+            Action::AgentRewind(turn) => self.agent_rewind(turn),
+            Action::AgentShowChange(p) => self.agent_show_change(p),
+            Action::AgentAttach(p) => {
+                if !self.agent.open {
+                    self.toggle_agent();
+                }
+                self.agent_attach(vec![p]);
+            }
             Action::SavePatch(text) => {
                 self.new_doc();
                 let syn = &self.syn;
@@ -1831,7 +1967,12 @@ impl App {
                     self.focus = Focus::Editor;
                 }
             }
-            PromptKind::NewFile(dir) => {
+            PromptKind::NewFile(_) | PromptKind::NewFileFrom(..) => {
+                let (dir, given) = match kind {
+                    PromptKind::NewFileFrom(dir, body) => (dir, Some(body)),
+                    PromptKind::NewFile(dir) => (dir, None),
+                    _ => unreachable!(),
+                };
                 let p = dir.join(&value);
                 if p.exists() {
                     self.say(format!("Ya existe {}", p.display()), true);
@@ -1839,7 +1980,7 @@ impl App {
                     if let Some(parent) = p.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    let tpl = if self.settings.templates { crate::templates::for_new(&p, &self.settings.license) } else { None };
+                    let tpl = if given.is_some() || self.settings.templates { crate::templates::for_new_with(&p, &self.settings.license, given) } else { None };
                     match std::fs::write(&p, tpl.as_ref().map(|t| t.0.as_str()).unwrap_or("")) {
                         Ok(()) => {
                             self.explorer.refresh();
@@ -1917,6 +2058,17 @@ impl App {
             None => {
                 self.search.spots.clear();
                 self.search.matches = search::find_all(&doc.buf, &key.2, ignore);
+                // En un Word se busca en lo que se lee, no en las etiquetas del HTML.
+                if doc.office {
+                    self.search.matches.retain(|m| !crate::office::in_markup(&doc.buf.line_text(m.line), m.start));
+                }
+            }
+        }
+        // En un documento, lo que se busca se ve de corrido (las páginas no lo marcan).
+        if !key.2.is_empty() {
+            if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.office && d.pdf.is_some()) {
+                d.reading = true;
+                d.pages_off = d.pdf.take();
             }
         }
         self.search.key = key;
@@ -2057,6 +2209,9 @@ impl App {
     }
 
     pub fn replace_one(&mut self) {
+        if self.doc().is_some_and(|d| d.office) {
+            return;
+        }
         self.refresh_search();
         let ignore = self.settings.ignore_case;
         // La primera vez se elige la coincidencia; la siguiente, se cambia.
@@ -2090,6 +2245,9 @@ impl App {
     }
 
     pub fn replace_all(&mut self) {
+        if self.doc().is_some_and(|d| d.office) {
+            return;
+        }
         self.refresh_search();
         let ignore = self.settings.ignore_case;
         let n = self.search.matches.len();
@@ -2189,6 +2347,37 @@ impl App {
         None
     }
 
+    /// Cuánto zoom tiene lo que se ve, como lo cambia `Action::Zoom`: la
+    /// imagen o el PDF, la vista previa de al lado (si es la que tiene el
+    /// teclado), la nota, la vista previa o la letra del editor.
+    pub fn zoom_label(&self) -> Option<String> {
+        let d = self.doc()?;
+        let pct = |z: f32| format!("{} %", (z * 100.0).round() as i32);
+        if let Some(pdf) = &d.pdf {
+            return Some(pct(pdf.zoom));
+        }
+        if let Some(sh) = &d.sheet {
+            return Some(pct(sh.zoom));
+        }
+        if let Some(img) = &d.image {
+            return Some(img.zoom_percent().map(|z| format!("{z} %")).unwrap_or_else(|| crate::i18n::tr("Ajustada").into_owned()));
+        }
+        if self.split.keys && self.split.view == Some(crate::split::Split::Preview) {
+            if let Some((id, pv)) = &self.split.preview {
+                if *id == d.id {
+                    return Some(pct(pv.zoom()));
+                }
+            }
+        }
+        if let Some(nv) = &d.note {
+            return Some(pct(nv.zoom()));
+        }
+        if let Some(pv) = &d.preview {
+            return Some(pct(pv.zoom()));
+        }
+        Some(pct(self.settings.font_size / DEFAULT_FONT))
+    }
+
     pub fn lsp_name(&self, syntax: &str) -> Option<&str> {
         let (cmds, _) = lsp::server_for(syntax)?;
         cmds.iter().find_map(|c| self.lsps.get(c[0]).map(|l| l.name.as_str()))
@@ -2268,6 +2457,7 @@ impl App {
         if m.alt && !ctrl && !m.shift && !term {
             match key {
                 Key::Z => return Some(Action::ToggleWrap),
+                Key::K if !note => return Some(Action::AgentAsk(crate::agent::AiAsk::Add)),
                 Key::ArrowUp => return Some(Action::Tool(crate::tools::Tool::MoveUp)),
                 Key::ArrowDown => return Some(Action::Tool(crate::tools::Tool::MoveDown)),
                 _ => {}
@@ -2423,6 +2613,7 @@ impl App {
             return;
         }
         let mut acts = Vec::new();
+        let mut alt_hit = false;
         ctx.input_mut(|i| {
             i.events.retain(|ev| {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
@@ -2432,6 +2623,9 @@ impl App {
                             Some(Some(a)) => {
                                 if !modal {
                                     acts.push(a);
+                                }
+                                if modifiers.alt && !(modifiers.ctrl || modifiers.command) {
+                                    alt_hit = true;
                                 }
                                 return false;
                             }
@@ -2443,11 +2637,18 @@ impl App {
                         if !modal || matches!(a, Action::ToggleFullscreen) {
                             acts.push(a);
                         }
+                        if modifiers.alt && !(modifiers.ctrl || modifiers.command) {
+                            alt_hit = true;
+                        }
                         return false;
                     }
                 }
                 true
             });
+            // Alt+letra también llega como texto («k»): no es para escribirlo.
+            if alt_hit {
+                i.events.retain(|ev| !matches!(ev, egui::Event::Text(t) if t.chars().count() == 1));
+            }
         });
         // Ctrl+Tab cambia de pestaña (los Tab los aparta raw_input_hook).
         self.tabs.retain(|m| {
@@ -2471,8 +2672,13 @@ impl App {
         let viewing = self.doc().is_some_and(|d| d.is_media() || d.preview.is_some() || d.note.is_some()) || self.split.over;
         if (z - 1.0).abs() > 0.001 && !modal {
             if !viewing {
-                self.settings.font_size = (self.settings.font_size * z).clamp(8.0, 40.0);
-                self.settings_dirty = true;
+                // A pasos de un punto, como el pellizco y Ctrl++ / Ctrl+-.
+                self.zoom_acc += z.ln();
+                let n = crate::preview::steps_of(&mut self.zoom_acc);
+                if n != 0 {
+                    self.settings.font_size = (self.settings.font_size + n as f32).clamp(8.0, 40.0);
+                    self.settings_dirty = true;
+                }
             }
         } else if self.settings_dirty {
             self.settings.font_size = (self.settings.font_size * 2.0).round() / 2.0;

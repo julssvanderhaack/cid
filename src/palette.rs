@@ -112,7 +112,7 @@ impl App {
         flatten(&self.logo_menu(at).items, "", &mut items);
         flatten(&self.edit_menu(at).items, &tr("Edición"), &mut items);
         // Lo que tiene botón propio y ya no está en los menús.
-        let prev = self.doc().is_some_and(|d| d.previewable().is_some());
+        let prev = self.doc().is_some_and(|d| d.can_preview());
         let has = self.doc().is_some();
         let view = vec![
             MenuItem::new("Vista previa", "Ctrl+Shift+V", Action::TogglePreview).enabled(prev),

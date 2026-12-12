@@ -12,6 +12,8 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v
 
 struct State {
     factor: f32,
+    /// Lo pellizcado (en logaritmo) que aún no ha llegado a un paso.
+    acc: f32,
     last: f64,
     has_pointer: bool,
 }
@@ -41,7 +43,10 @@ impl Dispatch<ZwpPointerGesturesV1, ()> for State {
 impl Dispatch<ZwpPointerGesturePinchV1, ()> for State {
     fn event(state: &mut Self, _: &ZwpPointerGesturePinchV1, event: zwp_pointer_gesture_pinch_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            zwp_pointer_gesture_pinch_v1::Event::Begin { .. } => state.last = 1.0,
+            zwp_pointer_gesture_pinch_v1::Event::Begin { .. } => {
+                state.last = 1.0;
+                state.acc = 0.0;
+            }
             zwp_pointer_gesture_pinch_v1::Event::Update { scale, .. } => {
                 if scale > 0.0 && state.last > 0.0 {
                     state.factor *= (scale / state.last) as f32;
@@ -66,7 +71,7 @@ impl Pinch {
         let qh = queue.handle();
         let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=5, ()).ok()?;
         let gestures: ZwpPointerGesturesV1 = globals.bind(&qh, 1..=1, ()).ok()?;
-        let mut state = State { factor: 1.0, last: 1.0, has_pointer: false };
+        let mut state = State { factor: 1.0, acc: 0.0, last: 1.0, has_pointer: false };
         queue.roundtrip(&mut state).ok()?;
         // Pedir el puntero de un seat que no lo tiene es un error de protocolo.
         if !state.has_pointer {
@@ -83,4 +88,15 @@ impl Pinch {
         let _ = self.queue.dispatch_pending(&mut self.state);
         std::mem::replace(&mut self.state.factor, 1.0)
     }
+
+    /// El pellizco en pasos, como los botones − y +: cada 12 % de pellizco,
+    /// un paso (positivo, acercar). Lo que sobra espera al siguiente.
+    pub fn steps(&mut self) -> i32 {
+        let f = self.take();
+        if f > 0.0 {
+            self.state.acc += f.ln();
+        }
+        crate::preview::steps_of(&mut self.state.acc)
+    }
 }
+

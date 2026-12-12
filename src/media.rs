@@ -1,6 +1,6 @@
 //! Lo que se abre para mirar y no para editar: las imágenes (PNG, JPEG, GIF
 //! con su animación, WebP, BMP, ICO) y los PDF, cuyas páginas dibuja poppler
-//! (`pdftoppm`) según se van viendo. Todo se decodifica en otro hilo.
+//! (con hayro, dentro de Cid: ver `pdf.rs`) según se van viendo. Todo se decodifica en otro hilo.
 
 use crate::i18n::tr;
 use crate::theme::{alpha, mix};
@@ -283,38 +283,12 @@ impl PageText {
     }
 }
 
-/// Lee lo que da `pdftotext -bbox`: cada página con sus palabras y dónde están.
-fn parse_bbox(out: &str) -> Vec<PageText> {
-    let num = |tag: &str, name: &str| -> f32 { tag.split(&format!("{name}=\"")).nth(1).and_then(|v| v.split('"').next()).and_then(|v| v.parse().ok()).unwrap_or(0.0) };
-    let mut pages: Vec<PageText> = Vec::new();
-    let mut rest = out;
-    while let Some(i) = rest.find('<') {
-        rest = &rest[i..];
-        let Some(gt) = rest.find('>') else { break };
-        let tag = &rest[1..gt];
-        rest = &rest[gt + 1..];
-        if tag.starts_with("page ") {
-            pages.push(PageText { w: num(tag, "width"), h: num(tag, "height"), words: vec![] });
-        } else if tag.starts_with("word ") {
-            let end = rest.find("</word>").unwrap_or(rest.len());
-            if let Some(pg) = pages.last_mut() {
-                let r = Rect::from_min_max(pos2(num(tag, "xMin"), num(tag, "yMin")), pos2(num(tag, "xMax"), num(tag, "yMax")));
-                pg.words.push(Word { r, text: crate::preview::decode_entities(&rest[..end]) });
-            }
-            rest = &rest[end..];
-        }
-    }
-    pages
-}
-
-/// El texto de unas páginas, con poppler. `None`: no se puede (no está
-/// `pdftotext`, o no es el de poppler).
+/// El texto de unas páginas (de `first` a `last`, desde 1), leído por Cid.
 fn page_texts(path: &Path, first: usize, last: usize) -> Option<Vec<PageText>> {
-    let out = crate::sys::command("pdftotext").args(["-bbox", "-f", &first.to_string(), "-l", &last.to_string()]).arg(path).arg("-").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let pages = parse_bbox(&String::from_utf8_lossy(&out.stdout));
+    let pages: Vec<PageText> = (first..=last)
+        .filter_map(|n| crate::pdf::page_words(path, n))
+        .map(|(w, h, words)| PageText { w, h, words: words.into_iter().map(|(r, text)| Word { r, text }).collect() })
+        .collect();
     (!pages.is_empty()).then_some(pages)
 }
 
@@ -325,11 +299,14 @@ struct Geo {
     page_w: f32,
     page_h: f32,
     gap: f32,
+    /// Páginas por fila: 1, o 2 (una al lado de la otra).
+    per: usize,
 }
 
 impl Geo {
     fn page_rect(&self, i: usize) -> Rect {
-        Rect::from_min_size(pos2(self.left, self.top + i as f32 * (self.page_h + self.gap)), vec2(self.page_w, self.page_h))
+        let (row, col) = (i / self.per, i % self.per);
+        Rect::from_min_size(pos2(self.left + col as f32 * (self.page_w + self.gap), self.top + row as f32 * (self.page_h + self.gap)), vec2(self.page_w, self.page_h))
     }
 }
 
@@ -343,6 +320,10 @@ pub struct PdfView {
     rx: Receiver<(usize, u32, Result<ColorImage, String>)>,
     pub scroll: f32,
     pub zoom: f32,
+    /// Dos páginas, una al lado de la otra.
+    pub two: bool,
+    /// Que se vea la página entera (o las dos) en cuanto se dibuje.
+    pub fit: bool,
     pub error: Option<String>,
     current: usize,
     scroll_frac: Option<f32>,
@@ -378,6 +359,8 @@ impl PdfView {
             rx,
             scroll: 0.0,
             zoom: 1.0,
+            two: false,
+            fit: false,
             error: None,
             current: 1,
             scroll_frac: None,
@@ -392,24 +375,15 @@ impl PdfView {
             want_all: false,
             context: None,
         };
-        match crate::sys::command("pdfinfo").arg(path).output() {
-            Ok(out) if out.status.success() => {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some(n) = line.strip_prefix("Pages:") {
-                        v.pages = n.trim().parse().unwrap_or(0);
-                    } else if let Some(sz) = line.strip_prefix("Page size:") {
-                        let nums: Vec<f32> = sz.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-                        if nums.len() >= 2 && nums[0] > 0.0 {
-                            v.ratio = nums[1] / nums[0];
-                        }
-                    }
-                }
+        match crate::pdf::info(path) {
+            Ok((pages, ratio)) => {
+                v.pages = pages;
+                v.ratio = ratio;
                 if v.pages == 0 {
                     v.error = Some("el PDF no tiene páginas".into());
                 }
             }
-            Ok(out) => v.error = Some(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("no se pudo leer").to_string()),
-            Err(_) => v.error = Some("hace falta poppler (pdfinfo y pdftoppm) para ver los PDF".into()),
+            Err(e) => v.error = Some(e),
         }
         v
     }
@@ -427,7 +401,11 @@ impl PdfView {
         if self.pages == 0 {
             return String::new();
         }
-        tr(&format!("Página {} de {} · {} %", self.current, self.pages, (self.zoom * 100.0).round())).into_owned()
+        if self.two && self.current < self.pages {
+            tr(&format!("Páginas {}-{} de {}", self.current, self.current + 1, self.pages)).into_owned()
+        } else {
+            tr(&format!("Página {} de {}", self.current, self.pages)).into_owned()
+        }
     }
 
     fn request(&mut self, page: usize, width: u32, ctx: &egui::Context) {
@@ -436,23 +414,8 @@ impl PdfView {
         }
         let (tx, path, ctx) = (self.tx.clone(), self.path.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let n = page.to_string();
-            let res = crate::sys::command("pdftoppm")
-                .args(["-f", &n, "-l", &n, "-scale-to-x", &width.to_string(), "-scale-to-y", "-1", "-png"])
-                .arg(&path)
-                .output()
-                .map_err(|e| e.to_string())
-                .and_then(|out| {
-                    if out.status.success() {
-                        image::load_from_memory(&out.stdout).map_err(|e| e.to_string())
-                    } else {
-                        Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("error").to_string())
-                    }
-                })
-                .map(|img| {
-                    let img = img.to_rgba8();
-                    ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
-                });
+            // Un PDF roto no debe tirar Cid: lo que falle al dibujarlo, como error.
+            let res = std::panic::catch_unwind(|| crate::pdf::render_page(&path, page, width)).unwrap_or_else(|_| Err("no se pudo dibujar la página".into()));
             let _ = tx.send((page, width, res));
             ctx.request_repaint();
         });
@@ -472,7 +435,9 @@ impl PdfView {
 
     /// La palabra más cercana a un punto de la pantalla, si la página de ahí tiene texto.
     fn word_at(&self, pos: Pos2, geo: &Geo) -> Option<WPos> {
-        let i = (((pos.y - geo.top) / (geo.page_h + geo.gap)).floor().max(0.0) as usize).min(self.pages.saturating_sub(1));
+        let row = ((pos.y - geo.top) / (geo.page_h + geo.gap)).floor().max(0.0) as usize;
+        let col = usize::from(geo.per == 2 && pos.x > geo.left + geo.page_w + geo.gap * 0.5);
+        let i = (row * geo.per + col).min(self.pages.saturating_sub(1));
         let pt = self.texts.get(&(i + 1))?;
         let r = geo.page_rect(i);
         let p = pos2((pos.x - r.left()) * pt.w / geo.page_w.max(1.0), (pos.y - r.top()) * pt.h / geo.page_h.max(1.0));
@@ -539,22 +504,33 @@ impl PdfView {
         }
         let sb = 10.0;
         let gap = 14.0;
-        let base_w = (rect.width() - sb - 40.0).clamp(120.0, 1000.0);
+        // Una página por fila, o dos (la 1 y la 2, la 3 y la 4…).
+        let per = if self.two && self.pages > 1 { 2 } else { 1 };
+        let rows = self.pages.div_ceil(per);
+        let base_w = ((rect.width() - sb - 40.0 - gap * (per as f32 - 1.0)) / per as f32).clamp(120.0, 1000.0);
         let mut page_w = base_w * self.zoom;
         let mut page_h = page_w * self.ratio;
         let view_h = rect.height();
         if let Some(k) = self.scroll_frac.take() {
             self.scroll = (self.scroll + view_h * 0.5) * k - view_h * 0.5;
         }
+        // La página entera (o las dos): que quepa de alto y de ancho, y arriba la fila de la que se ve.
+        if std::mem::take(&mut self.fit) {
+            let row = (self.current.max(1) - 1) / per;
+            self.zoom = ((view_h - gap * 2.0) / (base_w * self.ratio)).min(1.0).clamp(0.25, 5.0);
+            page_w = base_w * self.zoom;
+            page_h = page_w * self.ratio;
+            self.scroll = row as f32 * (page_h + gap);
+        }
         if interactive && ui.rect_contains_pointer(rect) {
             let (delta, zd) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
             if (zd - 1.0).abs() > 0.001 {
                 // Ctrl+rueda: el tamaño, sin perder el sitio.
-                let frac = (self.scroll + view_h * 0.5) / (self.pages as f32 * (page_h + gap));
+                let frac = (self.scroll + view_h * 0.5) / (rows as f32 * (page_h + gap));
                 self.zoom = (self.zoom * zd).clamp(0.25, 5.0);
                 page_w = base_w * self.zoom;
                 page_h = page_w * self.ratio;
-                self.scroll = frac * self.pages as f32 * (page_h + gap) - view_h * 0.5;
+                self.scroll = frac * rows as f32 * (page_h + gap) - view_h * 0.5;
             } else {
                 self.scroll -= delta.y;
             }
@@ -567,8 +543,9 @@ impl PdfView {
         }
         // Elegir texto con el ratón: arrastrar, doble clic (la palabra),
         // triple (la línea) y Mayús+clic (hasta ahí).
-        let x = if page_w + sb + 20.0 <= rect.width() { rect.left() + (rect.width() - sb - page_w) * 0.5 } else { rect.left() + 10.0 };
-        let geo = Geo { left: x, top: rect.top() + gap - self.scroll, page_w, page_h, gap };
+        let row_w = page_w * per as f32 + gap * (per as f32 - 1.0);
+        let x = if row_w + sb + 20.0 <= rect.width() { rect.left() + (rect.width() - sb - row_w) * 0.5 } else { rect.left() + 10.0 };
+        let geo = Geo { left: x, top: rect.top() + gap - self.scroll, page_w, page_h, gap, per };
         let (pressed, down, shift, mouse) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.latest_pos()));
         let mut started = false;
         if let Some(m) = mouse.filter(|_| interactive) {
@@ -671,19 +648,21 @@ impl PdfView {
             let at = resp.interact_pointer_pos().or(mouse).unwrap_or(rect.center());
             self.context = Some(ViewMenu { at, copy: self.selected_text(), ..Default::default() });
         }
-        let total = self.pages as f32 * (page_h + gap) + gap;
+        let total = rows as f32 * (page_h + gap) + gap;
         let max_scroll = (total - view_h).max(0.0);
         self.scroll = self.scroll.clamp(0.0, max_scroll);
         let sel = self.selection();
         let sel_col = alpha(t.accent, 0.35);
-        let first = ((self.scroll - gap) / (page_h + gap)).floor().max(0.0) as usize;
-        let last = (((self.scroll + view_h) / (page_h + gap)).floor() as usize).min(self.pages - 1);
-        self.current = (((self.scroll + view_h * 0.4) / (page_h + gap)).floor() as usize).min(self.pages - 1) + 1;
+        let first_row = ((self.scroll - gap) / (page_h + gap)).floor().max(0.0) as usize;
+        let last_row = (((self.scroll + view_h) / (page_h + gap)).floor() as usize).min(rows - 1);
+        let first = first_row * per;
+        let last = ((last_row + 1) * per).min(self.pages) - 1;
+        self.current = (((self.scroll + view_h * 0.4) / (page_h + gap)).floor() as usize).min(rows - 1) * per + 1;
         let want = ((page_w * ctx.pixels_per_point() / 64.0).ceil() * 64.0).clamp(128.0, 4096.0) as u32;
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         for i in first..=last {
             let page = i + 1;
-            let r = Rect::from_min_size(pos2(x, rect.top() + gap + i as f32 * (page_h + gap) - self.scroll), vec2(page_w, page_h));
+            let r = geo.page_rect(i);
             p.rect_filled(r.translate(vec2(0.0, 2.0)).expand(1.0), 2.0, Color32::from_black_alpha(60));
             p.rect_filled(r, 0.0, Color32::WHITE);
             match self.textures.get(&page) {
@@ -843,10 +822,8 @@ adiós"));
 
     #[test]
     fn pdf_words() {
-        // Lo que da `pdftotext -bbox`.
-        let out = "<html><body><doc>\n  <page width=\"595.000000\" height=\"842.000000\">\n    <word xMin=\"56.8\" yMin=\"57.2\" xMax=\"90.1\" yMax=\"70.4\">Hola</word>\n    <word xMin=\"94.0\" yMin=\"57.2\" xMax=\"150.0\" yMax=\"70.4\">T&amp;C</word>\n    <word xMin=\"56.8\" yMin=\"75.0\" xMax=\"99.0\" yMax=\"88.2\">adiós</word>\n  </page>\n  <page width=\"595\" height=\"842\">\n  </page>\n</doc></body></html>";
-        let pages = parse_bbox(out);
-        assert_eq!(pages.len(), 2);
+        let w = |x0: f32, y0: f32, x1: f32, y1: f32, t: &str| Word { r: Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), text: t.into() };
+        let pages = [PageText { w: 595.0, h: 842.0, words: vec![w(56.8, 57.2, 90.1, 70.4, "Hola"), w(94.0, 57.2, 150.0, 70.4, "T&C"), w(56.8, 75.0, 99.0, 88.2, "adiós")] }, PageText { w: 595.0, h: 842.0, words: vec![] }];
         let pt = &pages[0];
         assert_eq!((pt.w, pt.h, pt.words.len()), (595.0, 842.0, 3));
         assert_eq!(pt.words[1].text, "T&C");

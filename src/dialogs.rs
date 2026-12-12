@@ -73,6 +73,8 @@ pub enum PromptKind {
     GotoLine,
     RenameSymbol,
     NewFile(PathBuf),
+    /// Un fichero nuevo con la plantilla elegida en Plantillas….
+    NewFileFrom(PathBuf, String),
     NewFolder(PathBuf),
     Rename(PathBuf),
     Git(crate::git::GitAsk),
@@ -93,6 +95,8 @@ pub enum Dialog {
     File(FileDialog),
     /// El formulario de un evento de la agenda.
     Event(Box<crate::agenda::EventForm>),
+    /// Plantillas de ficheros y de código, por lenguaje.
+    Gallery(Box<crate::gallery::Gallery>),
     Picker {
         title: String,
         filter: String,
@@ -1029,6 +1033,15 @@ impl App {
             }
             Dialog::Event(f) => {
                 if self.event_form_ui(ui, full, f, &lk, id, enter, bh) {
+                    close = true;
+                }
+            }
+            Dialog::Gallery(g) => {
+                if self.gallery_ui(ui, full, g, &lk, id, enter, bh) {
+                    // Si ha abierto otro (el del nombre del fichero), ese se queda.
+                    if self.dialog.is_some() {
+                        return;
+                    }
                     close = true;
                 }
             }

@@ -54,6 +54,7 @@ pub enum Icon {
     Gear,
     ChevronDown,
     ChevronRight,
+    ChevronLeft,
     Close,
     Minimize,
     Fullscreen,
@@ -73,6 +74,10 @@ pub enum Icon {
     Save,
     Undo,
     Redo,
+    /// Dos flechas en círculo: volver a leer.
+    Refresh,
+    /// Una marca de «sí».
+    Check,
     Tabs,
     Outline,
     Snippet,
@@ -80,6 +85,10 @@ pub enum Icon {
     Wrap,
     Split,
     Git,
+    /// Dos páginas, una al lado de la otra.
+    TwoPages,
+    /// La página entera: una hoja entre dos topes, arriba y abajo.
+    FitPage,
 }
 
 pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Color32) {
@@ -135,6 +144,9 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
         }
         Icon::ChevronRight => {
             p.line(vec![at(-0.25, -0.5), at(0.3, 0.0), at(-0.25, 0.5)], s);
+        }
+        Icon::ChevronLeft => {
+            p.line(vec![at(0.25, -0.5), at(-0.3, 0.0), at(0.25, 0.5)], s);
         }
         Icon::Close => {
             line(at(-0.6, -0.6), at(0.6, 0.6));
@@ -233,6 +245,32 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             pts.push(at(-0.35 * k, 0.6));
             p.line(pts, s);
             p.line(vec![at(-0.42 * k, -0.63), at(-0.8 * k, -0.25), at(-0.42 * k, 0.13)], s);
+        }
+        Icon::TwoPages => {
+            let rs = Stroke::new(1.4, color);
+            p.rect_stroke(Rect::from_min_max(at(-0.9, -0.65), at(-0.1, 0.65)), 1.0, rs, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(at(0.1, -0.65), at(0.9, 0.65)), 1.0, rs, egui::StrokeKind::Middle);
+        }
+        Icon::FitPage => {
+            let rs = Stroke::new(1.4, color);
+            p.rect_stroke(Rect::from_min_max(at(-0.45, -0.55), at(0.45, 0.55)), 1.0, rs, egui::StrokeKind::Middle);
+            line(at(-0.75, -0.85), at(0.75, -0.85));
+            line(at(-0.75, 0.85), at(0.75, 0.85));
+        }
+        Icon::Check => {
+            p.line(vec![at(-0.7, 0.05), at(-0.2, 0.55), at(0.75, -0.5)], Stroke::new(2.0, color));
+        }
+        Icon::Refresh => {
+            // Una circunferencia abierta arriba a la derecha, con su punta.
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + 0.45 + i as f32 * (2.0 * std::f32::consts::PI - 0.9) / 20.0;
+                    at(a.cos() * 0.72, a.sin() * 0.72)
+                })
+                .collect();
+            let end = *pts.last().unwrap();
+            p.line(pts, s);
+            p.line(vec![end + egui::vec2(-0.42 * r, -0.12 * r), end, end + egui::vec2(-0.08 * r, 0.42 * r)], s);
         }
         Icon::Split => {
             p.rect_stroke(Rect::from_min_max(at(-0.9, -0.65), at(0.9, 0.65)), 3.0, s, StrokeKind::Inside);

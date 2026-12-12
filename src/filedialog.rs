@@ -165,7 +165,7 @@ impl App {
             FileMode::Export(crate::print::Export::Markdown) => "Exportar a Markdown",
             FileMode::Export(_) => "Exportar a PDF",
             FileMode::Image => "Insertar una imagen",
-            FileMode::ImportNotes => "Importar a las notas (Markdown, HTML o PDF)",
+            FileMode::ImportNotes => "Importar a las notas (Markdown, HTML, Word, OpenDocument o PDF)",
         };
         let size = vec2(920.0f32.min(full.width() - 40.0), 640.0f32.min(full.height() - 40.0));
         let rect = dialog_frame(ui, full, size, lk, id, title);

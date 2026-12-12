@@ -51,6 +51,8 @@ pub struct EdCx<'a> {
     pub rainbow: bool,
     /// Las pruebas: (línea, sin probar / corriendo / bien o mal).
     pub tests: &'a [(usize, Option<Option<bool>>)],
+    /// La cobertura: (línea, marca de gnatcov), en orden.
+    pub coverage: &'a [(usize, u8)],
     /// La línea con bombilla (hay arreglos del servidor).
     pub bulb: Option<usize>,
     /// Las pistas de tipos al final de cada línea: (línea, texto), en orden.
@@ -962,6 +964,20 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         if let Some(Some(bps)) = cx.breakpoints {
             if bps.contains(&line) {
                 gp.circle_filled(pos2(gutter.left() + 15.0, y + lh * 0.5), (lh * 0.26).min(6.0), t.red);
+            }
+        }
+        // La cobertura: verde lo que pasan las pruebas, rojo lo que no, naranja a medias.
+        if let Ok(k) = cx.coverage.binary_search_by_key(&line, |x| x.0) {
+            let c = match cx.coverage[k].1 {
+                b'+' => Some(t.green),
+                b'-' => Some(t.red),
+                b'!' => Some(t.warn),
+                b'#' | b'*' => Some(t.blue),
+                _ => None,
+            };
+            if let Some(c) = c {
+                painter.rect_filled(Rect::from_min_max(pos2(gutter.right(), y), pos2(text_rect.right(), block.bottom())), 0.0, alpha(c, 0.09));
+                gp.rect_filled(Rect::from_min_max(pos2(gutter.left(), y), pos2(gutter.left() + 3.0, block.bottom())), 0.0, alpha(c, 0.85));
             }
         }
         if cx.exec == Some(line) {

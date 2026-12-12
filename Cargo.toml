@@ -1,6 +1,6 @@
 [package]
 name = "cid"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 description = "Un editor de texto y código ligero escrito en Rust"
 authors = ["Julio Albisua"]
@@ -20,9 +20,19 @@ toml = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
+# Recorrer el proyecto respetando .gitignore (lo de ripgrep), sin ripgrep.
+ignore = "0.4"
 similar = "2"
+# Los PDF (verlos y su texto), en Rust: sin poppler.
+hayro = "0.10"
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
+spellbook = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"
+calamine = "0.32"
+docxide-pdf = { version = "0.23", default-features = false }
+ravenrs-word = "27"
 
 # Lo que se puede quitar o poner al compilar (`--no-default-features
 # --features ...`); compilar.sh elige las de cada sistema.

@@ -27,39 +27,15 @@ const MAX_FILES: usize = 30_000;
 const MAX_SIZE: u64 = 1_500_000;
 const SKIP_DIRS: &[&str] = &["target", "node_modules", "build", "dist", "vendor", "__pycache__", ".git", ".venv", "venv"];
 
-/// Los ficheros del proyecto: con `rg --files` (que respeta .gitignore) o,
-/// si no está, recorriendo la carpeta.
+/// Los ficheros del proyecto, como los da `rg --files` pero sin ripgrep:
+/// sin los ocultos, sin lo que dice .gitignore (y .ignore) y sin las carpetas
+/// de compilados y dependencias.
 pub fn project_files(root: &Path) -> Vec<PathBuf> {
-    if let Ok(out) = crate::sys::command("rg").arg("--files").current_dir(root).output() {
-        if out.status.success() || !out.stdout.is_empty() {
-            return String::from_utf8_lossy(&out.stdout).lines().take(MAX_FILES).map(|l| root.join(l)).collect();
-        }
-    }
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let p = e.path();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => {
-                    if !SKIP_DIRS.contains(&name.as_str()) {
-                        stack.push(p);
-                    }
-                }
-                Ok(t) if t.is_file() => out.push(p),
-                _ => {}
-            }
-            if out.len() >= MAX_FILES {
-                return out;
-            }
-        }
-    }
-    out
+    let walk = ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .filter_entry(|e| !(e.file_type().is_some_and(|t| t.is_dir()) && e.depth() > 0 && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
+        .build();
+    walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).take(MAX_FILES).collect()
 }
 
 struct Lang {
@@ -96,6 +72,11 @@ fn lang(ext: &str) -> Option<Lang> {
             ],
             &[r"^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:abstract[ \t]+)?(?:class|interface|enum|type|namespace)[ \t]+([A-Za-z_$][\w$]*)"],
             true,
+        ),
+        "adb" | "ads" | "ada" => l(
+            &[r"(?i)^[ \t]*(?:overriding[ \t]+|not[ \t]+overriding[ \t]+)?(?:procedure|function|entry)[ \t]+([A-Za-z][\w.]*)"],
+            &[r"(?i)^[ \t]*(?:package(?:[ \t]+body)?|type|subtype|task(?:[ \t]+(?:type|body))?|protected(?:[ \t]+(?:type|body))?)[ \t]+([A-Za-z][\w.]*)"],
+            false,
         ),
         "go" => l(&[r"^func[ \t]+(?:\([^)]*\)[ \t]*)?([A-Za-z_]\w*)"], &[r"^type[ \t]+([A-Za-z_]\w*)"], false),
         "php" => l(&[r"function[ \t]+&?([A-Za-z_]\w*)"], &[r"^[ \t]*(?:abstract[ \t]+|final[ \t]+)*(?:class|interface|trait|enum)[ \t]+([A-Za-z_]\w*)"], false),

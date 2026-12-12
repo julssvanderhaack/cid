@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Watch {
-    last_check: Option<Instant>,
+    pub(crate) last_check: Option<Instant>,
     /// Los documentos ya preguntados por un cambio en el disco (id → mtime avisado).
     asked: HashMap<u64, Option<std::time::SystemTime>>,
     /// Cuándo cambió cada documento por última vez (para el autoguardado).
@@ -62,6 +62,37 @@ impl App {
     /// Mira cada poco si los ficheros abiertos han cambiado en el disco, y
     /// guarda solos los que lo piden.
     pub fn files_tick(&mut self, ctx: &egui::Context) {
+        // Los documentos que se estaban repartiendo en páginas.
+        let mut failed = Vec::new();
+        for d in self.docs.iter_mut() {
+            let Some(rx) = &d.pages_rx else { continue };
+            let Ok(r) = rx.try_recv() else { continue };
+            d.pages_rx = None;
+            match r {
+                Ok(pdf) => {
+                    let mut v = crate::media::PdfView::open(&pdf);
+                    // Al volver a leerlo, en la misma página.
+                    if let Some(old) = d.pdf.as_ref().or(d.pages_off.as_ref()) {
+                        v.scroll = old.scroll;
+                        v.zoom = old.zoom;
+                        v.two = old.two;
+                    }
+                    if d.reading {
+                        d.pages_off = Some(Box::new(v));
+                    } else {
+                        d.pdf = Some(Box::new(v));
+                    }
+                }
+                Err(e) => {
+                    // Sin páginas: se queda de corrido.
+                    d.reading = true;
+                    failed.push(format!("{}: {e}", d.name));
+                }
+            }
+        }
+        for e in failed {
+            self.say(e, true);
+        }
         // El autoguardado: 1,5 s después de la última edición.
         if self.settings.autosave {
             let mut save = Vec::new();
@@ -114,7 +145,18 @@ impl App {
             }
             if !d.buf.dirty() {
                 if let Ok(mut fresh) = crate::doc::Doc::open(d.id, &p, &self.syn) {
-                    fresh.preview = d.preview.take();
+                    if d.preview.is_some() {
+                        fresh.preview = d.preview.take();
+                    }
+                    // Un CSV visto como tabla sigue así (con el texto nuevo).
+                    if let Some(mut sh) = d.sheet.take() {
+                        sh.version = u64::MAX;
+                        fresh.sheet = Some(sh);
+                    }
+                    // El texto nuevo, aunque su número de versión coincida con el de antes.
+                    if let Some(pv) = fresh.preview.as_mut() {
+                        pv.refresh();
+                    }
                     fresh.top = d.top;
                     let pos = d.caret.min(fresh.buf.len_chars());
                     fresh.caret = pos;
@@ -159,6 +201,17 @@ impl App {
             Ok(mut fresh) => {
                 let d = &mut self.docs[i];
                 fresh.top = d.top;
+                if fresh.office && d.preview.is_some() {
+                    fresh.preview = d.preview.take();
+                }
+                if fresh.office {
+                    // Las páginas, otra vez (con el documento nuevo).
+                    fresh.reading = d.reading;
+                    fresh.pages_rx = Some(crate::office::start_pages(&p, &self.ctx));
+                }
+                if let Some(pv) = fresh.preview.as_mut() {
+                    pv.refresh();
+                }
                 let pos = d.caret.min(fresh.buf.len_chars());
                 fresh.caret = pos;
                 fresh.anchor = pos;

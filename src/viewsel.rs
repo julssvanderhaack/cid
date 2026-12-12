@@ -280,6 +280,8 @@ impl App {
                 if let Some(d) = self.doc_mut() {
                     if let Some(v) = d.diff.as_mut() {
                         v.want_all = true;
+                    } else if let Some(v) = d.sheet.as_mut() {
+                        v.want_all = true;
                     } else if let Some(v) = d.pdf.as_mut() {
                         v.want_all = true;
                     } else if let Some(v) = d.preview.as_mut() {

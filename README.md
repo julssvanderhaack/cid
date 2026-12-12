@@ -8,6 +8,8 @@ depuración), vista previa de Markdown y HTML, sesiones SSH y unas **notas con
 formato al estilo de OneNote** con su agenda. En español y en inglés, con
 temas propios y todos los de Omarchy.
 
+Lo nuevo de cada versión está en [CHANGELOG.md](CHANGELOG.md).
+
 ![El editor: pestañas por tipo de fichero, explorador, marcas de git, cabecera fija, minimapa y la terminal](docs/capturas/editor.png)
 
 ## Capturas
@@ -23,7 +25,7 @@ temas propios y todos los de Omarchy.
 | ![Ajustes: el desplegable de temas](docs/capturas/temas.png) | ![El editor con un tema claro](docs/capturas/tema-claro.png) |
 | **Ajustes** por páginas; los temas de Omarchy, cada uno con sus colores. | **Temas claros y oscuros**; los colores de las pestañas, a tu gusto. |
 | ![El panel de pruebas con lo que salió de cada una](docs/capturas/pruebas.png) | ![Ajustes: el desplegable de los botones de la ventana](docs/capturas/botones.png) |
-| **Pruebas** de todo el proyecto (Rust, Python, Go, JavaScript): todas, las que fallaron o una sola, con ✓ y ✗. | **Botones de la ventana** en el estilo que prefieras, cada uno con su muestra. |
+| **Pruebas** de todo el proyecto (Rust, Python, Go, JavaScript, Ada): todas, las que fallaron o una sola, con ✓ y ✗, y su **cobertura**. | **Botones de la ventana** en el estilo que prefieras, cada uno con su muestra. |
 
 ## Instalar
 
@@ -31,8 +33,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.7.1-linux-x86_64.tar.gz
-cd cid-0.7.1-linux-x86_64
+tar xf cid-0.7.2-linux-x86_64.tar.gz
+cd cid-0.7.2-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -105,15 +107,13 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - Las tareas y «Ejecutar» usan `cmd`, y la terminal, PowerShell.
 - Las tipografías se leen de las carpetas de Windows; la fecha, los avisos
   de la agenda y el portapapeles (HTML e imágenes) son los del sistema.
-- Buscar en el proyecto funciona sin `rg` ni `grep` (si están, se usan).
 - El PDF se hace con Edge (o Chrome); «Imprimir» se lo pide al programa que
   tenga los PDF y, si no sabe, lo abre.
 - SSH: el `ssh` de Windows no tiene conexión maestra, así que listar, abrir
   y guardar necesitan entrar con clave o con el agente (sin contraseña).
 - Claude: si no hay un `claude` en el `PATH`, se usa el que trae la
   extensión de VS Code.
-- No hay pellizco del touchpad (`Ctrl+rueda` sí) y el visor de PDF sigue
-  necesitando `poppler` (`pdfinfo`, `pdftoppm`).
+- No hay pellizco del touchpad (`Ctrl+rueda` sí).
 
 ## Qué tiene
 
@@ -133,7 +133,10 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   «Ver al lado». No está mientras se ve el
   panel de pestañas de la barra lateral, ni con un solo fichero (entonces el
   `+` de nuevo archivo va en la barra de arriba).
-  Las pestañas se **arrastran** para cambiarlas de sitio.
+  Las pestañas se **arrastran** para cambiarlas de sitio. Si no caben, no
+  se encogen: la fila se **desplaza** con las flechas `‹` `›` de los lados,
+  la rueda del ratón o el touchpad (y la que eliges se pone a la vista); el
+  `+` de nuevo archivo pasa entonces a la barra de arriba.
 - **Varias ventanas**,(`Ctrl+Alt+N` o «Ventana nueva» en el
   menú): cada una con sus pestañas, su carpeta, su terminal y su panel de
   Claude. Una pestaña se lleva a otra ventana arrastrándola fuera de la suya
@@ -174,8 +177,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
     coincidencia y `F3` / ↑ ↓ van de una en una por lo que se ve, marcando la
     misma en la lista. En una nota busca en sus párrafos y tablas, y
     reemplaza sin quitar el formato. Con «En
-    el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (con `rg`, o
-    `grep`), por palabra completa o expresión regular, agrupado por fichero;
+    el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (lo hace
+    Cid, sin `rg` ni `grep`, saltándose lo de `.gitignore`), por palabra completa o expresión regular, agrupado por fichero;
     el clic derecho, en un fichero o en una de sus líneas, da el mismo menú
     que en el explorador («Abrir», en una línea, lleva a ella), y si se
     renombra o se borra algo, la búsqueda se repite;
@@ -199,15 +202,38 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   ese fichero por esa sección. Los atajos siguen valiendo: `Ctrl+F` marca lo
   buscado en lo que se ve y `F3` / `Shift+F3` van de uno a otro; `Ctrl+Z` /
   `Ctrl+Y`. **Zoom**, también en la de al lado: los botones `−` `100 %` `+`
-  de abajo a la derecha (salen al pasar el ratón; el porcentaje vuelve al
-  normal), `Ctrl++` / `Ctrl+-` / `Ctrl+0`, `Ctrl+rueda` y el pellizco del
+  de la barra de abajo (a la izquierda del agente de IA; el porcentaje vuelve
+  al normal), `Ctrl++` / `Ctrl+-` / `Ctrl+0`, `Ctrl+rueda` y el pellizco del
   touchpad. Las imágenes crecen con la letra, lo que se estaba leyendo no se
   mueve de su sitio y las vistas previas siguientes se abren con el último
   tamaño elegido.
 - **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
-  acerca, arrastrar mueve, doble clic ajusta) y los PDF (hace falta
-  `poppler`; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
-  touchpad cambian el tamaño).
+  acerca, arrastrar mueve, doble clic ajusta) y los PDF (los lee y los
+  dibuja el propio Cid, sin instalar nada; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
+  touchpad cambian el tamaño). En un PDF, la barra de abajo lleva además
+  **dos páginas** (una al lado de la otra) y **la página entera** (o las dos).
+  Los **documentos** de Word (`.docx`, y también el antiguo `.doc`),
+  OpenDocument de LibreOffice (`.odt`, `.ott`, `.fodt`) y RTF se ven **en
+  páginas**, como en un procesador de textos: con sus márgenes, encabezados
+  y pies, tablas e imágenes, una página bajo otra o dos al lado (con el
+  zoom y la página entera del visor de PDF), y se elige y copia el texto.
+  Cid los reparte en páginas él mismo (con el motor de WordCraft,
+  `ravenrs-word`, y `docxide-pdf`), sin Word ni LibreOffice; la primera vez
+  tarda un poco y luego se guardan en la caché. Con el **ojo** se leen de
+  corrido, sin páginas, y al **buscar** se pasa a esa vista, que es donde se
+  marcan los resultados. Son de solo lectura.
+  Las **hojas de cálculo** (Excel `.xlsx`, `.xlsm`, `.xlsb`, `.xls` y
+  LibreOffice `.ods`) se ven como tabla: columnas A, B, C…, filas, las hojas
+  abajo y, arriba, la celda elegida con lo que tiene o su fórmula. Se eligen
+  celdas con el ratón (o pulsando en las letras y números de los lados) y
+  con las flechas y Mayús, y `Ctrl+C` las copia con tabuladores, para
+  pegarlas en otra hoja. Las fórmulas no se recalculan (se ve el resultado
+  que se guardó) y no se editan. Los **CSV** y **TSV** se ven igual con el
+  ojo, y con el ojo se vuelve al texto, que se edita como siempre.
+- **Zoom en la barra de abajo**, en todo (código, notas, vistas previas,
+  imágenes, PDF): `−` `100 %` `+` a la izquierda del agente de IA. El
+  pellizco del touchpad también vale en el código y va **a pasos**, como los
+  botones (en el código, un punto de letra cada vez), igual que `Ctrl+rueda`.
 - **Seleccionar y copiar en los visores** (la vista previa, la de al lado,
   los PDF y el comparador): el texto que se ve se elige arrastrando con el
   ratón (doble clic: la palabra; triple: el párrafo o la línea; `Mayús+clic`:
@@ -216,7 +242,7 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   «Seleccionar todo» (y, sobre un enlace, abrirlo o copiarlo). De la vista
   previa se copia lo que se lee, no el Markdown: las listas con sus marcas y
   las tablas con tabuladores. En el comparador se elige en un lado cada vez.
-  En los PDF se elige por palabras (el texto lo da `pdftotext` de poppler; en
+  En los PDF se elige por palabras (el texto lo saca Cid de la página; en
   una página sin texto, o con el botón del medio, arrastrar la mueve). En una
   imagen, `Ctrl+C` y el botón derecho copian la imagen. Lo mismo en la
   **conversación con Claude**: se elige de un mensaje a otro (preguntas,
@@ -294,8 +320,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Autocompletado**: las palabras del fichero y las palabras clave del
   lenguaje, y lo que diga su servidor LSP si está instalado (`rust-analyzer`,
   `clangd`, `pyright`, `typescript-language-server`, `gopls`,
-  `lua-language-server`, `bash-language-server`…). Sale solo al escribir, o
-  con `Ctrl+Espacio`; `Enter` o `Tab` lo aceptan.
+  `lua-language-server`, `bash-language-server`, `ada_language_server`…).
+  Sale solo al escribir, o con `Ctrl+Espacio`; `Tab` lo acepta, y `Enter` y
+  `→` lo cierran sin poner nada (Enter sigue en la línea siguiente).
 - **Terminal integrada** (`Ctrl+J`): el emulador de Alacritty, con los
   colores del tema. Se abre en la carpeta del proyecto o en la del fichero
   activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
@@ -323,6 +350,12 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **F11** (la barra de abajo sigue a la vista): toda la ventana a pantalla completa o solo el editor (con la vista
   partida y la terminal, y si se quiere la barra del agente de IA), según
   Ajustes → Apariencia.
+- **Plantillas** (menú de Cid → Plantillas…): las de fichero y los
+  esqueletos de código de cada lenguaje, con un selector de lenguaje (sale el
+  del fichero que se ve) y por tipos: ficheros, funciones, clases y tipos,
+  control, pruebas y otras, con lo que quedaría al lado. Las de fichero piden
+  el nombre y lo crean; las demás se escriben donde está el cursor. Salen
+  también las tuyas (`snippets.toml` y `~/.config/cid/plantillas/`).
 - **Plantillas de fichero nuevo**: lo que se crea desde el explorador sale
   con lo de siempre de su lenguaje (el `main` de C, C++, Go, Java, Zig, Ada o
   Fortran, la guarda de un `.h`, el `#!` de bash, el esqueleto de HTML…) y,
@@ -331,7 +364,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   `~/.config/cid/plantillas/`: `plantilla.<ext>` o el nombre entero
   (`Makefile`), con `${nombre}`, `${fichero}`, `${fecha}`, `${año}`,
   `${autor}`, `${licencia}`, `${GUARDA}` y `${cursor}`.
-- **Explorador**: junto a su título, un botón para abrir otra carpeta (o una
+- **Explorador**: cada fichero con su icono (la carpeta abierta o cerrada,
+  las letras y el color de su lenguaje, una imagen, un documento…). Junto a su título, un botón para abrir otra carpeta (o una
   reciente, o la de arriba).
 
 ### Moverse
@@ -355,10 +389,11 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   selector que cambia el texto.
 - **Emmet** en HTML y CSS con `Tab` (`ul>li.item*3`, `m10`, `!`…).
 - **Macros**: grabar con `Ctrl+Shift+R` y repetir con `Ctrl+Shift+Y`.
-- **Corrector ortográfico** con `hunspell`: en los textos todo y en el código
-  solo los comentarios. El clic derecho da sugerencias y «Añadir al
-  diccionario» (`~/.config/cid/palabras.dic`). Hace falta el diccionario
-  (`hunspell-es_es`, `hunspell-en_us`…).
+- **Corrector ortográfico**, dentro de Cid (sin `hunspell`): en los textos
+  todo y en el código solo los comentarios. El clic derecho da sugerencias y
+  «Añadir al diccionario» (`~/.config/cid/palabras.dic`). Trae el español y
+  el inglés; para otro idioma basta un diccionario de hunspell (`xx_YY.aff` y
+  `.dic`) en `~/.config/cid/diccionarios/` o en los del sistema.
 
 ### Git en el editor
 
@@ -386,7 +421,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   ```
 - **Pruebas**: cada prueba del fichero lleva un ▶ al final de su línea
   (Rust `#[test]`, pytest `def test_…`, Go `func TestX`, y `test(…)` /
-  `it(…)` de JavaScript y TypeScript con vitest, jest o `node --test`). Al
+  `it(…)` de JavaScript y TypeScript con vitest, jest o `node --test`, y en
+  Ada las de AUnit: `Register_Routine` y `Test_Caller.Create`). Al
   pulsarlo se ejecuta esa sola en «Salida» y se queda con ✓ o ✗. En el menú
   del botón derecho, «Ejecutar esta prueba» y «Ejecutar las pruebas del
   fichero» (también en Ajustes → Atajos, sin atajo de fábrica).
@@ -400,6 +436,53 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   `test_<fichero>.py`, en Go `<fichero>_test.go` y en JavaScript /
   TypeScript `<fichero>.test.<ext>` (con vitest, jest o `node:test`, el que
   use el proyecto); si ya existe, lo abre.
+- **Cobertura** (el botón «Cobertura» del panel de pruebas): pasa las pruebas
+  midiendo qué líneas recorren y colorea
+  el editor: verde lo cubierto, rojo lo que ninguna prueba recorre y naranja
+  lo que solo en parte (una condición que nunca fue verdadera, una rama sin
+  tomar); con el ratón encima se ve por qué. El panel da el tanto por ciento
+  de todo y de cada fichero (un clic lleva a la primera línea sin cubrir) y el
+  ojo enciende o apaga los colores.
+  - **Ada** (y C/C++ en proyectos `.gpr`): **GNATcoverage**. `gnatcov
+    instrument`, compilar con `gprbuild` y su runtime, ejecutar los programas
+    del proyecto y `gnatcov coverage --annotate=xcov+`; el nivel (`stmt`,
+    `stmt+decision` o `stmt+mcdc`) se elige al lado del botón. El informe
+    queda en `<Object_Dir>/cid-cobertura`. Hace falta haber preparado una vez
+    el runtime de gnatcov (`gnatcov setup`); con Alire, va con `alr exec`.
+    Sin gnatcov, con **gcov** (viene con GNAT): se compila aparte con
+    `--coverage`, se ejecutan los programas y Cid lee lo que sale.
+  - **Sin instalar nada más**: lo que hace falta después de las pruebas
+    (juntar las trazas, convertirlas) lo hace el propio Cid.
+    - **Rust**: `cargo test` con `-C instrument-coverage` (viene con
+      rustc), compilado aparte en la caché (no toca tu `target`), y el
+      informe con el `llvm-cov` de rustc o del sistema.
+    - **Python**: coverage.py si ya lo tienes; si no, un rastreador que trae
+      Cid (solo la biblioteca estándar), con pytest o unittest.
+    - **JavaScript / TypeScript**: jest y `node --test` ya la traen; vitest,
+      con `@vitest/coverage-v8` si está o, si no, con la de V8
+      (`NODE_V8_COVERAGE`), que Cid convierte.
+    - **Go**: `go test -coverprofile`.
+  - **Informe en HTML**: cada vez se escribe `<proyecto>/.cid/cobertura.html`
+    (el resumen y el código de cada fichero con sus líneas coloreadas, en un
+    solo fichero); el botón «HTML» del panel lo abre en el navegador.
+  - Con varias en el mismo proyecto, se elige con cuál. Y si el proyecto ya
+    tiene un `lcov.info` (de la CI, de gcov/lcov…), se carga al abrir el
+    panel.
+- **Ada**: además del coloreado, el esquema (paquetes, tipos, procedimientos
+  y funciones), `ada_language_server` si está, esqueletos, plantillas de
+  `.adb`, `.ads` y `.gpr`, y Ejecutar / Compilar con el proyecto: `alr` si es
+  de Alire, `gprbuild -P` si hay un `.gpr` (sus `Main`, `Exec_Dir`…) o, sin
+  gprbuild, `gnatmake` con las carpetas de fuentes del proyecto.
+- **LaTeX**: el coloreado, el esquema (partes, capítulos, secciones y
+  subsecciones), `texlab` si está, esqueletos (listas, figuras, tablas,
+  ecuaciones…) y plantillas (artículo, beamer, carta). **Vista previa al
+  lado** (el ojo, o `Ctrl+Shift+V`): se compila al abrirla y cada vez que se
+  guarda, con `latexmk`, `tectonic`, `pdflatex`, `xelatex` o `lualatex` (el
+  que haya; lo compilado va a la caché, no junto al fichero), y el PDF se ve
+  con el visor de PDF (zoom, dos páginas…) sin perder por dónde ibas. Los
+  errores salen debajo y al pulsar uno vas a su línea. Entiende
+  `% !TEX root = principal.tex` y `% !TEX program = xelatex`. Si no hay TeX,
+  ofrece instalarlo (TeX Live o tectonic).
 - **Lanzadores** de `.vscode/launch.json` (tipos `cppdbg`, `lldb`,
   `debugpy`/`python` y `node`/`pwa-node`, con `program`, `args`, `cwd`,
   `env`, `stopOnEntry` y `preLaunchTask`), en «Tareas…» y en el menú del
@@ -470,10 +553,10 @@ Cid: se guardan solas al dejar de escribir y las demás ventanas las recargan).
 Se ordenan en **carpetas** (crear, renombrar, papelera; una página se mueve
 arrastrándola a una carpeta) y se buscan por su texto. Las notas Markdown
 antiguas se convierten solas (el original queda en `.markdown/`).
-**Importar** (clic derecho en una carpeta, o en «Notas»): Markdown y HTML se
-convierten en páginas con su formato, tablas, tareas e imágenes (que se
-copian a `imagenes/`); de un PDF se saca el texto en párrafos (con
-`pdftotext`, de poppler) y el PDF queda adjunto, enlazado al principio.
+**Importar** (clic derecho en una carpeta, o en «Notas»): Markdown, HTML y
+Word (`.docx`, `.doc`), OpenDocument (`.odt`) y RTF se convierten en páginas con su formato, tablas, tareas e
+imágenes (que se copian a `imagenes/`); de un PDF se saca el texto en párrafos (lo lee
+Cid, sin poppler) y el PDF queda adjunto, enlazado al principio.
 
 La **cinta** de arriba tiene dos pestañas:
 
@@ -540,6 +623,15 @@ quiere usar, con la orden o el cambio, y «Permitir», «Permitir siempre» o
 permisos (Ajustes → Modelos de IA) son «Solo mirar», «Preguntar siempre»,
 «Puede editar» y «Todo, sin preguntar». Las conversaciones son las mismas que
 ve la extensión.
+
+**Mientras trabaja se le puede seguir escribiendo**, como en la extensión:
+`Enter` (o «Enviar», junto a «Parar») le manda lo que se añade o aclara, que
+queda «en cola» hasta que Claude lo coge, en cuanto acaba lo que está haciendo,
+y entonces pasa a la conversación en su sitio. Si se para, lo que estaba en
+cola vuelve a la caja. **`/btw pregunta`** hace una pregunta aparte: la
+contesta una copia de la conversación (sin herramientas, sin cambiar nada y
+sin guardarse), en una tarjeta que se cierra con su aspa, sin parar ni
+ensuciar lo que Claude esté haciendo.
 
 ### Otros agentes (`agentes.json`)
 
@@ -663,8 +755,15 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/terminal.rs` | La terminal (alacritty_terminal) |
 | `src/explorer.rs` | El árbol de archivos |
 | `src/snippets.rs` | Los esqueletos de código de cada lenguaje |
+| `src/gallery.rs` | Plantillas…: las de fichero y de código, por lenguaje |
 | `src/preview.rs` | La vista previa de Markdown y HTML |
 | `src/media.rs` | El visor de imágenes y de PDF |
+| `assets/dict/` | Los diccionarios del corrector (español de RLA-ES y inglés de SCOWL, con sus licencias) |
+| `src/sheet.rs` | Las hojas de cálculo y los CSV como tabla |
+| `src/office.rs` | Leer los documentos (Word, OpenDocument, RTF): en páginas (PDF en la caché) y en HTML para leerlos de corrido |
+| `src/pdf.rs` | Leer y dibujar los PDF (con hayro, sin poppler) y sacar su texto |
+| `src/latex.rs` | La vista previa de LaTeX (compilarlo y ver el PDF) |
+| `src/fileicons.rs` | Los iconos del explorador, por tipo de fichero |
 | `src/fonts.rs` | Las tipografías propias y las del sistema |
 | `src/code.rs`, `src/index.rs` | Ir a la definición, usos, renombrar, errores; el índice del proyecto |
 | `src/psearch.rs` | Buscar en todo el proyecto |

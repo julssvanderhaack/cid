@@ -204,6 +204,54 @@ impl Syntaxes {
     }
 }
 
+/// «\\section{Título}» → (el título, su nivel).
+fn tex_heading(text: &str) -> Option<(String, usize)> {
+    let t = text.trim_start().strip_prefix('\\')?;
+    let levels = [("part", 0), ("chapter", 0), ("section", 1), ("subsection", 2), ("subsubsection", 3), ("paragraph", 4), ("frametitle", 2)];
+    let (cmd, depth) = levels.iter().find(|(c, _)| t.starts_with(c) && t[c.len()..].starts_with(['{', '*', '[']))?;
+    let rest = t[cmd.len()..].trim_start_matches('*');
+    // Un título corto entre corchetes no es el que se ve: se salta.
+    let rest = if rest.starts_with('[') { &rest[rest.find(']')? + 1..] } else { rest };
+    let body = rest.strip_prefix('{')?;
+    let mut lvl = 0;
+    let mut end = body.len();
+    for (i, c) in body.char_indices() {
+        match c {
+            '{' => lvl += 1,
+            '}' if lvl == 0 => {
+                end = i;
+                break;
+            }
+            '}' => lvl -= 1,
+            _ => {}
+        }
+    }
+    let name = body[..end].trim();
+    (!name.is_empty()).then(|| (name.to_string(), *depth))
+}
+
+/// «package [body] X is», «type T is», «task [type|body] T is»… → el nombre.
+fn ada_decl(text: &str) -> Option<String> {
+    let t = text.trim_start();
+    let low = t.to_ascii_lowercase();
+    if !(low.trim_end().ends_with(" is") || low.contains(" is ") || low.contains(" is\t")) {
+        return None;
+    }
+    let mut words = low.split_whitespace();
+    let first = words.next()?;
+    let mut skip = match first {
+        "package" | "task" | "protected" => 1,
+        "type" | "subtype" => 1,
+        _ => return None,
+    };
+    if matches!(first, "package" | "task" | "protected") && matches!(words.next(), Some("body" | "type")) {
+        skip = 2;
+    }
+    let name = t.split_whitespace().nth(skip)?;
+    let name: String = name.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.').collect();
+    (!name.is_empty() && name.chars().next().is_some_and(|c| c.is_alphabetic())).then_some(name)
+}
+
 const LINE_MAX: usize = 3000; // una línea más larga no se colorea
 
 pub struct DocSyntax {
@@ -278,11 +326,30 @@ impl DocSyntax {
     pub fn symbols(&self, buf: &Buffer, indent: usize) -> Vec<Symbol> {
         let mut out: Vec<Symbol> = Vec::new();
         for (line, spans) in self.spans.iter().enumerate() {
-            let Some(sp) = spans.iter().find(|s| s.def != 0) else { continue };
             if line >= buf.len_lines() {
                 break;
             }
+            // LaTeX: \chapter, \section… (su nivel, lo que va dentro de qué).
+            if buf.line_text(line).trim_start().starts_with('\\') {
+                if let Some((name, depth)) = tex_heading(&buf.line_text(line)) {
+                    out.push(Symbol { line, name, kind: 4, depth });
+                    continue;
+                }
+            }
+            let Some(sp) = spans.iter().find(|s| s.def != 0) else {
+                // Ada (y VHDL): «package X is», «type T is…», que la gramática no marca.
+                let text = buf.line_text(line);
+                if let Some(name) = ada_decl(&text) {
+                    let cols: usize = text.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { indent } else { 1 }).sum();
+                    out.push(Symbol { line, name, kind: 2, depth: (cols / indent.max(1)).min(8) });
+                }
+                continue;
+            };
             let text = buf.line_text(line);
+            // «end Nombre;» cierra lo de arriba (Ada, Ruby…): no es otro.
+            if text.trim_start().get(..4).is_some_and(|w| w.eq_ignore_ascii_case("end ")) {
+                continue;
+            }
             // Lo seguido de la misma clase (el título entero, un nombre con ::).
             let mut end = sp.end;
             for s in spans.iter().filter(|s| s.start >= sp.end) {
@@ -411,5 +478,30 @@ mod tests {
         let syms = ds.symbols(&buf, 4);
         let names: Vec<(&str, u8)> = syms.iter().map(|s| (s.name.as_str(), s.kind)).collect();
         assert_eq!(names, vec![("espada", 2), ("main", 1)], "{:?}", ds.spans(0));
+    }
+}
+#[cfg(test)]
+mod ada {
+    use super::*;
+    #[test]
+    fn titulos_de_latex() {
+        assert_eq!(tex_heading("\\section{Introducción}"), Some(("Introducción".into(), 1)));
+        assert_eq!(tex_heading("  \\subsection*{Uno {con} llaves}"), Some(("Uno {con} llaves".into(), 2)));
+        assert_eq!(tex_heading("\\section[corto]{Largo}"), Some(("Largo".into(), 1)));
+        assert_eq!(tex_heading("\\sectionmark{x}"), None);
+    }
+
+    #[test]
+    fn simbolos_de_ada() {
+        let syn = Syntaxes::new();
+        for f in ["a.adb", "a.ads", "a.gpr"] {
+            assert_eq!(syn.name(syn.detect(f, "")), "Ada");
+        }
+        let src = "with Ada.Text_IO;\npackage body Pila is\n   type Nodo is record\n      X : Integer;\n   end record;\n   procedure Meter (P : in out Pila; X : Integer) is\n   begin\n      null;\n   end Meter;\n   function Tope (P : Pila) return Integer is (0);\nend Pila;\n";
+        let buf = Buffer::new(src);
+        let mut ds = DocSyntax::new(syn.detect("a.adb", ""));
+        assert!(ds.ensure(&syn, &buf, buf.len_lines() - 1, Duration::from_secs(5)));
+        let names: Vec<(usize, String)> = ds.symbols(&buf, 3).into_iter().map(|s| (s.line, s.name)).collect();
+        assert_eq!(names, vec![(1, "Pila".into()), (2, "Nodo".into()), (5, "Meter".into()), (9, "Tope".into())]);
     }
 }

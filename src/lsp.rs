@@ -1,5 +1,5 @@
 //! Un cliente LSP mínimo para el autocompletado: arranca el servidor del
-//! lenguaje si está instalado (rust-analyzer, clangd, pyright, gopls...), le
+//! lenguaje si está instalado (rust-analyzer, clangd, pyright, gopls, ada_language_server...), le
 //! cuenta el texto abierto y le pide qué se puede escribir en el cursor.
 
 use serde_json::{json, Value};
@@ -35,6 +35,8 @@ pub fn server_for(syntax: &str) -> Option<(&'static [&'static [&'static str]], &
         "Kotlin" => (&[&["kotlin-language-server"]], "kotlin"),
         "PHP" => (&[&["intelephense", "--stdio"]], "php"),
         "Ruby" => (&[&["ruby-lsp"], &["solargraph", "stdio"]], "ruby"),
+        "Ada" => (&[&["ada_language_server"]], "ada"),
+        "LaTeX" | "TeX" | "BibTeX" => (&[&["texlab"]], "latex"),
         _ => return None,
     })
 }

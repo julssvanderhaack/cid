@@ -1,31 +1,17 @@
 # Cid Text Editor
 
-**Un editor de texto y código ligero escrito en Rust**, nativo (sin Electron),
-que arranca al momento y sirve como un pequeño IDE: pestañas, explorador,
-coloreado de sintaxis, autocompletado con LSP, terminal integrada, git,
-comparador, **ejecutar, compilar y depurar** (gdb y debugpy, con consola de
-depuración), vista previa de Markdown y HTML, sesiones SSH y unas **notas con
-formato al estilo de OneNote** con su agenda. En español y en inglés, con
-temas propios y todos los de Omarchy.
+**Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear.**
 
-Lo nuevo de cada versión está en [CHANGELOG.md](CHANGELOG.md), y una guía con capturas de lo último, en [docs/guia.md](docs/guia.md).
+Cid es nativo (sin Electron), arranca al momento y trae lo necesario para
+programar con ayuda de la IA: **Claude** integrado en su panel, que ve el
+fichero y las líneas que tienes delante, junto a un editor con autocompletado
+y errores por LSP, terminal, git, comparador, compilar, ejecutar, depurar y
+pruebas. También lee PDF y documentos de Word, tiene vista previa de Markdown,
+sesiones SSH y unas notas con formato con su agenda. En español y en inglés,
+con temas propios y todos los de Omarchy. Funciona en Linux y en Windows, y es
+software libre (GPL-3.0).
 
-![El editor: pestañas por tipo de fichero, explorador, marcas de git, cabecera fija, minimapa y la terminal](docs/capturas/editor.png)
-
-## Capturas
-
-| | |
-|---|---|
-| ![Markdown con su vista previa al lado](docs/capturas/markdown.png) | ![Compilar, ejecutar y depurar desde la barra de arriba](docs/capturas/compilar.png) |
-| **Markdown y HTML** con su vista previa al lado, que se actualiza al escribir. | **Compilar y ejecutar**: un botón según el lenguaje (C, C++, Ada, Fortran, Go, Rust, Zig, Python, bash…). |
-| ![El depurador parado en un punto de parada, con la pila, las variables y la consola](docs/capturas/depurar.png) | ![Git: los cambios y el comparador lado a lado](docs/capturas/git-comparar.png) |
-| **Depurar** con gdb o debugpy: pila, variables y una consola para evaluar expresiones. | **Git** en su panel y un **comparador** lado a lado, con las palabras que cambian. |
-| ![Una nota con formato: tareas, tabla, imagen y cita](docs/capturas/notas.png) | ![La agenda con el formulario de un evento](docs/capturas/agenda.png) |
-| **Notas** al estilo de OneNote, en carpetas: tipografías, colores, tareas, tablas e imágenes. | **Agenda**: eventos con su franja, de todo el día o de varios días, y su nota. |
-| ![Ajustes: el desplegable de temas](docs/capturas/temas.png) | ![El editor con un tema claro](docs/capturas/tema-claro.png) |
-| **Ajustes** por páginas; los temas de Omarchy, cada uno con sus colores. | **Temas claros y oscuros**; los colores de las pestañas, a tu gusto. |
-| ![El panel de pruebas con lo que salió de cada una](docs/capturas/pruebas.png) | ![Ajustes: el desplegable de los botones de la ventana](docs/capturas/botones.png) |
-| **Pruebas** de todo el proyecto (Rust, Python, Go, JavaScript, Ada): todas, las que fallaron o una sola, con ✓ y ✗, y su **cobertura**. | **Botones de la ventana** en el estilo que prefieras, cada uno con su muestra. |
+![Cid con un proyecto en C, el explorador y la terminal](docs/capturas/manual-ventana.png)
 
 ## Instalar
 
@@ -68,832 +54,609 @@ Node, js-debug (el `js-debug-dap-*.tar.gz` de
 descomprimido en `~/.local/share/cid/js-debug`; también vale el de Mason o la
 ruta en `CID_JS_DEBUG`).
 
-### Compilar para Linux, para Windows o para los dos
+Para compilarlo para Windows, o con otras opciones, mira
+[Compilar para Linux, para Windows o para los dos](docs/funciones.md#compilar-para-linux-para-windows-o-para-los-dos).
 
-El código es uno solo para todos los sistemas: lo que es de cada uno va
-apartado en `src/sys.rs` (y en algún `#[cfg(windows)]`), y lo que se puede
-poner o quitar al compilar son *características* de Cargo:
 
-| Característica | Qué hace | De serie |
-|---|---|---|
-| `una-instancia` | Un solo Cid: lanzarlo otra vez abre lo que se le pasa en el que ya está (`cid --new` arranca otro aparte) | sí |
-| `wayland` | Soltar ficheros y el pellizco del touchpad hablando con Wayland (solo Linux) | sí |
+# Guía de uso
 
-`compilar.sh` elige las de cada sistema y deja los paquetes en `dist/`:
+Esta guía enseña, con capturas, todo lo que hace Cid: dónde está cada cosa y
+cómo se usa. Cada capítulo se entiende solo. Casi todo se puede buscar también
+por su nombre en la **paleta de órdenes** (Ctrl+Shift+P).
+
+- [1. Primeros pasos](#1-primeros-pasos)
+- [2. La ventana](#2-la-ventana)
+- [3. Abrir y guardar](#3-abrir-y-guardar)
+- [4. Escribir y editar](#4-escribir-y-editar)
+- [5. Buscar y moverse](#5-buscar-y-moverse)
+- [6. Entender el código](#6-entender-el-código)
+- [7. Ver documentos](#7-ver-documentos)
+- [8. Comparar](#8-comparar)
+- [9. Git](#9-git)
+- [10. Compilar, ejecutar, depurar y probar](#10-compilar-ejecutar-depurar-y-probar)
+- [11. La terminal](#11-la-terminal)
+- [12. Imprimir y exportar](#12-imprimir-y-exportar)
+- [13. Trabajar en otra máquina (SSH)](#13-trabajar-en-otra-máquina-ssh)
+- [14. Notas y agenda](#14-notas-y-agenda)
+- [15. Claude](#15-claude)
+- [16. Ajustes](#16-ajustes)
+- [17. Atajos de teclado](#17-atajos-de-teclado)
+
+
+Más: [todas las funciones en detalle](docs/funciones.md) (con los ajustes y el
+mapa del código) y [lo nuevo de cada versión](CHANGELOG.md).
+
+---
+
+## 1. Primeros pasos
+
+### Abrir Cid
+
+Desde el menú de aplicaciones, o desde una terminal:
 
 ```sh
-./compilar.sh            # Linux:   dist/cid-X-linux-x86_64.tar.gz
-./compilar.sh windows    # Windows: dist/cid-X-windows-x86_64.zip
-./compilar.sh todo       # los dos
-CID_LINUX="wayland" ./compilar.sh linux   # otras características (vacía: ninguna)
+cid                    # la carpeta en la que estás
+cid ~/proyectos/web    # esa carpeta
+cid notas.md main.c    # esos ficheros, cada uno en su pestaña
 ```
 
-Para Windows compila en la propia máquina si están `rustup target add
-x86_64-pc-windows-msvc` y [cargo-xwin](https://github.com/rust-cross/cargo-xwin)
-(o el destino `x86_64-pc-windows-gnu` con MinGW); si no, lo compila en GitHub
-Actions (lo que esté subido en la rama actual, con `gh`) y se baja el `.zip`.
-A mano: `cargo build --release --no-default-features --features "wayland"`.
+Si Cid ya está abierto, lo que le pidas se abre en el que hay, no en otro. `cid --new` arranca uno aparte.
 
-### En Windows
+Sin ningún fichero abierto, Cid enseña su logo y los atajos más útiles. A la izquierda está ya el explorador con la carpeta del proyecto.
 
-Se compila igual, con el Rust de [rustup](https://rustup.rs) y las
-herramientas de C++ de Visual Studio: `cargo build --release` deja
-`target\release\cid.exe`. Lo que cambia respecto a Linux (está todo en
-`src/sys.rs`):
+![Cid recién abierto en una carpeta](docs/capturas/manual-bienvenida.png)
 
-- Los ajustes, los esqueletos, el diccionario y las notas van en
-  `%APPDATA%\cid\`; las sesiones y la copia de los ficheros remotos, en
-  `%LOCALAPPDATA%\cid\`.
-- Las tareas y «Ejecutar» usan `cmd`, y la terminal, PowerShell.
-- Las tipografías se leen de las carpetas de Windows; la fecha, los avisos
-  de la agenda y el portapapeles (HTML e imágenes) son los del sistema.
-- El PDF se hace con Edge (o Chrome); «Imprimir» se lo pide al programa que
-  tenga los PDF (el papel, la doble cara y el color los pone la impresora)
-  y, si no sabe, lo abre.
-- SSH: el `ssh` de Windows no tiene conexión maestra, así que listar, abrir
-  y guardar necesitan entrar con clave o con el agente (sin contraseña).
-- Claude: si no hay un `claude` en el `PATH`, se usa el que trae la
-  extensión de VS Code.
-- No hay pellizco del touchpad (`Ctrl+rueda` sí).
+### ¿Confías en esta carpeta?
 
-## Qué tiene
+La primera vez que abres una carpeta, Cid pregunta si confías en ella.
 
-- **Ventana propia**, sin la barra de título del sistema. Arriba, a todo lo
-  ancho: el botón del logo con su menú (Nuevo archivo, Abrir archivo, Abrir
-  carpeta, Recientes, Recargar, Imprimir y exportar, Ajustes, Acerca de,
-  Salir), los botones de guardar (con su flecha), imprimir, deshacer y
-  rehacer (solo el icono) y el de vista previa, `F11` y minimizar / maximizar /
-  cerrar; el resto de la barra queda limpio. El logo puede ser icono y texto,
-  solo el icono o solo el texto (Ajustes → Apariencia). La barra se arrastra
-  para mover la ventana; doble clic la maximiza.
-- **Fila de pestañas** debajo, también a todo lo ancho, con los colores del
-  tema en tres grupos (o los que elijas en Ajustes → Apariencia → «Colores
-  de las pestañas»: paleta o cualquier color): código, cabeceras (`.h`, `.hpp`…) y documentos (PDF,
-  HTML, Markdown y notas). Clic derecho en una pestaña no activa: «Abrir» o
-  «Ver al lado». No está mientras se ve el
-  panel de pestañas de la barra lateral, ni con un solo fichero (entonces el
-  `+` de nuevo archivo va en la barra de arriba).
-  Las pestañas se **arrastran** para cambiarlas de sitio. Si no caben, no
-  se encogen: la fila se **desplaza** con las flechas `‹` `›` de los lados,
-  la rueda del ratón o el touchpad (y la que eliges se pone a la vista); el
-  `+` de nuevo archivo pasa entonces a la barra de arriba.
-- **Varias ventanas**,(`Ctrl+Alt+N` o «Ventana nueva» en el
-  menú): cada una con sus pestañas, su carpeta, su terminal y su panel de
-  Claude. Una pestaña se lleva a otra ventana arrastrándola fuera de la suya
-  (si no la sueltas sobre otra ventana de Cid, se abre una nueva con ella) o
-  con clic derecho → «Mover a otra ventana»; va tal como está, con sus
-  cambios sin guardar y su deshacer. La `x` cierra solo esa ventana; `Ctrl+Q`
-  sale de todas (lo de las demás pasa a la principal, que es la que guarda
-  la sesión).
-- **Historial local** (menú de Cid → «Historial local…»): cada vez que se
-  guarda un fichero queda una copia (hasta 50 por fichero y 30 días, en
-  `~/.local/state/cid/historial`). Se elige una por la hora y se compara con
-  lo de ahora o se vuelve a ella (`Ctrl+Z` lo deshace). Se puede quitar en
-  Ajustes.
-- **Soltar ficheros** arrastrados desde el gestor de archivos: en cualquier
-  parte de la ventana se abren en pestañas (una carpeta sola, como
-  proyecto); en el panel de Claude se adjuntan a su próximo mensaje.
-- **Barra lateral** con su riel de iconos (su botón está abajo a la
-  izquierda, en la línea de estado):
-  - el **explorador** de la carpeta del proyecto (clic derecho: nuevo
-    archivo, nueva carpeta, renombrar, eliminar, copiar la ruta y mostrarlo
-    en el explorador de archivos del sistema: el Explorador de Windows, el
-    Finder o el gestor de archivos de Linux); los
-    archivos ocultos (los que empiezan por punto) se ven o no según Ajustes
-    → Apariencia, o desde el menú de la carpeta junto a su título;
-  - **Pestañas**: los ficheros abiertos en lista, con su carpeta;
-  - **Navegar**: las funciones, tipos y títulos del fichero, con filtro; un
-    clic lleva a su línea y se marca dónde está el cursor; con la vista
-    previa (en lugar del código o al lado), la lleva también a ese título.
-    En una nota, sus títulos (el de la página y los de Título 1, 2 y 3);
-  - **Esqueletos**: un `switch`, un bucle, una función… del lenguaje del
-    fichero, que se insertan con la sangría de la línea;
-  - **Buscar**, como el de Xedit: lo encontrado se ilumina en el texto y en
-    la barra de desplazamiento, `Enter` / `F3` van al siguiente, «Reemplazar»
-    y «Reemplazar todo» (un solo `Ctrl+Z` lo deshace) e «Ignorar mayúsculas»,
-    que escribe el nuevo como estaba el viejo (`PUERTO` → `PORT`). Con la
-    vista previa (en lugar del código o al lado), lo encontrado se ilumina
-    también en ella (tablas incluidas), un clic en la lista la lleva a esa
-    coincidencia y `F3` / ↑ ↓ van de una en una por lo que se ve, marcando la
-    misma en la lista. En una nota busca en sus párrafos y tablas, y
-    reemplaza sin quitar el formato. Con «En
-    el proyecto» (`Ctrl+Shift+F`) busca en todos los ficheros (lo hace
-    Cid, sin `rg` ni `grep`, saltándose lo de `.gitignore`), por palabra completa o expresión regular, agrupado por fichero;
-    el clic derecho, en un fichero o en una de sus líneas, da el mismo menú
-    que en el explorador («Abrir», en una línea, lleva a ella), y si se
-    renombra o se borra algo, la búsqueda se repite;
-  - **Git** (`Ctrl+Shift+G`): ver abajo;
-  - **Pruebas**: las pruebas unitarias de todo el proyecto (ver abajo).
+![La pregunta de confianza al abrir una carpeta](docs/capturas/manual-confiar.png)
 
-  Navegar solo aparece con un fichero de un lenguaje reconocido o una nota, y
-  Esqueletos, con un fichero de un lenguaje reconocido.
-- **Varios cursores**: `Alt+clic` pone otro, `Ctrl+Alt+↑/↓` (o
-  `Mayús+Alt+↑/↓`) añade uno en la línea de al lado y `Alt+arrastrar` elige
-  en columna. Escribir, borrar, moverse, copiar y pegar actúan en todos, y es
-  un solo paso de deshacer. `Esc` vuelve a uno.
-- **Ajuste de línea** (`Alt+Z` o su botón): las líneas largas se parten al
-  ancho de la vista en lugar de desplazarse con la barra horizontal; ↑ y ↓
-  van por las filas de la pantalla.
-- **Vista previa** de Markdown y de HTML (`Ctrl+Shift+V` o el botón del ojo):
-  títulos, listas, citas, código, tablas, enlaces, imágenes y emojis en color. Del HTML se ve
-  la estructura y el texto, sin CSS ni JavaScript. Los enlaces a otra parte
-  del documento (`[Índice](#índice)`, con los nombres de los títulos como en
-  GitHub, `{#id}` o un `id` de HTML) llevan a ella, y `otro.md#sección` abre
-  ese fichero por esa sección. Los atajos siguen valiendo: `Ctrl+F` marca lo
-  buscado en lo que se ve y `F3` / `Shift+F3` van de uno a otro; `Ctrl+Z` /
-  `Ctrl+Y`. **Zoom**, también en la de al lado: los botones `−` `100 %` `+`
-  de la barra de abajo (a la izquierda del agente de IA; el porcentaje vuelve
-  al normal), `Ctrl++` / `Ctrl+-` / `Ctrl+0`, `Ctrl+rueda` y el pellizco del
-  touchpad. Las imágenes crecen con la letra, lo que se estaba leyendo no se
-  mueve de su sitio y las vistas previas siguientes se abren con el último
-  tamaño elegido.
-- **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
-  acerca, arrastrar mueve, doble clic ajusta) y los PDF (los lee y los
-  dibuja el propio Cid, sin instalar nada; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
-  touchpad cambian el tamaño, suave y hacia donde está el ratón; si la página
-  no cabe a lo ancho, se mueve también de lado; el desplazamiento y el
-  pellizco tienen inercia, y los bordes ceden y vuelven, como en Vista Previa). En un PDF, la barra de abajo lleva además
-  **dos páginas** (una al lado de la otra) y **la página entera** (o las dos).
-- **Lector de PDF**: en la barra lateral, el botón **Páginas y marcadores**
-  (el **índice** y las **miniaturas**); en la barra de abajo, junto a «PDF»,
-  volver, anterior y siguiente, la **página actual / total** (`Ctrl+G`) y
-  **buscar** (`Ctrl+F`, `F3`, sin tildes ni mayúsculas); y los **enlaces**, a otra parte del PDF o a internet
-  («Volver» o `Alt+←` para regresar). **Rellena formularios** (los de la
-  Administración y cualquiera: texto, casillas de una letra, marcas, opciones
-  y listas; `Tab` pasa al siguiente) y **firma con una imagen** («Firmar», en la barra de arriba: PNG o JPG,
-  que se pone, se mueve y se agranda con el ratón; si tiene fondo blanco se
-  quita). Se guarda en el mismo PDF con `Ctrl+S`, sin Acrobat.
-  **«Exportar»**, también arriba, pasa el PDF a **Word** (con el diseño de la
-  página o solo el texto, en párrafos y títulos), OpenDocument, PowerPoint,
-  texto, página web o imágenes PNG/JPG, sin subirlo a ninguna web (conservar
-  el diseño lo hace LibreOffice, si está instalado).
-  Los **documentos** de Word (`.docx`, y también el antiguo `.doc`),
-  OpenDocument de LibreOffice (`.odt`, `.ott`, `.fodt`) y RTF se ven **en
-  páginas**, como en un procesador de textos: con sus márgenes, encabezados
-  y pies, tablas e imágenes, una página bajo otra o dos al lado (con el
-  zoom y la página entera del visor de PDF), y se elige y copia el texto.
-  Cid los reparte en páginas él mismo (con el motor de WordCraft,
-  `ravenrs-word`, y `docxide-pdf`), sin Word ni LibreOffice; la primera vez
-  tarda un poco y luego se guardan en la caché. Con el **ojo** se leen de
-  corrido, sin páginas, y al **buscar** se pasa a esa vista, que es donde se
-  marcan los resultados. Son de solo lectura.
-  Las **hojas de cálculo** (Excel `.xlsx`, `.xlsm`, `.xlsb`, `.xls` y
-  LibreOffice `.ods`) se ven como tabla: columnas A, B, C…, filas, las hojas
-  abajo y, arriba, la celda elegida con lo que tiene o su fórmula. Se eligen
-  celdas con el ratón (o pulsando en las letras y números de los lados) y
-  con las flechas y Mayús, y `Ctrl+C` las copia con tabuladores, para
-  pegarlas en otra hoja. Las fórmulas no se recalculan (se ve el resultado
-  que se guardó) y no se editan. Los **CSV** y **TSV** se ven igual con el
-  ojo, y con el ojo se vuelve al texto, que se edita como siempre.
-- **Zoom en la barra de abajo**, en todo (código, notas, vistas previas,
-  imágenes, PDF): `−` `100 %` `+` a la izquierda del agente de IA. El
-  pellizco del touchpad también vale en el código y va **a pasos**, como los
-  botones (en el código, un punto de letra cada vez), igual que `Ctrl+rueda`.
-- **Seleccionar y copiar en los visores** (la vista previa, la de al lado,
-  los PDF y el comparador): el texto que se ve se elige arrastrando con el
-  ratón (doble clic: la palabra; triple: el párrafo o la línea; `Mayús+clic`:
-  hasta ahí; arrastrar fuera de la vista la desplaza), `Ctrl+A` lo selecciona
-  todo y `Ctrl+C` lo copia. El botón derecho abre un menú con «Copiar» y
-  «Seleccionar todo» (y, sobre un enlace, abrirlo o copiarlo). De la vista
-  previa se copia lo que se lee, no el Markdown: las listas con sus marcas y
-  las tablas con tabuladores. En el comparador se elige en un lado cada vez.
-  En los PDF se elige por palabras (el texto lo saca Cid de la página; en
-  una página sin texto, o con el botón del medio, arrastrar la mueve). En una
-  imagen, `Ctrl+C` y el botón derecho copian la imagen. Lo mismo en la
-  **conversación con Claude**: se elige de un mensaje a otro (preguntas,
-  respuestas y lo que va haciendo) y, tras pulsar en ella, `Ctrl+C` y
-  `Ctrl+A` son suyos hasta que se pulse o se teclee en otro sitio.
-- **Tipografías**: las del editor y de la interfaz se eligen en Ajustes entre
-  las instaladas en el sistema (para el editor, las monoespaciadas).
-- **Vista partida** (`Ctrl+\` o su botón): otro fichero al lado, o la vista
-  previa junto al Markdown / HTML, que va a la parte donde está el cursor
-  (se quita en Ajustes). Un clic en un lado le da el teclado; la raya del
-  medio se arrastra. El candado de su cabecera hace que los dos ficheros se
-  desplacen a la vez.
-- **Disposiciones con nombre** (menú de Cid → Disposiciones): qué paneles se
-  ven y de qué tamaño, guardado con un nombre para volver a ello.
-- **Procesos de Cid** (menú de Cid): lo que ha lanzado Cid, con procesador y
-  memoria, y un botón para pararlo.
-- **Comparador**, con los colores de la
-  sintaxis como en el editor: lado a lado o unificado,
-  las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
-  cambio (`N` / `P`, `F7` / `F8`), las marcas en la barra de desplazamiento y
-  guardar como `.patch`. Desde «Comparar…»: con lo guardado en el disco, con
-  otra pestaña, con un fichero o con el portapapeles. También entre dos
-  pestañas o dos ficheros cualesquiera: clic derecho en uno → «Elegir para
-  comparar», y en el otro → «Comparar con «…»». Lo mismo con **dos
-  carpetas** desde el explorador: sale la lista de lo que cambia y lo que
-  está solo en una (sin `.git`, `target`, `node_modules`…); elegir uno que
-  cambia lo abre en el comparador.
-- **Git**, en su panel: cambios preparados y sin preparar (clic: ver los
-  cambios; `+` preparar; deshacer: descartar), commit y enmendar, traer /
-  bajar / subir, ramas (cambiar, crear, fusionar, rebase, borrar), etiquetas,
-  stash, deshacer el último commit, continuar o abortar un merge / rebase,
-  `git init`, y «Orden de git…» para cualquier otra. El **historial**: cada
-  commit despliega sus ficheros; clic, lo que cambió; clic derecho, el fichero
-  tal como estaba antes o como quedó, checkout, revert, cherry-pick, reset,
-  rama o etiqueta desde ahí. También el historial y el *blame* de un fichero.
-  La rama se ve en la línea de estado.
-- **Inercia al desplazar** con dos dedos en el touchpad, en todo Cid: al
-  levantarlos, lo que se mueve sigue deslizándose y frena poco a poco.
-- **Sesión, como Notepad++**: al salir no pregunta; al volver a abrir la
-  carpeta están las mismas pestañas, incluso las que no se habían guardado
-  (y las «sin título»). Se guarda cada pocos segundos en
-  `~/.local/state/cid/sessions/`. Se puede quitar en Ajustes. Sin decirle
-  carpeta, Cid se abre en la de la última vez; lanzado desde la terminal, en
-  la carpeta donde se esté.
-- **Código** (con el servidor LSP del lenguaje): errores y avisos subrayados y
-  contados en la línea de estado; `F12` / `Ctrl+clic` ir a la definición,
-  `Ctrl+F12` a la declaración, también a la implementación, `Alt+F12` **ver la
-  definición** en una ventanita sin salir de donde estás, `Shift+F12` sus
-  usos (en el panel de Buscar, por ficheros), `F2` renombrar en todo el proyecto, la ayuda al pasar el ratón y la
-  de los parámetros al escribir. **Arreglos rápidos**: una bombilla al final
-  de la línea con un error cuando el servidor sabe arreglarlo (importar,
-  corregir…), y `Ctrl+.` para los arreglos y refactorizaciones de lo
-  seleccionado (extraer, reescribir…). Los **tipos deducidos** salen al final
-  de la línea (se puede quitar en Ajustes). Sin LSP, la definición se busca en
-  un índice del proyecto, y el autocompletado sugiere sus funciones.
-- **Historial de lo copiado** (`Ctrl+Alt+V`, o «Pegar del historial…» en
-  el menú del botón derecho): lo último que se ha copiado o cortado en Cid, y
-  lo pegado de fuera (hasta 20), para volver a pegarlo. Solo en memoria: no
-  se guarda en el disco.
-- **Herramientas de edición**, como las de gedit (menú Edición): comentar
-  (`Ctrl+/`), subir y bajar líneas (`Alt+↑/↓`), borrar línea
-  (`Ctrl+Shift+K`), unir, ordenar, quitar repetidas, mayúsculas / minúsculas
-  / Título, quitar espacios finales, tabuladores ↔ espacios, fecha y hora,
-  estadísticas. Además: **cada pareja de paréntesis de un color** según lo
-  honda que esté, en HTML / XML **la etiqueta de cierre cambia a la vez** que
-  la de apertura (y al revés), las dos se quitan en Ajustes; el paréntesis pareja iluminado, paréntesis y comillas
-  que se cierran solos, margen derecho y quitar espacios al guardar.
-- **Esqueletos propios** en `~/.config/cid/snippets.toml` (el `+` del panel lo
-  crea con ejemplos); se recargan al guardarlo.
-- **Abrir archivo** renovado: lugares (inicio, documentos, proyecto,
-  recientes), filtro al teclear, tamaño y fecha, ordenar por columnas, ver
-  ocultos, manejo con flechas / Enter / Retroceso y `Ctrl+clic` para abrir
-  varios.
-- **Idioma**: español o inglés, en Ajustes, al momento.
-- **Texto en una cuerda (rope)**: insertar y borrar es rápido en ficheros
-  grandes. Deshacer y rehacer por pasos.
-- **Historial de cambios por línea, como Notepad++**: una barrita junto al
-  número, naranja mientras la línea no se ha guardado y verde una vez
-  guardada. Deshacer devuelve a cada línea la marca que tenía.
-- **Coloreado de sintaxis** de unos 200 lenguajes (las gramáticas de Sublime
-  Text y de `bat`). Se adivina por el nombre o la primera línea, y se cambia
-  pulsando su nombre en la línea de estado. Los colores son los de la terminal
-  del tema, como en Xedit.
-- **Autocompletado**: las palabras del fichero y las palabras clave del
-  lenguaje, y lo que diga su servidor LSP si está instalado (`rust-analyzer`,
-  `clangd`, `pyright`, `typescript-language-server`, `gopls`,
-  `lua-language-server`, `bash-language-server`, `ada_language_server`…).
-  Sale solo al escribir, o con `Ctrl+Espacio`; `Tab` lo acepta, y `Enter` y
-  `→` lo cierran sin poner nada (Enter sigue en la línea siguiente).
-- **Terminal integrada** (`Ctrl+J`): el emulador de Alacritty, con los
-  colores del tema. Se abre en la carpeta del proyecto o en la del fichero
-  activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
-  `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
-  salida; `Ctrl+clic` los abre.
-- **Botones de la ventana** en el estilo que se elija (Ajustes → Apariencia,
-  en un desplegable con una muestra de cada uno): GNOME en caja (el de
-  serie), Cid, Windows 11, Windows clásico, macOS, Windows XP, GNOME, KDE u
-  Omarchy.
-- **Un solo Cid**: lanzarlo otra vez (`cid carpeta`, `cid fichero…`) abre lo
-  pedido en el que ya está abierto, en una ventana o en pestañas; `cid
-  --new` arranca uno aparte. La ventana principal vuelve a nacer donde
-  estaba la última vez.
-- **Temas**: Tokyo Night, Catppuccin (Mocha y Latte), Gruvbox, Nord,
-  Everforest, Matte Black, Indra (claro y oscuro), CWP, Cobalt2, Roadster…, y
-  todos los de Omarchy (los de `~/.config/omarchy/themes` y los del sistema,
-  de su `colors.toml`). Se eligen en un desplegable en Ajustes, cada uno con
-  sus colores.
-- **Barra de arriba**: el menú Cid (archivos, imprimir, comparar, SSH,
-  ajustes) y a su lado **Edición** (líneas, mayúsculas, sangría, plegar,
-  macros, tareas, depurar); luego guardar (con su flecha: guardar como,
-  guardar todo), imprimir, deshacer, rehacer, vista previa (clic derecho:
-  al lado) y nuevo. Los botones pueden ser solo icono, solo texto o los dos.
-  Abajo a la izquierda: barra lateral, terminal, pantalla completa, vista
-  partida y ajustar las líneas. Los botones de las dos barras se ordenan
-  como quieras arrastrándolos (Ajustes → Apariencia → Ventana y barras).
-- **F11** (la barra de abajo sigue a la vista): toda la ventana a pantalla completa o solo el editor (con la vista
-  partida y la terminal, y si se quiere la barra del agente de IA), según
-  Ajustes → Apariencia.
-- **Plantillas** (menú de Cid → Plantillas…): las de fichero y los
-  esqueletos de código de cada lenguaje, con un selector de lenguaje (sale el
-  del fichero que se ve) y por tipos: ficheros, funciones, clases y tipos,
-  control, pruebas y otras, con lo que quedaría al lado. Las de fichero piden
-  el nombre y lo crean; las demás se escriben donde está el cursor. Salen
-  también las tuyas (`snippets.toml` y `~/.config/cid/plantillas/`).
-- **Plantillas de fichero nuevo**: lo que se crea desde el explorador sale
-  con lo de siempre de su lenguaje (el `main` de C, C++, Go, Java, Zig, Ada o
-  Fortran, la guarda de un `.h`, el `#!` de bash, el esqueleto de HTML…) y,
-  si se elige una licencia en Ajustes (`MIT`, `GPL-3.0-or-later`…), una
-  cabecera con ella, el año y el autor (el de git). Las propias, en
-  `~/.config/cid/plantillas/`: `plantilla.<ext>` o el nombre entero
-  (`Makefile`), con `${nombre}`, `${fichero}`, `${fecha}`, `${año}`,
-  `${autor}`, `${licencia}`, `${GUARDA}` y `${cursor}`.
-- **Explorador**: cada fichero con su icono (la carpeta abierta o cerrada,
-  las letras y el color de su lenguaje, una imagen, un documento…). Junto a su título, un botón para abrir otra carpeta (o una
-  reciente, o la de arriba).
+- **Confiar**: Cid arranca los servidores de lenguaje (autocompletado, errores, ir a la definición) y da formato al guardar. Esas herramientas leen la configuración del proyecto y pueden ejecutar código suyo, así que hazlo con carpetas que conozcas.
+- **No, sin ellas**: se edita igual, pero sin esas ayudas.
 
-### Moverse
+La pregunta se quita en Ajustes → Ajustes del editor → «Preguntar si se confía en una carpeta…».
 
-- **Abrir rápido** (`Ctrl+P`): ficheros del proyecto con búsqueda difusa;
-  `:N` va a la línea N y `#nombre` busca símbolos.
-- **Paleta de órdenes** (`Ctrl+Shift+P`): todo — los menús, las órdenes con
-  atajo, ejecutar y compilar, las tareas y lanzadores del proyecto, las
-  pruebas, los paneles, los temas y los idiomas.
-- **Marcadores** (`Ctrl+F2`, `Shift+F2` / `Ctrl+Shift+F2` para saltar), con
-  marcas en la barra de desplazamiento.
-- **Ruta y símbolos** sobre el editor, y **cabecera fija** con la función o el
-  bloque donde está el cursor.
-- **Partes de palabra** (`Ctrl+Alt+←/→`): para en cada parte de `camelCase` y
-  `snake_case`.
-- **Desplazarse con el botón del medio**: clic con la rueda y el texto corre
-  hacia el ratón.
-- **Jerarquía de llamadas**: quién llama a una función (`Shift+Alt+H`) y a qué
-  llama, y «N referencias» al final de la línea de cada función.
+### Al salir
 
-### Editar
+Cid no pregunta si quieres guardar. Al volver a abrir la carpeta están las mismas pestañas, también lo que no habías guardado y las «sin título». Se puede quitar en Ajustes.
 
-- **Plegado** de bloques (llaves, sangría, títulos de Markdown):
-  `Ctrl+Shift+[` / `]` o la flecha del margen.
-- **Guías de sangría** y **minimapa**.
-- **Muestras de color** junto a `#hex` y `rgb()`; al pulsarlas se abre un
-  selector que cambia el texto.
-- **Emmet** en HTML y CSS con `Tab` (`ul>li.item*3`, `m10`, `!`…).
-- **Macros**: grabar con `Ctrl+Shift+R` y repetir con `Ctrl+Shift+Y`.
-- **Ampliar / reducir la selección** (`Shift+Alt+→/←`): palabra, comillas,
-  paréntesis, línea, párrafo, todo.
-- **Caracteres invisibles o que engañan** (anchura cero, dirección, letras
-  cirílicas que parecen latinas) marcados en un recuadro.
-- **Lenguaje adivinado** al pegar en un documento nuevo.
-- **Corrector ortográfico**, dentro de Cid (sin `hunspell`): en los textos
-  todo y en el código solo los comentarios. El clic derecho da sugerencias y
-  «Añadir al diccionario» (`~/.config/cid/palabras.dic`). Trae el español y
-  el inglés; para otro idioma basta un diccionario de hunspell (`xx_YY.aff` y
-  `.dic`) en `~/.config/cid/diccionarios/` o en los del sistema.
+---
 
-### Git en el editor
+## 2. La ventana
 
-- **Marcas en el margen** (verde lo nuevo, azul lo cambiado, rojo lo borrado);
-  al pulsarlas se ve el cambio y se puede revertir.
-- **Autor de la línea** (blame) en gris al final de la línea del cursor.
-- **Conflictos**: botones «Aceptar la mía / la suya / Ambas / Comparar /
-  Fusionar…»; «Fusionar…» abre lo mío, la base y lo suyo lado a lado.
-- **Línea de tiempo** de un fichero: historial local y commits juntos.
+![La ventana de Cid con un proyecto abierto y la terminal](docs/capturas/manual-ventana.png)
 
-### Compilar, ejecutar y depurar
+De arriba abajo:
 
-- **Tareas** (`F5` repite la última): las del proyecto primero
-  (`.cid/tareas.toml` y `.vscode/tasks.json`) y luego lo que detecta: cargo,
-  make, npm/pnpm/yarn, cmake, meson, go y pytest. La salida va a la pestaña
-  «Salida», con los `fichero:línea` pulsables, y el tiempo que ha tardado.
-  Con la salida escondida, la barra de abajo enseña la tarea en marcha y su
-  cronómetro (clic: verla); si tarda más de 10 s y Cid no está delante, un
-  aviso del escritorio al acabar (`notify-send`; se quita en Ajustes). En
-  `.cid/tareas.toml`:
+- **La barra de arriba.** El botón **Cid**, con el menú principal; el lápiz, con el menú **Edición**; guardar, imprimir, deshacer y rehacer; el martillo, para compilar y ejecutar; y `+` para un fichero nuevo. A la derecha, minimizar, maximizar y cerrar. La barra se arrastra para mover la ventana.
+- **Las pestañas.** Cada fichero abierto, con un color según su tipo: código, cabeceras (`.h`) o documentos. Se arrastran para cambiarlas de sitio, y fuera de la ventana para llevarlas a otra.
+- **La barra lateral**, a la izquierda, con su columna de iconos: explorador, pestañas, navegar, esqueletos, buscar, git, pruebas y notas.
+- **El editor**, con la ruta y la función donde estás encima, el minimapa a la derecha y, a la izquierda de los números, las marcas de git.
+- **La terminal o la salida**, abajo, cuando están abiertas.
+- **La barra de estado.** A la izquierda, botones para la barra lateral, la terminal, la pantalla completa, la vista partida y ajustar las líneas largas; luego si el fichero está guardado y su ruta. A la derecha, la línea y la columna, la sangría, la codificación, el fin de línea, el servidor de lenguaje, la rama de git, los errores, el lenguaje, el zoom y Claude.
 
-  ```toml
-  [[tarea]]
-  nombre = "Servir la documentación"
-  orden = "python3 -m http.server"
-  carpeta = "docs"   # opcional
-  ```
-- **Pruebas**: cada prueba del fichero lleva un ▶ al final de su línea
-  (Rust `#[test]`, pytest `def test_…`, Go `func TestX`, y `test(…)` /
-  `it(…)` de JavaScript y TypeScript con vitest, jest o `node --test`, y en
-  Ada las de AUnit: `Register_Routine` y `Test_Caller.Create`). Al
-  pulsarlo se ejecuta esa sola en «Salida» y se queda con ✓ o ✗. En el menú
-  del botón derecho, «Ejecutar esta prueba» y «Ejecutar las pruebas del
-  fichero» (también en Ajustes → Atajos, sin atajo de fábrica).
-- **Panel de pruebas** (el matraz de la barra lateral): todas las pruebas del
-  proyecto, por fichero, con cómo salieron la última vez (sin probar, en
-  marcha, ✓ o ✗) y la cuenta de cada cosa. «Ejecutar todas» (un `cargo test`
-  por crate y la orden de cada fichero de lo demás), «Las que fallaron», y el
-  ▶ de cada fichero o de cada prueba; un clic en una lleva a ella. Se
-  actualiza al escribir en el fichero activo. **Crear pruebas** hace las del
-  fichero activo: en Rust, un `mod tests` al final; en Python
-  `test_<fichero>.py`, en Go `<fichero>_test.go` y en JavaScript /
-  TypeScript `<fichero>.test.<ext>` (con vitest, jest o `node:test`, el que
-  use el proyecto); si ya existe, lo abre.
-- **Cobertura** (el botón «Cobertura» del panel de pruebas): pasa las pruebas
-  midiendo qué líneas recorren y colorea
-  el editor: verde lo cubierto, rojo lo que ninguna prueba recorre y naranja
-  lo que solo en parte (una condición que nunca fue verdadera, una rama sin
-  tomar); con el ratón encima se ve por qué. El panel da el tanto por ciento
-  de todo y de cada fichero (un clic lleva a la primera línea sin cubrir) y el
-  ojo enciende o apaga los colores.
-  - **Ada** (y C/C++ en proyectos `.gpr`): **GNATcoverage**. `gnatcov
-    instrument`, compilar con `gprbuild` y su runtime, ejecutar los programas
-    del proyecto y `gnatcov coverage --annotate=xcov+`; el nivel (`stmt`,
-    `stmt+decision` o `stmt+mcdc`) se elige al lado del botón. El informe
-    queda en `<Object_Dir>/cid-cobertura`. Hace falta haber preparado una vez
-    el runtime de gnatcov (`gnatcov setup`); con Alire, va con `alr exec`.
-    Sin gnatcov, con **gcov** (viene con GNAT): se compila aparte con
-    `--coverage`, se ejecutan los programas y Cid lee lo que sale.
-  - **Sin instalar nada más**: lo que hace falta después de las pruebas
-    (juntar las trazas, convertirlas) lo hace el propio Cid.
-    - **Rust**: `cargo test` con `-C instrument-coverage` (viene con
-      rustc), compilado aparte en la caché (no toca tu `target`), y el
-      informe con el `llvm-cov` de rustc o del sistema.
-    - **Python**: coverage.py si ya lo tienes; si no, un rastreador que trae
-      Cid (solo la biblioteca estándar), con pytest o unittest.
-    - **JavaScript / TypeScript**: jest y `node --test` ya la traen; vitest,
-      con `@vitest/coverage-v8` si está o, si no, con la de V8
-      (`NODE_V8_COVERAGE`), que Cid convierte.
-    - **Go**: `go test -coverprofile`.
-  - **Informe en HTML**: cada vez se escribe `<proyecto>/.cid/cobertura.html`
-    (el resumen y el código de cada fichero con sus líneas coloreadas, en un
-    solo fichero); el botón «HTML» del panel lo abre en el navegador.
-  - Con varias en el mismo proyecto, se elige con cuál. Y si el proyecto ya
-    tiene un `lcov.info` (de la CI, de gcov/lcov…), se carga al abrir el
-    panel.
-- **Ada**: además del coloreado, el esquema (paquetes, tipos, procedimientos
-  y funciones), `ada_language_server` si está, esqueletos, plantillas de
-  `.adb`, `.ads` y `.gpr`, y Ejecutar / Compilar con el proyecto: `alr` si es
-  de Alire, `gprbuild -P` si hay un `.gpr` (sus `Main`, `Exec_Dir`…) o, sin
-  gprbuild, `gnatmake` con las carpetas de fuentes del proyecto.
-- **LaTeX**: el coloreado, el esquema (partes, capítulos, secciones y
-  subsecciones), `texlab` si está, esqueletos (listas, figuras, tablas,
-  ecuaciones…) y plantillas (artículo, beamer, carta). **Vista previa al
-  lado** (el ojo, o `Ctrl+Shift+V`): se compila al abrirla y cada vez que se
-  guarda, con `latexmk`, `tectonic`, `pdflatex`, `xelatex` o `lualatex` (el
-  que haya; lo compilado va a la caché, no junto al fichero), y el PDF se ve
-  con el visor de PDF (zoom, dos páginas…) sin perder por dónde ibas. Los
-  errores salen debajo y al pulsar uno vas a su línea. Entiende
-  `% !TEX root = principal.tex` y `% !TEX program = xelatex`. Si no hay TeX,
-  ofrece instalarlo (TeX Live o tectonic).
-- **Lanzadores** de `.vscode/launch.json` (tipos `cppdbg`, `lldb`,
-  `debugpy`/`python` y `node`/`pwa-node`, con `program`, `args`, `cwd`,
-  `env`, `stopOnEntry` y `preLaunchTask`), en «Tareas…» y en el menú del
-  botón de ejecutar. Se entienden los comentarios, las comas de sobra y las
-  variables (`${workspaceFolder}`, `${file}`, `${fileDirname}`,
-  `${fileBasenameNoExtension}`, `${env:X}`…).
-- **Dar formato** (`Ctrl+Shift+I`, o al guardar): rustfmt, clang-format,
-  prettier, ruff/black, gofmt, shfmt, zig fmt, stylua, taplo.
-- **Varias terminales**, en pestañas.
-- **Ejecutar / Compilar**: un botón en la barra de arriba según el fichero
-  (se quita en Ajustes → Ajustes del editor). Los **scripts** (bash, zsh,
-  Python, Node, Perl, Ruby, Lua, PHP, R… o lo que diga su `#!`) se ejecutan
-  en una terminal nueva (`Ctrl+F5`), que se queda abierta con el código de
-  salida, o en «Salida». Los **compilados** (C, C++, Ada, Fortran, Go, Rust,
-  Zig, Pascal) se compilan en «Salida», con los errores pulsables, y luego se
-  ejecutan en la terminal (`Ctrl+F5`) o se depuran (`Ctrl+Shift+F5`); con un
-  `Makefile`, también `make`. Dentro de un proyecto de Cargo, `cargo build`.
-- **Depurador** (DAP): gdb (`gdb -i dap`) o lldb (`lldb-dap`, si no hay gdb
-  o con `debug_adapter` en los ajustes) para los compilados, debugpy para
-  Python (`pip install debugpy`; sin él, pdb en la terminal) y js-debug para
-  Node (sin él, `node inspect` en la terminal); bash con bashdb o `bash -x`
-  y Perl con `perl -d`, en la terminal.
-  `F9` o clic a la izquierda del número para los puntos de parada (se
-  guardan con la sesión de la carpeta), `F5`
-  seguir, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` parar.
-  Abajo, la pila, las variables (desplegables) y la **consola de
-  depuración**: lo que escribe el programa y una línea para evaluar
-  expresiones en el marco elegido (`a + b * 10`, `len(lista)`) o, con gdb,
-  sus órdenes (`p x`, `bt`, `info locals`, `set var x = 3`); `↑` recupera
-  las anteriores.
+### El menú Cid
 
-### Ficheros
+![El menú Cid](docs/capturas/manual-menu-cid.png)
 
-- **Aviso si cambia en el disco**: si no hay cambios propios se recarga solo;
-  si los hay, se elige entre mantener, comparar o recargar.
-- **Guardar solo** al dejar de escribir.
-- **Codificación y fin de línea** desde la línea de estado (UTF-8 / Latin-1,
-  LF / CRLF).
-- **Visor hexadecimal** para los binarios.
-- **Imprimir** (el botón de la impresora, junto a guardar): una ventana con
-  la impresora (o «Guardar como PDF»), las copias, las páginas (`1-3, 5`),
-  el papel (A4, A3, A5, Carta, Legal), la orientación, la doble cara, color
-  o blanco y negro y el **tema de impresión**, y a la derecha **las hojas tal
-  como saldrán**. Sirve para todo: los PDF (con lo rellenado y las firmas) y
-  los Word salen con sus páginas, ajustadas a la hoja; el código, con los
-  números de línea y las líneas largas ajustadas; Markdown, HTML, las notas,
-  los CSV y las hojas de cálculo, como en su vista previa. Por defecto con el
-  tema White (fondo blanco, para no gastar tinta). Se imprime con `lp` (las
-  opciones van a CUPS); a PDF, las hojas tal cual (en blanco y negro, un PDF
-  ya hecho se guarda como imagen, como saldría).
-- **Exportar a PDF** (menú Cid): la misma ventana, sin las opciones de la
-  impresora, y un PDF con el texto (se puede buscar y copiar). Exportar a
-  HTML (con el tema de impresión) y las notas, también a Markdown. Lo que no
-  viene ya en páginas lo pasa a PDF Chromium sin ventana.
+Aquí están los ficheros (nuevo, plantillas, abrir, recientes), el historial local y la línea de tiempo, imprimir y exportar, comparar, las sesiones remotas, las disposiciones, los procesos de Cid, los ajustes y salir.
 
-### Sesiones remotas (SSH)
+### El menú Edición
 
-Con el `ssh` del sistema. Cada conexión puede ser **directa** (red local),
-**por un proxy** (`socks5://`, `http://` o una ProxyCommand entera) o
-**saltando por otras máquinas** (`ProxyJump`: `usuario@bastión1,bastión2`).
-También salen los `Host` de `~/.ssh/config`. Al conectar se abre una terminal
-con ssh **ya en la carpeta remota** (ahí se escribe la contraseña o el 2FA) y
-un explorador de la carpeta; los ficheros se abren en el editor y al guardar
-se suben. Las terminales que se abran con un fichero remoto activo también
-entran por ssh en su carpeta. Una conexión maestra (`ControlMaster`) evita
-volver a autenticarse. Cada 15 segundos mira (con `cksum`) si alguno de los
-ficheros abiertos ha cambiado allí: si no tienes cambios sin guardar se
-vuelve a leer, y si los tienes pregunta (mantener lo tuyo, comparar o
-recargar). La sesión recuerda qué pestañas eran remotas.
+El lápiz de la barra de arriba abre las herramientas de edición, agrupadas: líneas, mayúsculas y minúsculas, sangría, plegar y marcadores, macros, tareas y depurar.
 
-### Notas y agenda
+![El menú Edición con el submenú Líneas](docs/capturas/manual-menu-edicion.png)
 
-Un botón más en la barra lateral (se quita en Ajustes → Ajustes del editor).
-Las notas son páginas con formato, al estilo de OneNote, guardadas como HTML
-en `~/.local/share/cid/notas/` (la misma carpeta para todas las ventanas de
-Cid: se guardan solas al dejar de escribir y las demás ventanas las recargan).
-Se ordenan en **carpetas** (crear, renombrar, papelera; una página se mueve
-arrastrándola a una carpeta) y se buscan por su texto. Las notas Markdown
-antiguas se convierten solas (el original queda en `.markdown/`).
-**Importar** (clic derecho en una carpeta, o en «Notas»): Markdown, HTML y
-Word (`.docx`, `.doc`), OpenDocument (`.odt`) y RTF se convierten en páginas con su formato, tablas, tareas e
-imágenes (que se copian a `imagenes/`); de un PDF se saca el texto en párrafos (lo lee
-Cid, sin poppler) y el PDF queda adjunto, enlazado al principio.
+### La vista partida
 
-La **cinta** de arriba tiene dos pestañas:
+**Ctrl+\\** (o su botón abajo a la izquierda) pone otro fichero al lado. Un clic en un lado le da el teclado; la raya del medio se arrastra para cambiar el ancho.
 
-- **Inicio**: tipografía (todas las del sistema, con buscador), tamaño,
-  negrita, cursiva, subrayado, tachado, código, color del texto y resaltado,
-  viñetas, números, tareas, sangría, alineación, estilos (Título 1–3, cita,
-  código) y quitar el formato.
-- **Insertar**: tabla (eligiendo filas × columnas), imagen, vínculo,
-  casilla para marcar (también `Ctrl+1`), fecha, hora y línea.
+![Dos ficheros lado a lado](docs/capturas/manual-dividir.png)
 
-En las tablas `Tab` pasa de celda en celda (y en la última añade una fila); el
-clic derecho añade o quita filas y columnas. Las imágenes se eligen con clic y
-se agrandan o encogen con el asa de la esquina. Al pegar: una **imagen** se
-guarda en `imagenes/`; lo copiado de una **web** conserva títulos, negritas,
-listas, enlaces y tablas; una tabla de una hoja de cálculo se vuelve tabla; una
-**dirección** se vuelve enlace. Escribir «- », «1. », «[] » o «> » al principio
-de una línea crea la lista, la tarea o la cita.
+El **candado** de la cabecera del panel de la derecha ata los dos paneles: lo que desplaces en uno se desplaza igual en el otro. Sirve para comparar a ojo dos ficheros parecidos. Otro clic lo suelta.
 
-**Zoom**, como en el resto del programa: `Ctrl+rueda` (hacia donde está el
-ratón), `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del touchpad agrandan o
-encogen toda la página (letra, sangrías, tablas e imágenes) sin cambiar la
-nota ni perder lo que se estaba leyendo. Vale para todas las notas y se
-recuerda; si no es el 100 %, sale abajo, junto a las palabras.
+![Los dos paneles desplazándose a la vez con el candado echado](docs/capturas/guia-candado.png)
 
-La vista **Agenda** es un calendario del mes con puntos en los días con
-eventos. Doble clic en un día (o `+`) abre el formulario del evento: título,
-«Todo el día» o su franja (empieza y termina, con hora), y para **varios
-días** otra fecha en «Termina» (sale en todos sus días). En el título también
-vale lo rápido: «10:30 Dentista» o «9-11 Reunión». Clic derecho → «Cambiar…»
-para editarlo. Cada evento puede tener su
-nota (clic), y cada día su nota de diario. Cada evento tiene su casilla para
-marcarlo como hecho (se tacha y ya no avisa). Debajo, los próximos 14 días. Los
-eventos van en `agenda.json` (compartida) y se exportan a `agenda.ics` para
-cualquier programa de calendario; a su hora sale una notificación.
+### Disposiciones con nombre
 
-**Notas y agenda juntas**, al estilo de org-mode: una tarea (casilla) de una
-nota que lleva una fecha («11 de diciembre», «11/12», «2026-12-11») sale en
-la agenda ese día y en los próximos; su casilla se marca desde allí o desde la
-nota, y un clic la abre. En la nota, las fechas van subrayadas: un clic lleva
-a ese día en la agenda.
+Una disposición recuerda cómo tienes la ventana: la barra lateral (abierta o no, qué muestra y su ancho), la terminal y su alto, el panel de Claude y su ancho, y la vista partida.
 
-### Claude
+Colócalo todo a tu gusto y elige **Cid → Disposiciones → Guardar la disposición actual…**. Ponle un nombre, como «Programar con terminal» o «Escribir sin distracciones». Al elegirla en ese menú, la ventana vuelve a quedar así.
 
-Un botón en la esquina de abajo a la derecha (se quita en Ajustes → Modelos de
-IA). **Clic**: la barra de la derecha con la conversación, como el plugin de
-VS Code: respuestas en vivo, las herramientas que usa, el coste, el historial
-de las conversaciones de la carpeta (y seguir cualquiera) y, si se quiere, el
-fichero y las líneas abiertos como contexto. **Clic derecho**: el uso (los
-límites de la sesión de 5 h y de la semana, cuando llegan con una respuesta, y
-los tokens por modelo de las últimas 5 h y 7 días) y el botón para cambiar de
-modelo. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
+![El menú de disposiciones](docs/capturas/guia-disposiciones.png)
 
-Los ficheros que se sueltan en el panel quedan adjuntos encima de la caja de
-escribir (cada uno con su aspa para quitarlo) y Claude los lee con el próximo
-mensaje. La caja crece con lo que se escribe hasta casi media barra y, a
-partir de ahí, se desplaza por dentro. Las respuestas se ven con su formato
-(títulos, negritas, listas, tablas, citas y el código partido en líneas para
-que quepa) y sus enlaces se abren con un clic.
+### Pantalla completa y varias ventanas
 
-Como en la extensión, la CLI sigue en marcha entre un mensaje y el siguiente,
-y lo que no esté permitido **se pregunta en la conversación**: qué herramienta
-quiere usar, con la orden o el cambio, y «Permitir», «Permitir siempre» o
-«Denegar». También ahí salen sus preguntas, con las opciones para elegir. Los
-permisos (Ajustes → Modelos de IA) son «Solo mirar», «Preguntar siempre»,
-«Puede editar» y «Todo, sin preguntar». Las conversaciones son las mismas que
-ve la extensión.
+- **F11** pone toda la ventana a pantalla completa, o solo el editor; se elige en Ajustes → Apariencia.
+- **Ctrl+Alt+N** abre otra ventana, con sus propias pestañas, carpeta y terminal. Una pestaña pasa de una ventana a otra arrastrándola, tal como está, con sus cambios sin guardar.
 
-**Mientras trabaja se le puede seguir escribiendo**, como en la extensión:
-`Enter` (o «Enviar», junto a «Parar») le manda lo que se añade o aclara, que
-queda «en cola» hasta que Claude lo coge, en cuanto acaba lo que está haciendo,
-y entonces pasa a la conversación en su sitio. Si se para, lo que estaba en
-cola vuelve a la caja. **`/btw pregunta`** hace una pregunta aparte: la
-contesta una copia de la conversación (sin herramientas, sin cambiar nada y
-sin guardarse), en una tarjeta que se cierra con su aspa, sin parar ni
-ensuciar lo que Claude esté haciendo.
+### Procesos de Cid
 
-**Como en Claude Code**: al escribir **`/`** sale el menú de órdenes
-(`/clear`, `/compact`, `/context`, `/model`, `/effort`, `/plan`, `/export`,
-`/diff` y las del proyecto y sus habilidades); **`@`** busca un fichero del
-proyecto y lo adjunta; **↑/↓** en la caja vacía traen lo escrito antes;
-**`!orden`** lanza una orden en la carpeta del proyecto y su salida va con el
-próximo mensaje. Encima de la caja queda fija la **lista de tareas** de Claude
-y, mientras trabaja, se ve qué hace y cuánto lleva; lo que **razona** sale
-plegado bajo «Razonamiento». La **última instrucción** queda fija arriba
-mientras se lee la respuesta (recortada si es larga, con «Mostrar más»; se
-cambia en Ajustes → Modelos de IA). Debajo de la caja se eligen el **modo** (Preguntar,
-Editar solo, Plan o Todo; también con `Shift+Tab`, sin pararle) y el
-**esfuerzo**, y se ve el **contexto usado**; en «···», **exportar la
-conversación** (Markdown o nota) y **revisar todos sus cambios juntos**. Con el
-teclado en la caja, **`Esc` le para**.
+**Cid → Procesos de Cid…** enseña todo lo que Cid ha puesto en marcha (terminales, servidores de lenguaje, tareas y lo que se lanza desde ellas), con la CPU y la memoria de cada uno. **Parar** le pide que acabe y **Matar** lo cierra a la fuerza. Por ahora solo en Linux.
 
-### Otros agentes (`agentes.json`)
+![La lista de procesos de Cid](docs/capturas/guia-procesos.png)
 
-La barra no es solo de Claude: **pulsando el nombre del agente**, arriba a la
-izquierda de la barra, se elige otro (o con clic derecho en el botón de abajo
-cuando ya hay otro elegido). Los demás agentes se leen de `agentes.json`, en
-la carpeta de los ajustes (`%APPDATA%\cid\agentes.json` en Windows,
-`~/.config/cid/agentes.json` en Linux). Ese fichero **no va en el
-repositorio**, porque lleva los códigos de acceso, y no hay nada de ningún
-agente escrito en el código. «Editar agentes.json…», en la misma lista, lo
-abre en el editor (si no existe, lo crea con un ejemplo):
+---
 
-```json
-{
-  "agentes": [
-    {
-      "id": "documental",
-      "nombre": "Agente documental",
-      "descripcion": "La documentación técnica del proyecto",
-      "url": "https://servidor/mcp",
-      "codigo": "XXXX-XXXX-XXXX-XXXX"
-    }
-  ]
-}
+## 3. Abrir y guardar
+
+### El explorador
+
+El primer icono de la barra lateral (Ctrl+Shift+E). Un clic abre el fichero. El botón derecho da el resto:
+
+![El menú del explorador](docs/capturas/manual-explorador-menu.png)
+
+Nuevo archivo o carpeta, renombrar, eliminar, copiar la ruta, abrir la carpeta en el gestor de archivos del sistema, comparar y añadir el fichero a la conversación con Claude. La flecha circular de arriba vuelve a leer la carpeta.
+
+### Abrir rápido
+
+**Ctrl+P** busca entre todos los ficheros del proyecto. No hace falta escribir el nombre entero ni seguido: «ma» encuentra `Makefile`, `main.c` y `almacen.csv`.
+
+![Abrir rápido buscando «ma»](docs/capturas/manual-abrir-rapido.png)
+
+Dos trucos: `:25` va a la línea 25 del fichero abierto, y `#nombre` busca funciones y tipos.
+
+### Abrir archivo
+
+**Ctrl+O** abre el diálogo de Cid: lugares a la izquierda (inicio, documentos, el proyecto, recientes), filtro al escribir, columnas con el tamaño y la fecha, y Ctrl+clic para abrir varios a la vez. Ctrl+Shift+O abre una carpeta como proyecto.
+
+![El diálogo de abrir archivo](docs/capturas/manual-abrir-archivo.png)
+
+### Plantillas
+
+**Cid → Plantillas…** enseña las plantillas de cada lenguaje: ficheros enteros (el `main` de C, la guarda de un `.h`…) y trozos de código (bucles, funciones, estructuras, pruebas). A la derecha se ve cómo quedaría. Las de fichero piden un nombre y lo crean; las demás se escriben donde está el cursor.
+
+![La galería de plantillas](docs/capturas/manual-plantillas.png)
+
+Puedes añadir las tuyas en `~/.config/cid/snippets.toml` y en `~/.config/cid/plantillas/`.
+
+### Guardar
+
+- **Ctrl+S** guarda; la flecha del botón de guardar tiene «Guardar como» y «Guardar todo».
+- La barra de estado dice si el fichero está **Guardado** o **Sin guardar**.
+- Junto a cada número de línea, una barrita **naranja** marca lo que has cambiado y no está guardado, y **verde** lo que ya se guardó.
+- Si el fichero cambia en el disco por otro programa, Cid lo vuelve a leer solo. Si tú también lo habías cambiado, te deja elegir: mantener lo tuyo, comparar o recargar.
+
+### Historial local
+
+Cada vez que guardas, Cid guarda también una copia (hasta 50 por fichero, 30 días). En **Cid → Historial local…** eliges una por la hora y la comparas con lo de ahora o vuelves a ella. Ctrl+Z lo deshace.
+
+---
+
+## 4. Escribir y editar
+
+### Autocompletado
+
+Mientras escribes, Cid sugiere las palabras del fichero, las del lenguaje y lo que diga su servidor de lenguaje, con el tipo de cada cosa a la derecha. **Tab** acepta la sugerencia; **Esc** la cierra. Ctrl+Espacio la abre a mano.
+
+![Sugerencias al escribir «valor_»](docs/capturas/manual-autocompletado.png)
+
+### Varios cursores
+
+Con varios cursores, lo que escribes se escribe en todos los sitios a la vez.
+
+- **Alt+clic** pone otro cursor donde pulses.
+- **Ctrl+Alt+↑ / ↓** añade uno en la línea de arriba o de abajo.
+- **Alt+arrastrar** selecciona en columna.
+- **Esc** vuelve a un solo cursor.
+
+![Cuatro cursores, cada uno con la palabra de su línea seleccionada](docs/capturas/manual-cursores.png)
+
+La barra de estado dice cuántos hay:
+
+![«4 cursores» en la barra de estado](docs/capturas/manual-cursores-estado.png)
+
+### Mover y seleccionar
+
+- **Ctrl+Alt+← / →** se para en cada parte de una palabra: en `parseHttpResponse`, en «parse», «Http» y «Response». Con **Shift**, va seleccionando.
+
+  ![Seleccionando «Http» dentro de parseHttpResponse](docs/capturas/guia-partes.png)
+
+- **Alt+Shift+→** amplía la selección paso a paso: la palabra, lo que hay entre comillas, lo de dentro de los paréntesis, la línea, el bloque y todo el documento. **Alt+Shift+←** da un paso atrás.
+
+  ![La selección ampliada hasta el contenido de los paréntesis](docs/capturas/guia-ampliar.png)
+
+- **Clic con la rueda** y soltar: el texto corre solo hacia donde lleves el ratón, más rápido cuanto más lejos. Un clic lo para.
+
+  ![El indicador del desplazamiento automático](docs/capturas/guia-autodesplazar.png)
+
+### Herramientas de edición
+
+En el menú **Edición** (y con su atajo):
+
+| Qué | Atajo |
+|---|---|
+| Comentar o descomentar | Ctrl+/ |
+| Subir o bajar la línea | Alt+↑ / Alt+↓ |
+| Borrar la línea | Ctrl+Shift+K |
+| MAYÚSCULAS / minúsculas | Ctrl+Shift+U / Ctrl+Shift+L |
+| Dar formato al documento | Ctrl+Shift+I |
+| Plegar y desplegar un bloque | Ctrl+Shift+[ / Ctrl+Shift+] |
+| Poner o quitar un marcador | Ctrl+F2 |
+| Grabar una macro / repetirla | Ctrl+Shift+R / Ctrl+Shift+Y |
+
+También unir, ordenar y quitar líneas repetidas, quitar los espacios del final, la fecha y la hora y las estadísticas del documento.
+
+### Pegar del historial
+
+Cid recuerda lo último que has copiado (hasta 20 cosas). **Ctrl+Alt+V** las enseña para volver a pegar cualquiera; escribe para filtrar. Solo se guardan en memoria, nunca en el disco.
+
+![El historial de lo copiado](docs/capturas/manual-historial.png)
+
+### El corrector ortográfico
+
+Actívalo en Ajustes → Ajustes del editor → «Corregir la ortografía». Subraya en rojo las palabras que no conoce: en un texto, todas; en el código, solo las de los comentarios. El botón derecho sobre una da las sugerencias y «Añadir al diccionario».
+
+![Sugerencias para «invetario»](docs/capturas/manual-ortografia.png)
+
+Trae español e inglés. Para otro idioma, basta con un diccionario de hunspell en `~/.config/cid/diccionarios/`.
+
+### El lenguaje de lo que pegas
+
+Si pegas código en una pestaña nueva sin guardar, Cid adivina el lenguaje y le pone sus colores. Si se equivoca, el lenguaje se cambia pulsando su nombre abajo a la derecha.
+
+![Código Python pegado en una pestaña nueva, ya con sus colores](docs/capturas/guia-detectar-lenguaje.png)
+
+### Caracteres invisibles o que engañan
+
+Cid encierra en un recuadro los caracteres que no se ven o que se confunden con otros: rojo los que cambian el sentido del texto, amarillo las letras de otro alfabeto que parecen nuestras («а» cirílica), gris el resto. Con el ratón encima dice qué carácter es.
+
+![Recuadros sobre caracteres invisibles y la explicación al pasar el ratón](docs/capturas/guia-unicode.png)
+
+---
+
+## 5. Buscar y moverse
+
+### Buscar en el fichero
+
+**Ctrl+F** abre la búsqueda en la barra lateral. Lo encontrado se ilumina en el texto y en la barra de desplazamiento; **Intro** o **F3** van al siguiente y **Shift+F3** al anterior. **Ctrl+H** reemplaza; «Reemplazar todo» se deshace con un solo Ctrl+Z.
+
+![Buscando «total» en el fichero](docs/capturas/manual-buscar.png)
+
+### Buscar en el proyecto
+
+**Ctrl+Shift+F** busca en todos los ficheros a la vez, saltándose lo que ignora git. Los resultados salen agrupados por fichero; un clic lleva a la línea.
+
+![Resultados de buscar en todo el proyecto](docs/capturas/manual-buscar-proyecto.png)
+
+El botón con forma de pestañas que hay junto al resumen abre los resultados en una pestaña normal, para leerlos con calma o dejarlos abiertos mientras haces otra búsqueda.
+
+![Los resultados de una búsqueda en su propia pestaña](docs/capturas/guia-busqueda-pestana.png)
+
+### Navegar por el fichero
+
+El panel **Navegar** (Ctrl+Shift+N) lista las funciones, los tipos o los títulos del fichero. Un clic lleva a cada uno, y se marca dónde estás.
+
+![El panel Navegar](docs/capturas/manual-navegar.png)
+
+Arriba del editor, la **ruta** dice en qué fichero y en qué función estás. Al bajar por una función larga, una **cabecera fija** deja a la vista su declaración y los bloques que te rodean.
+
+### La paleta de órdenes
+
+**Ctrl+Shift+P** busca cualquier orden de Cid por su nombre: menús, paneles, tareas, temas, idiomas…
+
+![La paleta de órdenes](docs/capturas/manual-paleta.png)
+
+### Esqueletos
+
+El panel **Esqueletos** (el icono `{ }`) tiene trozos de código del lenguaje del fichero: un `if`, un bucle, una función… Un clic lo escribe donde está el cursor, con la sangría de la línea.
+
+![El panel de esqueletos de C](docs/capturas/manual-esqueletos.png)
+
+---
+
+## 6. Entender el código
+
+Para casi todo este capítulo hace falta el **servidor de lenguaje** de ese lenguaje (clangd para C y C++, rust-analyzer para Rust, pyright para Python…). Cid lo arranca solo si está instalado; abajo a la derecha sale su nombre.
+
+### Errores y avisos
+
+Los errores se subrayan en rojo y los avisos en amarillo, con un punto junto al número de línea. La barra de estado los cuenta, y un clic en esa cuenta los lista todos:
+
+![Un error subrayado en el código](docs/capturas/manual-error.png)
+
+![La lista de errores del fichero](docs/capturas/manual-errores-lista.png)
+
+Si el servidor sabe arreglar un error, sale una **bombilla** al final de la línea. Ctrl+. ofrece los arreglos y cambios posibles de lo seleccionado.
+
+### Ir a la definición
+
+- **F12** o **Ctrl+clic**: ir a donde se define.
+- **Alt+F12**: verla en una ventanita, sin moverte de donde estás. Un clic dentro te lleva allí; Esc la cierra.
+- **Shift+F12**: todos los sitios donde se usa.
+- **F2**: cambiarle el nombre en todo el proyecto.
+
+![La definición de valor_articulo vista en una ventanita](docs/capturas/manual-ver-definicion.png)
+
+Sin servidor de lenguaje, Cid busca la definición en un índice que hace él mismo del proyecto.
+
+### Cuántas veces se usa cada función
+
+Al final de la línea de cada función, Cid escribe cuántas veces se usa en el proyecto. Un «0 referencias» suele ser código que sobra.
+
+![Las referencias al lado de cada función](docs/capturas/guia-referencias.png)
+
+### Quién llama a esto y a qué llama
+
+Con el cursor en una función, el botón derecho tiene **Quién llama a esto** (Alt+Shift+H) y **A qué llama esto**.
+
+![Las dos órdenes en el menú del editor](docs/capturas/guia-menu-llamadas.png)
+
+![Las funciones que llaman a sumar](docs/capturas/guia-quien-llama.png)
+
+![Las funciones a las que llama informe](docs/capturas/guia-a-que-llama.png)
+
+---
+
+## 7. Ver documentos
+
+### Markdown y HTML
+
+**Ctrl+Shift+V** (o el ojo de la barra de arriba) enseña la vista previa. Con el botón derecho en el ojo, sale al lado del texto y se actualiza mientras escribes.
+
+![Un README con su vista previa al lado](docs/capturas/manual-vista-previa.png)
+
+### Tablas: CSV y hojas de cálculo
+
+Los CSV se ven como tabla con el ojo. Las hojas de Excel y LibreOffice (`.xlsx`, `.ods`…) se abren directamente así: con sus hojas abajo y la celda elegida arriba. Ctrl+C copia las celdas elegidas.
+
+![Un CSV visto como tabla](docs/capturas/manual-tabla.png)
+
+### Imágenes
+
+Las imágenes se abren en su propia pestaña. La rueda acerca, arrastrar mueve y doble clic ajusta a la ventana.
+
+![Una imagen abierta en Cid](docs/capturas/manual-imagen.png)
+
+### PDF y Word
+
+Cid lee los PDF él mismo, sin instalar nada: índice y miniaturas en la barra lateral, buscar, ir a una página, zoom con Ctrl+rueda o el pellizco del touchpad, y dos páginas a la vez. También rellena formularios y firma con una imagen; Ctrl+S lo guarda en el mismo PDF.
+
+![Un PDF abierto en Cid](docs/capturas/manual-pdf.png)
+
+El botón **Exportar** de la barra de arriba pasa el PDF a Word, OpenDocument, PowerPoint, texto, HTML o imágenes, sin subirlo a ninguna web.
+
+![Las opciones de Exportar un PDF](docs/capturas/manual-pdf-exportar.png)
+
+Los documentos de Word (`.docx`, `.doc`), LibreOffice (`.odt`) y RTF se ven en páginas, como en un procesador de textos. Son de solo lectura.
+
+---
+
+## 8. Comparar
+
+**Cid → Comparar…** compara el fichero con lo guardado en el disco, con otra pestaña, con otro fichero o con el portapapeles. También puedes pulsar con el botón derecho en un fichero o pestaña → «Elegir para comparar», y en el otro → «Comparar con…».
+
+![El comparador lado a lado](docs/capturas/manual-comparador.png)
+
+- **Lado a lado** o **Unificado**, arriba a la izquierda.
+- Las palabras que cambian se resaltan dentro de cada línea.
+- **Solo cambios** esconde lo que es igual.
+- Las flechas, **N** y **P** (o F7 y F8) saltan de cambio en cambio.
+- **Guardar .patch** guarda las diferencias.
+
+Desde el explorador se comparan también dos carpetas enteras.
+
+---
+
+## 9. Git
+
+### El panel de git
+
+El icono de las ramas de la barra lateral (Ctrl+Shift+G).
+
+![El panel de git con un fichero cambiado](docs/capturas/manual-git.png)
+
+- **Traer**, **Bajar** y **Subir** hablan con el servidor (fetch, pull y push); **Más** tiene ramas, etiquetas, stash, deshacer el último commit y cualquier otra orden de git.
+- En **Cambios**, un clic en un fichero enseña lo que ha cambiado; **+** lo prepara para el commit.
+- Escribe el mensaje y pulsa **Commit**. «Enmendar el último» cambia el commit anterior en vez de hacer otro.
+
+### Las marcas en el margen
+
+Junto a los números de línea: **verde** lo nuevo, **azul** lo cambiado, **rojo** lo borrado. Al pulsar una se ve el cambio y se puede deshacer. En la línea del cursor, en gris, sale quién la cambió por última vez.
+
+### El historial
+
+La pestaña **Historial** del panel lista los commits. Cada uno despliega sus ficheros, y un clic en uno enseña lo que cambió. El botón derecho tiene checkout, revert, cherry-pick, crear una rama desde ahí…
+
+![El historial de commits](docs/capturas/manual-git-historial.png)
+
+### Línea de tiempo de un fichero
+
+**Cid → Línea de tiempo…** junta, de lo más nuevo a lo más viejo, las copias del historial local y los commits que tocaron el fichero. De cada uno puedes comparar con lo de ahora, ver el commit entero o volver a esa versión.
+
+![La línea de tiempo de un fichero](docs/capturas/guia-linea-tiempo.png)
+
+![Comparando la versión de un commit con la actual](docs/capturas/guia-linea-tiempo-comparar.png)
+
+### Conflictos
+
+Cuando un `git merge` deja conflictos, encima de cada uno salen botones: quedarse con lo tuyo, con lo suyo, con los dos, comparar o **Fusionar…**.
+
+![Un conflicto con sus botones](docs/capturas/guia-conflictos.png)
+
+**Fusionar…** abre tres columnas: **lo mío**, la **base** (cómo estaba antes de separarse las ramas) y **lo suyo**. En cada conflicto eliges qué se queda; **Aplicar al fichero** lo pone en el editor.
+
+![La ventana de fusión con las tres columnas](docs/capturas/guia-fusionar.png)
+
+---
+
+## 10. Compilar, ejecutar, depurar y probar
+
+### El botón de ejecutar
+
+El martillo de la barra de arriba sabe qué hacer con el fichero que tienes delante: compilar un `.c`, ejecutar un script de Python, lanzar `make` si hay un Makefile…
+
+![El menú del martillo para un fichero de C](docs/capturas/manual-tareas.png)
+
+- **Ctrl+F5**: compilar y ejecutar.
+- **Ctrl+Shift+F5**: compilar y depurar.
+- **F5**: repetir la última tarea.
+
+Lo que sale va a la pestaña **Salida**, abajo, con el tiempo que ha tardado. Los `fichero:línea` de los errores se pulsan para ir allí, y **Repetir** la vuelve a lanzar.
+
+![La salida de make](docs/capturas/manual-salida.png)
+
+### Tareas del proyecto
+
+**Edición → Tareas…** (F5) lista lo que Cid encuentra en el proyecto (cargo, make, npm, cmake, go, pytest…) y las tareas tuyas de `.cid/tareas.toml` o `.vscode/tasks.json`:
+
+```toml
+[[tarea]]
+nombre = "Servir la documentación"
+orden = "python3 -m http.server"
+carpeta = "docs"   # opcional
 ```
 
-Son agentes que se consultan por **MCP** (HTTP): cada pregunta es una llamada
-a su herramienta (la de `"herramienta"`, o la primera que ofrezca), con el
-código en la cabecera `Authorization: Bearer`. Si la herramienta los admite,
-también se le pasan las últimas intervenciones de la conversación (para
-entender «ese requisito») y lo que lleva gastado. La respuesta se ve con su
-formato, con los **documentos de los que sale** como enlaces y una línea que
-avisa de que la ha generado una IA, con el coste estimado. Si «Con la
-selección» está marcado, el texto elegido en el editor va con la pregunta.
-Las conversaciones se guardan por carpeta (en `%APPDATA%\cid\agentes\` o
-`~/.local/share/cid/agentes/`) y salen en el historial de la barra; cada
-agente conserva la suya mientras se usa otro. Las llamadas las hace `curl`
-(viene con Windows 10 y 11), que recibe la petición y el código por su
-entrada, no en la línea de órdenes. Opcionales: `"color"` (`"#rrggbb"`) y
-`"herramienta"`.
+### Depurar
 
-## Atajos
+Con gdb o lldb para los lenguajes compilados, y debugpy para Python.
+
+![El depurador parado en un punto de parada](docs/capturas/depurar.png)
 
 | Qué | Tecla |
 |---|---|
-| Nuevo, abrir archivo, abrir carpeta | `Ctrl+N`, `Ctrl+O`, `Ctrl+Shift+O` |
-| Ventana nueva | `Ctrl+Alt+N` |
-| Guardar, guardar como | `Ctrl+S`, `Ctrl+Shift+S` |
-| Cerrar pestaña; pestaña siguiente / anterior | `Ctrl+W`; `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Buscar, reemplazar, siguiente / anterior | `Ctrl+F`, `Ctrl+H`, `F3` / `Shift+F3` |
-| Ir a la línea | `Ctrl+G` |
-| Autocompletar | `Ctrl+Espacio` |
-| Duplicar la línea o lo elegido | `Ctrl+D` |
-| Sangrar / quitar sangría | `Tab` / `Shift+Tab` |
-| Barra lateral; explorador, pestañas, navegar | `Ctrl+B`; `Ctrl+Shift+E`, `Ctrl+Shift+T`, `Ctrl+Shift+N` |
-| Otro cursor | `Alt+clic`, `Ctrl+Alt+↑/↓` |
-| Por partes de palabra | `Ctrl+Alt+←/→` |
-| Ampliar / reducir la selección | `Shift+Alt+→` / `Shift+Alt+←` |
-| Quién llama a esto | `Shift+Alt+H` |
-| Ajustar las líneas largas | `Alt+Z` |
-| Vista previa (Markdown, HTML) | `Ctrl+Shift+V` |
-| Pegar del historial de lo copiado | `Ctrl+Alt+V` |
-| Buscar en el proyecto | `Ctrl+Shift+F` |
-| Ir a la definición / declaración / usos; renombrar | `F12` / `Ctrl+F12` / `Shift+F12`; `F2` |
-| Ver la definición aquí | `Alt+F12` |
-| Arreglos y refactorizaciones | `Ctrl+.` |
-| Comentar; subir / bajar línea; borrar línea | `Ctrl+/`; `Alt+↑/↓`; `Ctrl+Shift+K` |
-| Mayúsculas / minúsculas | `Ctrl+Shift+U` / `Ctrl+Shift+L` |
-| Vista partida | `Ctrl+\` |
-| Git | `Ctrl+Shift+G` |
-| Terminal | `Ctrl+J` |
-| Tamaño de letra | `Ctrl+rueda`, `Ctrl++`, `Ctrl+-`, `Ctrl+0` |
-| Abrir rápido; paleta de órdenes | `Ctrl+P`; `Ctrl+Shift+P` |
-| Plegar / desplegar | `Ctrl+Shift+[` / `Ctrl+Shift+]` |
-| Marcador; siguiente / anterior | `Ctrl+F2`; `Shift+F2` / `Ctrl+Shift+F2` |
-| Grabar macro / repetirla | `Ctrl+Shift+R` / `Ctrl+Shift+Y` |
-| Dar formato | `Ctrl+Shift+I` |
-| Repetir tarea / pararla (o seguir / parar al depurar) | `F5` / `Shift+F5` |
-| Punto de parada; siguiente, entrar, salir | `F9`; `F10`, `F11`, `Shift+F11` |
-| Panel de Claude | `Ctrl+Shift+A` |
-| Ajustes | `Ctrl+,` |
-| Pantalla completa (si no se depura) | `F11` |
-| Salir | `Ctrl+Q` |
+| Poner o quitar un punto de parada | F9 (o clic a la izquierda del número) |
+| Seguir | F5 |
+| Siguiente línea | F10 |
+| Entrar en la función | F11 |
+| Salir de la función | Shift+F11 |
+| Parar | Shift+F5 |
 
-En la terminal, `Ctrl+C` copia si hay algo seleccionado y si no interrumpe;
-`Ctrl+V` pega.
+Abajo salen la pila, las variables y una **consola** donde puedes evaluar expresiones (`a + b * 10`) o dar órdenes a gdb (`p x`, `bt`).
 
-## Ajustes
+### Pruebas
 
-Se guardan al momento en `~/.config/cid/settings.toml` y se organizan en
-cinco páginas. El campo **Buscar en Ajustes** (arriba a la
-derecha, o `Ctrl+F` con Ajustes abierto) encuentra cualquier opción, en
-español o en inglés: un clic lleva a ella y la ilumina.
+Cada prueba del fichero (Rust, Python, Go, JavaScript, Ada…) lleva un ▶ al final de su línea: al pulsarlo se ejecuta esa sola y queda marcada con ✓ o ✗.
 
-- **Apariencia**, en secciones con una columna a la izquierda (como los
-  ajustes de GNOME): **Tema y colores** (el tema y los colores de las
-  pestañas), **Texto e idioma** (tipografías, tamaños, idioma), **Ventana y
-  barras** (redondez, botones de la ventana, estilo de los botones, logo,
-  pantalla completa y el **orden de los botones** de la barra de arriba y de
-  la de abajo, que se arrastran) y **Editor** (minimapa, guías de sangría,
-  cabecera fija, ruta y símbolos, muestras de color, paréntesis de colores,
-  tipos deducidos).
-- **Ajustes del editor**: ajuste de línea, margen, al escribir (cerrar
-  paréntesis, Emmet, ortografía y su diccionario), al guardar (quitar espacios,
-  dar formato, guardar solo), git (marcas, autor de la línea), recordar la
-  sesión y dónde se abre la terminal.
-- **Modelos de IA**: mostrar el botón de Claude, el modelo, los permisos (solo
-  mirar, puede editar, todo sin preguntar), el contexto y el programa.
-- **Sesiones remotas**: las conexiones SSH.
-- **Atajos de teclado**: cada orden con su atajo; un clic y la combinación
-  nueva lo cambia (Retroceso lo quita, «De fábrica» lo devuelve) y avisa si
-  ya lo usa otra. Los menús enseñan el atajo que vale. Se guardan en
-  `[keys]` del mismo fichero.
+El panel **Pruebas** (el matraz) las reúne todas, por fichero. Desde ahí se ejecutan todas o solo las que fallaron, y **Cobertura** colorea las líneas que las pruebas recorren (verde) y las que no (rojo).
 
-Lo más invasivo se puede apagar; vienen apagados el autor de la línea, dar
-formato al guardar, guardar solo y el corrector. Sin página propia:
-`debug_adapter` (el adaptador DAP) y `printer` (la impresora de `lp`).
+![El panel de pruebas](docs/capturas/pruebas.png)
 
-## El código
+---
 
-| Fichero | Qué hace |
+## 11. La terminal
+
+**Ctrl+J** abre la terminal abajo, en la carpeta del proyecto. El `+` abre otra en una pestaña nueva. Con Ctrl pulsado se subrayan los `fichero:línea` y las direcciones web de la salida, y Ctrl+clic los abre.
+
+![La terminal con la salida de un programa](docs/capturas/manual-ventana.png)
+
+---
+
+## 12. Imprimir y exportar
+
+El botón de la impresora abre una ventana con la impresora (o «Guardar como PDF»), las copias, las páginas, el papel, la orientación, la doble cara y el color. A la derecha se ven las hojas tal como van a salir.
+
+![La ventana de imprimir con la vista de las hojas](docs/capturas/manual-imprimir.png)
+
+Sirve para todo: el código sale con los números de línea; Markdown, HTML, las notas y las tablas, como en su vista previa; los PDF y los Word, con sus páginas. **Cid → Imprimir y exportar** tiene además exportar a PDF y a HTML.
+
+---
+
+## 13. Trabajar en otra máquina (SSH)
+
+**Cid → Sesiones remotas (SSH)…** lista tus conexiones. «Conexiones…» abre la página de Ajustes donde se crean:
+
+![Una conexión SSH en Ajustes](docs/capturas/manual-ssh.png)
+
+- **Máquina**: `usuario@servidor`.
+- **Clave privada** y **carpeta remota**, si hacen falta.
+- **Cómo se llega**: directa, por un proxy o saltando por otras máquinas.
+
+Al pulsar **Conectar** se abren una terminal ya en la carpeta remota (ahí escribes la contraseña, si la pide) y un explorador de esa carpeta. Los ficheros se editan como si fueran tuyos y se suben al guardar. Las máquinas de tu `~/.ssh/config` salen solas.
+
+---
+
+## 14. Notas y agenda
+
+El último icono de la barra lateral abre las **notas**: páginas con formato, al estilo de OneNote, ordenadas en carpetas. La cinta de arriba tiene tipografía, colores, listas, tareas, tablas, imágenes y vínculos. Se guardan solas al dejar de escribir.
+
+![Una nota con tareas, una tabla y una imagen](docs/capturas/notas.png)
+
+La **agenda** es un calendario del mes. Doble clic en un día crea un evento; en el título vale lo rápido, como «10:30 Dentista». Cada evento puede tener su nota, y Cid avisa antes de que empiece.
+
+![La agenda con el formulario de un evento](docs/capturas/agenda.png)
+
+---
+
+## 15. Claude
+
+El asterisco naranja de abajo a la derecha abre el panel de **Claude**, el asistente de IA. Hace falta tener instalado Claude Code (`claude`).
+
+![Una pregunta a Claude sobre el código y su respuesta](docs/capturas/manual-claude.png)
+
+- Escribe la pregunta abajo y pulsa **Enviar** (o Intro).
+- Con «Con inventario.c» marcado, Claude sabe qué fichero y qué líneas tienes delante.
+- Arriba va lo que Claude hace (por ejemplo, leer un fichero) y su respuesta, con tablas y código.
+- **Permisos** dice qué puede hacer sin preguntarte: **Preguntar** antes de cambiar nada, **Editar solo** los ficheros, **Plan** (solo mirar y proponer) o **Todo**. Shift+Tab pasa de uno a otro.
+
+Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, elegir el modelo, exportarla…
+
+![Las órdenes de Claude](docs/capturas/manual-claude-ordenes.png)
+
+Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
+
+---
+
+## 16. Ajustes
+
+**Cid → Ajustes** (Ctrl+,). Las páginas van arriba; algunas tienen secciones a la izquierda.
+
+**Apariencia**: el tema (más de 40, claros y oscuros, también los de Omarchy), los colores de las pestañas, las tipografías y su tamaño, el idioma, los botones de la ventana y de las barras.
+
+![Ajustes → Apariencia](docs/capturas/manual-ajustes-apariencia.png)
+
+En **Apariencia → Editor** se encienden y apagan las ayudas que se ven en el editor: el minimapa, las guías de sangría, la cabecera fija, los colores de los paréntesis, las referencias…
+
+![Lo que se ve en el editor](docs/capturas/manual-ajustes-ver.png)
+
+**Ajustes del editor**: las líneas largas, el margen derecho, lo que hace al escribir y al guardar, la ortografía, git, las tareas y la terminal.
+
+![Ajustes del editor](docs/capturas/manual-ajustes-editor.png)
+
+**Modelos de IA**: el modelo de Claude, sus permisos y otros agentes. **Sesiones remotas**: las conexiones SSH.
+
+### Buscar en Ajustes
+
+Si no sabes en qué página está algo, escríbelo en **Buscar en Ajustes**. Un clic en el resultado te lleva a la opción y la ilumina.
+
+![Buscando «letra» en Ajustes](docs/capturas/manual-ajustes-buscar.png)
+
+---
+
+## 17. Atajos de teclado
+
+**Ajustes → Atajos de teclado** lista todas las órdenes. Para cambiar uno, pulsa su botón y luego la combinación nueva; Retroceso lo deja sin atajo y Esc lo deja como estaba.
+
+![La página de atajos de teclado](docs/capturas/manual-atajos.png)
+
+Los más útiles:
+
+| Qué | Atajo |
 |---|---|
-| `src/buffer.rs` | El texto (rope), deshacer / rehacer y las marcas de cambio por línea |
-| `src/doc.rs` | Un fichero abierto: cargar, guardar, cursor, selección y órdenes de edición |
-| `src/editor.rs` | La vista del editor: dibujo, ratón y teclado |
-| `src/syntax.rs` | Coloreado de sintaxis (syntect + two-face) |
-| `src/search.rs` | Buscar y reemplazar |
-| `src/complete.rs`, `src/lsp.rs` | Autocompletado: palabras y cliente LSP |
-| `src/terminal.rs` | La terminal (alacritty_terminal) |
-| `src/explorer.rs` | El árbol de archivos |
-| `src/snippets.rs` | Los esqueletos de código de cada lenguaje |
-| `src/gallery.rs` | Plantillas…: las de fichero y de código, por lenguaje |
-| `src/preview.rs` | La vista previa de Markdown y HTML |
-| `src/media.rs` | El visor de imágenes |
-| `src/pdfview.rs` | El lector de PDF: páginas, índice, miniaturas, buscar, enlaces, formularios y firmas |
-| `src/pdfdoc.rs` | Lo de dentro de un PDF (índice, enlaces, campos) y guardar lo rellenado y las firmas (con lopdf) |
-| `assets/dict/` | Los diccionarios del corrector (español de RLA-ES y inglés de SCOWL, con sus licencias) |
-| `src/sheet.rs` | Las hojas de cálculo y los CSV como tabla |
-| `src/office.rs` | Leer los documentos (Word, OpenDocument, RTF): en páginas (PDF en la caché) y en HTML para leerlos de corrido |
-| `src/pdf.rs` | Leer y dibujar los PDF (con hayro, sin poppler) y sacar su texto |
-| `src/latex.rs` | La vista previa de LaTeX (compilarlo y ver el PDF) |
-| `src/fileicons.rs` | Los iconos del explorador, por tipo de fichero |
-| `src/fonts.rs` | Las tipografías propias y las del sistema |
-| `src/code.rs`, `src/index.rs` | Ir a la definición, usos, renombrar, errores; el índice del proyecto |
-| `src/psearch.rs` | Buscar en todo el proyecto (y los resultados en una pestaña) |
-| `src/lens.rs` | «N referencias» y la jerarquía de llamadas |
-| `src/merge.rs` | Fusionar los conflictos a tres bandas |
-| `src/procview.rs` | Los procesos de Cid |
-| `src/layouts.rs` | Las disposiciones con nombre |
-| `src/unimark.rs` | Los caracteres invisibles o que engañan |
-| `src/langguess.rs` | Adivinar el lenguaje de lo pegado |
-| `src/perfgate.rs` | Las pruebas de rendimiento |
-| `src/split.rs` | La vista partida |
-| `src/diff.rs` | El comparador de textos |
-| `src/git.rs` | El panel de git |
-| `src/session.rs` | Guardar y recuperar la sesión |
-| `src/tools.rs` | Las herramientas de edición |
-| `src/filedialog.rs` | El diálogo de abrir y guardar |
-| `src/i18n.rs` | El inglés |
-| `src/filedrop.rs` | Soltar ficheros en la ventana en Wayland |
-| `src/gestures.rs` | El pellizco del touchpad en Wayland |
-| `src/theme.rs` | Los temas |
-| `src/app.rs` | El estado de la aplicación y lo que hace cada orden |
-| `src/chrome.rs` | El dibujo de la ventana |
-| `src/dialogs.rs` | Menús y diálogos |
-| `src/widgets.rs` | Botones, cajas de texto e iconos |
-| `src/palette.rs` | Abrir rápido y la paleta de órdenes |
-| `src/fold.rs`, `src/decor.rs`, `src/crumbs.rs` | Plegado y marcadores; guías, colores y cabecera fija; la ruta |
-| `src/emmet.rs` | Emmet, macros y el selector de color |
-| `src/gitline.rs` | Las marcas de git, el blame y los conflictos |
-| `src/tasks.rs` | Tareas, la salida y dar formato |
-| `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
-| `src/spell.rs` | El corrector ortográfico |
-| `src/templates.rs` | Las plantillas de los ficheros nuevos |
-| `src/cliphist.rs` | El historial de lo copiado |
-| `src/print.rs` | Imprimir y exportar: el HTML con el tema de impresión, el PDF, `lp`, las páginas elegidas (y las notas, a Markdown) |
-| `src/printdlg.rs` | La ventana de imprimir y de exportar a PDF, con la vista de las hojas |
-| `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
-| `src/testrun.rs` | Las pruebas: encontrarlas (en el fichero y en el proyecto), ejecutarlas, leer qué salió y crear las de un fichero |
-| `src/testpanel.rs` | El panel Pruebas de la barra lateral |
-| `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |
-| `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
-| `src/remote.rs` | Las sesiones SSH |
-| `src/pdfexport.rs` | Exportar un PDF a Word, PowerPoint, texto, HTML e imágenes |
-| `src/agent.rs` | El panel de Claude |
-| `src/agentbox.rs` | La caja de escribir del panel: «/», «@», «!», tareas, modo y esfuerzo |
-| `src/agents.rs` | Los otros agentes del panel: `agentes.json` y las consultas por MCP |
-| `src/notes.rs`, `src/agenda.rs` | El panel de notas con sus carpetas; la agenda |
-| `src/rich/` | El editor de notas con formato: modelo, lectura y escritura en HTML, vista y cinta |
+| Nuevo archivo / abrir / abrir carpeta | Ctrl+N / Ctrl+O / Ctrl+Shift+O |
+| Abrir rápido | Ctrl+P |
+| Paleta de órdenes | Ctrl+Shift+P |
+| Guardar / guardar como | Ctrl+S / Ctrl+Shift+S |
+| Cerrar la pestaña | Ctrl+W |
+| Pestaña siguiente / anterior | Ctrl+AvPág / Ctrl+RePág |
+| Buscar / reemplazar | Ctrl+F / Ctrl+H |
+| Buscar en el proyecto | Ctrl+Shift+F |
+| Ir a la línea | Ctrl+G |
+| Pegar del historial | Ctrl+Alt+V |
+| Ir a la definición / verla aquí | F12 / Alt+F12 |
+| Buscar sus usos / renombrar | Shift+F12 / F2 |
+| Terminal | Ctrl+J |
+| Barra lateral | Ctrl+B |
+| Vista previa | Ctrl+Shift+V |
+| Vista partida | Ctrl+\ |
+| Ajustar las líneas largas | Alt+Z |
+| Pantalla completa | F11 |
+| Compilar y ejecutar / depurar | Ctrl+F5 / Ctrl+Shift+F5 |
+| Ajustes | Ctrl+, |
+| Salir | Ctrl+Q |
 
-`cargo test` prueba el buffer (deshacer, marcas), la búsqueda, los cursores
-múltiples, los esqueletos, los símbolos, el índice, las herramientas de
-edición, el comparador, git, las traducciones, la lectura de Markdown y HTML,
-el plegado, Emmet, los colores, las marcas de git, las tareas, el visor hex,
-el corrector, la exportación, el protocolo DAP, las opciones de ssh y los
-mensajes de la CLI de Claude.
-
-Las letras (Ubuntu y JetBrains Mono, en `assets/fonts`) tienen sus propias
-licencias: Ubuntu Font Licence y SIL Open Font License.
+---
 
 ## Licencia
 

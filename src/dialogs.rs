@@ -161,34 +161,55 @@ fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect,
     if rect.bottom() > full.bottom() - 4.0 {
         rect = rect.translate(vec2(0.0, full.bottom() - 4.0 - rect.bottom()));
     }
-    ui.interact(rect, id.with("panel"), Sense::click());
+    // Más alto que la ventana: arriba del todo, y lo que sobra baja con la rueda.
+    let room = full.height() - 8.0;
+    let extra = (h - room).max(0.0);
+    if extra > 0.0 {
+        rect = Rect::from_min_size(pos2(rect.left(), full.top() + 4.0), vec2(w, room));
+    }
+    let panel = ui.interact(rect, id.with("panel"), Sense::click());
+    let off_id = id.with("scroll");
+    let mut off: f32 = ui.data(|d| d.get_temp(off_id)).unwrap_or(0.0);
+    if extra > 0.0 && (panel.hovered() || panel.contains_pointer()) {
+        off -= ui.input(|i| i.smooth_scroll_delta().y);
+    }
+    let off = off.clamp(0.0, extra);
+    ui.data_mut(|d| d.insert_temp(off_id, off));
     let rad = lk.radius;
     ui.painter().rect_filled(rect.translate(vec2(0.0, 3.0)).expand(2.0), rad + 2.0, alpha(Color32::BLACK, if t.light { 0.10 } else { 0.25 }));
     ui.painter().rect_filled(rect, rad, t.surface);
     ui.painter().rect_stroke(rect, rad, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(0.0, if extra > 0.0 { 2.0 } else { 0.0 }));
+    let clip = inner.intersect(ui.clip_rect());
     let mut chosen = None;
-    let mut y = rect.top() + pad;
+    let mut y = rect.top() + pad - off;
     let mut open_sub: Option<(usize, Pos2)> = None;
     for (i, it) in items.iter().enumerate() {
+        let p = ui.painter().with_clip_rect(clip);
         if it.sep {
-            ui.painter().hline(rect.left() + 14.0..=rect.right() - 14.0, y + 4.0, Stroke::new(1.0, t.border));
+            p.hline(rect.left() + 14.0..=rect.right() - 14.0, y + 4.0, Stroke::new(1.0, t.border));
             y += 9.0;
         }
         let row = Rect::from_min_size(pos2(rect.left() + pad, y), vec2(w - pad * 2.0, row_h));
-        let resp = ui.interact(row, id.with(i), Sense::click());
+        // Una fila tapada (fuera del menú, al bajarlo) no se puede pulsar.
+        let seen = row.intersect(clip);
+        if seen.height() <= 0.0 {
+            y += row_h;
+            continue;
+        }
+        let resp = ui.interact(seen, id.with(i), Sense::click());
         let hot = it.enabled && (resp.hovered() || (depth == 0 && *sub == Some(i) && !it.sub.is_empty()));
         if hot {
-            ui.painter().rect_filled(row, rad.min(6.0), t.raised);
+            p.rect_filled(row, rad.min(6.0), t.raised);
         }
         if resp.hovered() && depth == 0 {
             *sub = (it.enabled && !it.sub.is_empty()).then_some(i);
         }
-        let p = ui.painter();
         let color = if it.enabled { t.fg } else { t.muted };
-        let label = elide(p, &it.label, font.clone(), w - 60.0);
+        let label = elide(&p, &it.label, font.clone(), w - 60.0);
         p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
         if !it.sub.is_empty() {
-            draw_icon(p, Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), vec2(10.0, 10.0)), Icon::ChevronRight, t.muted, t.muted);
+            draw_icon(&p, Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), vec2(10.0, 10.0)), Icon::ChevronRight, t.muted, t.muted);
         } else if !it.hint.is_empty() {
             p.text(pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, &it.hint, font.clone(), t.muted);
         }

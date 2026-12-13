@@ -191,6 +191,12 @@ impl Syntaxes {
     /// Por el nombre del fichero, su extensión o su primera línea (#!, <?xml).
     pub fn detect(&self, file_name: &str, first_line: &str) -> usize {
         let ext = file_name.rsplit('.').next().unwrap_or("");
+        // Un .h es casi siempre de C (o de C++), no de Objective-C como dice la sintaxis.
+        if ext.eq_ignore_ascii_case("h") && file_name.contains('.') {
+            if let Some(i) = self.set.syntaxes().iter().position(|x| x.name == "C") {
+                return i;
+            }
+        }
         let found = self
             .set
             .find_syntax_by_extension(file_name)
@@ -489,6 +495,13 @@ mod ada {
         assert_eq!(tex_heading("  \\subsection*{Uno {con} llaves}"), Some(("Uno {con} llaves".into(), 2)));
         assert_eq!(tex_heading("\\section[corto]{Largo}"), Some(("Largo".into(), 1)));
         assert_eq!(tex_heading("\\sectionmark{x}"), None);
+    }
+
+    #[test]
+    fn cabecera_h_es_c() {
+        let syn = Syntaxes::new();
+        assert_eq!(syn.name(syn.detect("inventario.h", "")), "C");
+        assert_eq!(syn.name(syn.detect("a.hpp", "")), "C++");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 name = "cid"
 version = "0.8.0"
 edition = "2021"
-description = "Editor de texto / IDE sencillo y libre, escrito en Rust, para vibecodear"
+description = "Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear"
 authors = ["Julio Albisua"]
 repository = "https://github.com/julssvanderhaack/cid"
 license = "GPL-3.0-or-later"

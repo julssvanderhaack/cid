@@ -44,15 +44,33 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 - **Pruebas de rendimiento**: escribir en mitad de un fichero de 50.000
   líneas y desplazarse por él tienen un tiempo máximo por fotograma
   (`cargo test --release perfgate -- --ignored`).
-- **Guía de uso con capturas** de todo esto en `docs/guia.md`.
+- **Una guía de uso de todo el programa, con capturas, como portada del
+  repositorio** (el README): de los primeros pasos a Claude, pasando por git,
+  depurar, SSH, notas y ajustes. La lista detallada de funciones, los ajustes
+  y el mapa del código pasan a `docs/funciones.md`.
 
 ### Arreglos
-- **La cabecera fija ya no pierde la función donde estás**: con más de tres
-  bloques anidados, la función va siempre la primera; y una cadena o un
-  comentario de varias líneas sin sangría ya no la corta.
+- **La cabecera fija llega hasta la declaración de la función**: enseña
+  todos los bloques desde la función hasta donde estás, sin saltarse los de
+  en medio (como mucho, un tercio de lo que se ve; si no caben, la función
+  sigue la primera). Ya no la pierde en funciones largas y muy anidadas, ni
+  por una cadena o un comentario de varias líneas sin sangría; en un
+  `} else {` se ve el `if` y debajo el `else`; y ya no va y viene de tamaño
+  al pasar por la llave que cierra un bloque.
 - **Cid ya no se cae al cerrarlo** (por ejemplo con Super+W en Hyprland): el
   hilo que lee el pellizco del touchpad soltaba sus objetos de Wayland cuando
   la conexión ya estaba cerrada.
+- **Abrir rápido (`Ctrl+P`) encuentra todos los ficheros del proyecto**: antes
+  solo salían los de código, no el `README`, el `Makefile`, un `.csv`…; y lo
+  creado fuera de Cid sale tras pulsar la flecha de recargar del explorador.
+- **El menú del botón derecho ya no se sale de la ventana** cuando es más
+  alto que ella: se pega arriba y lo que sobra baja con la rueda. Las
+  sugerencias de ortografía son como mucho seis, y en texto plano no salen
+  las órdenes de código (ir a la definición, renombrar…), que ahí no hacen
+  nada.
+- **Un `.h` se abre como C**, no como Objective-C.
+- **Las rutas de la carpeta personal salen con `~`** en lo que hace Claude
+  («Read ~/proyecto/main.c») y en la orden de una tarea en «Salida».
 
 ## 0.8 · 13 de diciembre de 2026
 

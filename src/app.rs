@@ -1672,6 +1672,8 @@ impl App {
             }
             Action::RefreshExplorer => {
                 self.explorer.refresh();
+                // Y «Abrir rápido» y el índice, que ven también lo nuevo.
+                self.start_index();
                 self.say("Carpeta leída de nuevo", false);
             }
             Action::ToggleHidden => {

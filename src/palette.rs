@@ -83,10 +83,10 @@ impl App {
             return;
         };
         let root = index.root.clone();
-        let mut items: Vec<(String, Action)> = Vec::with_capacity(index.files.len() + index.syms.len());
+        let mut items: Vec<(String, Action)> = Vec::with_capacity(index.all.len() + index.syms.len());
         // Primero los abiertos, luego el resto.
         let open: Vec<std::path::PathBuf> = self.docs.iter().filter_map(|d| d.path.clone()).collect();
-        let mut files: Vec<&std::path::PathBuf> = index.files.iter().collect();
+        let mut files: Vec<&std::path::PathBuf> = index.all.iter().collect();
         files.sort_by_key(|p| !open.contains(p));
         for p in files {
             let rel = p.strip_prefix(&root).unwrap_or(p);

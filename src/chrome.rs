@@ -1897,6 +1897,11 @@ impl App {
                         MenuItem::new("Eliminar", "Supr", Action::Delete).enabled(sel),
                         MenuItem::new("Seleccionar todo", "Ctrl+A", Action::SelectAll).sep(),
                         MenuItem::new("Ir a la línea…", "Ctrl+G", Action::GotoLine),
+                    ];
+                // En texto plano no hay definiciones ni símbolos que buscar.
+                let plain = matches!(self.syntax_name(d).as_str(), "Plain Text" | "Texto plano");
+                if !plain {
+                    rest.extend([
                         MenuItem::new("Ir a la definición", "F12", Action::Goto(crate::code::Goto::Definition)).sep().enabled(on_word),
                         MenuItem::new("Ver la definición aquí", "Alt+F12", Action::Goto(crate::code::Goto::Peek)).enabled(on_word),
                         MenuItem::new("Ir a la declaración", "Ctrl+F12", Action::Goto(crate::code::Goto::Declaration)).enabled(on_word),
@@ -1905,11 +1910,14 @@ impl App {
                         MenuItem::new("Quién llama a esto", "Alt+Shift+H", Action::CallHierarchy(true)).enabled(on_word),
                         MenuItem::new("A qué llama esto", "", Action::CallHierarchy(false)).enabled(on_word),
                         MenuItem::new("Renombrar…", "F2", Action::RenameSymbol).enabled(on_word),
+                    ]);
+                }
+                rest.extend([
                         MenuItem::sub("Edición", self.tools_menu()).sep(),
                         MenuItem::sub("Plegar y marcadores", self.fold_menu()),
                         MenuItem::new("Comparar…", "", Action::Compare),
                         MenuItem::new("Punto de parada", "F9", Action::ToggleBreakpoint(None)).enabled(d.path.is_some()),
-                    ];
+                    ]);
                 // Claude: preguntar por lo elegido (o por el fichero).
                 if self.settings.agent_panel {
                     use crate::agent::AiAsk;
@@ -2685,10 +2693,14 @@ impl App {
 
 /// Una orden en una línea, con ~ en lugar de la carpeta personal.
 fn short_cmd(cmd: &str) -> String {
-    let one = cmd.replace('\n', " ");
+    home_short(&cmd.replace('\n', " "))
+}
+
+/// La orden con ~ en lugar de la carpeta personal.
+pub fn home_short(cmd: &str) -> String {
     match crate::fsutil::home_var() {
-        Ok(home) if home.len() > 1 => one.replace(&format!("'{home}/"), "'~/").replace(&format!("'{home}'"), "'~'").replace(&format!(" {home}/"), " ~/"),
-        _ => one,
+        Ok(home) if home.len() > 1 => cmd.replace(&format!("'{home}/"), "'~/").replace(&format!("'{home}'"), "'~'").replace(&format!(" {home}/"), " ~/"),
+        _ => cmd.to_string(),
     }
 }
 

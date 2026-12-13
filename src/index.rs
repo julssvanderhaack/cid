@@ -21,6 +21,9 @@ pub struct Index {
     pub root: PathBuf,
     pub files: Vec<PathBuf>,
     pub syms: Vec<Sym>, // por nombre
+    /// Todos los ficheros del proyecto (para «Abrir rápido»), también los que
+    /// no definen nada: README, Makefile, imágenes, datos…
+    pub all: Vec<PathBuf>,
 }
 
 const MAX_FILES: usize = 30_000;
@@ -161,7 +164,8 @@ pub fn spawn(root: PathBuf, ctx: egui::Context) -> Receiver<Index> {
     std::thread::spawn(move || {
         let mut index = Index { root: root.clone(), ..Default::default() };
         let mut langs: std::collections::HashMap<String, Option<Lang>> = Default::default();
-        for path in project_files(&root) {
+        index.all = project_files(&root);
+        for path in index.all.clone() {
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let Some(lang) = langs.entry(ext.clone()).or_insert_with(|| lang(&ext)) else { continue };
             if std::fs::metadata(&path).map(|m| m.len() > MAX_SIZE).unwrap_or(true) {

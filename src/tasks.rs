@@ -392,7 +392,7 @@ impl App {
             rx: Some(rx),
             child: Some(shared),
             last: Some((title, cmd.clone())),
-            lines: vec![format!("$ {cmd}")],
+            lines: vec![format!("$ {}", crate::chrome::home_short(&cmd))],
             ..Default::default()
         };
         self.show_output = true;

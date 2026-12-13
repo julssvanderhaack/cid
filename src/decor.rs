@@ -46,14 +46,24 @@ fn is_header_candidate(text: &str) -> bool {
     !(t.starts_with('}') || t.starts_with(')') || t.starts_with(']') || t.starts_with('#') || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with("--") || t.starts_with("<!--"))
 }
 
+/// `} else {`, `} else if x {`, `} catch (e) {`…: cierra un bloque y abre otro.
+fn continues_block(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with('}') && t.ends_with('{') && t.len() > 2
+}
+
 /// Las líneas que abren los bloques donde está `line` (de fuera a dentro).
-pub fn sticky_lines(doc: &Doc, line: usize, max: usize) -> Vec<usize> {
+/// Desde la declaración de la función donde está, todos los bloques hasta el
+/// de dentro; lo de fuera de la función (la clase, el `impl`…) solo si caben
+/// en `max`. Nunca más de `limit`: si no caben, se quitan los de en medio,
+/// pero la función se queda la primera.
+pub fn sticky_lines(doc: &Doc, line: usize, max: usize, limit: usize) -> Vec<usize> {
     let n = doc.buf.len_lines();
     let Some(mut cur) = (line..n.min(line + 50)).find_map(|l| indent_cols(&doc.buf.line_text(l))) else {
         return vec![];
     };
     let mut out = Vec::new();
-    for l in (line.saturating_sub(3000)..line).rev() {
+    for l in (line.saturating_sub(10_000)..line).rev() {
         if cur == 0 {
             break;
         }
@@ -67,18 +77,26 @@ pub fn sticky_lines(doc: &Doc, line: usize, max: usize) -> Vec<usize> {
                 }
                 out.push(h);
                 cur = i;
+            } else if i < cur && cur != i + 1 && continues_block(&text) && !doc.is_hidden(l) && !starts_quiet(doc, l, &text) {
+                // `} else {`, `} catch … {`: abre el bloque donde estás, y
+                // encima va el `if` (o el `try`) que lo empieza, a su altura.
+                out.push(l);
+                cur = i + 1;
             }
         }
     }
     out.reverse();
-    let skip = out.len().saturating_sub(max);
-    // Si no caben todos, la función donde estás no se pierde: va la primera,
-    // y detrás los bloques más de dentro.
-    let lost_fn = out[..skip].iter().rev().find(|l| defines_fn(doc, **l)).copied();
+    let limit = limit.max(1);
+    let func = out.iter().rposition(|l| defines_fn(doc, *l));
+    let func_line = func.map(|f| out[f]);
+    // Desde la función hasta dentro, todos; y al menos `max`.
+    let want = func.map_or(max, |f| (out.len() - f).max(max)).min(limit);
+    let skip = out.len().saturating_sub(want);
     out.drain(..skip);
-    if let Some(f) = lost_fn {
-        if max > 0 && !out.iter().any(|l| defines_fn(doc, *l)) {
-            out[0] = f;
+    // No caben: la función la primera y detrás los bloques más de dentro.
+    if let (Some(f), Some(fl)) = (func, func_line) {
+        if f < skip && !out.is_empty() {
+            out[0] = fl;
         }
     }
     out
@@ -230,12 +248,21 @@ mod tests {
         let syn = crate::syntax::Syntaxes::new();
         let mut d = Doc::untitled(1, 1, &syn);
         d.insert_text("fn a() {\n    if x {\n        uno();\n\n        dos();\n    }\n}\n");
-        assert_eq!(sticky_lines(&d, 4, 3), vec![0, 1]);
-        assert_eq!(sticky_lines(&d, 5, 3), vec![0]);
-        assert!(sticky_lines(&d, 0, 3).is_empty());
+        assert_eq!(sticky_lines(&d, 4, 3, 10), vec![0, 1]);
+        assert_eq!(sticky_lines(&d, 5, 3, 10), vec![0]);
+        assert!(sticky_lines(&d, 0, 3, 10).is_empty());
         let mut a = Doc::untitled(2, 1, &syn);
         a.insert_text("int f()\n{\n    x();\n}\n");
-        assert_eq!(sticky_lines(&a, 2, 3), vec![0]);
+        assert_eq!(sticky_lines(&a, 2, 3, 10), vec![0]);
+        // En el `else`: el `if` y debajo su `} else {`.
+        let mut e = Doc::untitled(3, 1, &syn);
+        e.insert_text("fn c() {\n    if x {\n        uno();\n    } else {\n        dos();\n    }\n}\n");
+        assert_eq!(sticky_lines(&e, 4, 3, 10), vec![0, 1, 3]);
+        assert_eq!(sticky_lines(&e, 2, 3, 10), vec![0, 1]);
+        // Una escalera de `else if`: el `if` y la rama donde estás, nada más.
+        let mut g = Doc::untitled(4, 1, &syn);
+        g.insert_text("fn d() {\n    if a {\n        x();\n    } else if b {\n        y();\n    } else {\n        z();\n    }\n}\n");
+        assert_eq!(sticky_lines(&g, 6, 3, 10), vec![0, 1, 5]);
     }
 
     #[test]
@@ -244,12 +271,18 @@ mod tests {
         // Muy anidado: la función va la primera aunque no quepan todos.
         let mut d = Doc::untitled(1, 1, &syn);
         d.insert_text("impl A {\n    fn b() {\n        if x {\n            for y in z {\n                match y {\n                    _ => {\n                        c();\n                    }\n                }\n            }\n        }\n    }\n}\n");
-        assert_eq!(sticky_lines(&d, 6, 3), vec![1, 4, 5]);
+        // Desde la función, todos los bloques (el `impl` de fuera, solo si cabe en 3).
+        assert_eq!(sticky_lines(&d, 6, 3, 10), vec![1, 2, 3, 4, 5]);
+        // Sin sitio: la función la primera y los de más dentro.
+        assert_eq!(sticky_lines(&d, 6, 3, 3), vec![1, 4, 5]);
+        // Poco anidado: cabe también lo de fuera.
+        assert_eq!(sticky_lines(&d, 2, 3, 10), vec![0, 1]);
         // Una cadena de varias líneas sin sangría dentro de la función.
         let mut s = Doc::untitled(2, 1, &syn);
         s.insert_text("fn t() {\n    let x = r#\"\nhola\nadiós\n\"#;\n    uno();\n}\n");
         s.syn.set_syntax(syn.detect("x.rs", ""));
         s.syn.ensure(&syn, &s.buf, 20, std::time::Duration::from_secs(5));
-        assert_eq!(sticky_lines(&s, 5, 3), vec![0]);
+        assert_eq!(sticky_lines(&s, 5, 3, 10), vec![0]);
     }
 }
+

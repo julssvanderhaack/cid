@@ -559,10 +559,13 @@ fn load_conversation(root: &Path, id: &str) -> (Vec<Msg>, Vec<Change>, Vec<Todo>
 fn tool_summary(b: &Value) -> String {
     let name = b["name"].as_str().unwrap_or("?");
     let inp = &b["input"];
-    let arg = ["file_path", "path", "command", "pattern", "url", "query", "description", "notebook_path"]
+    let (key, arg) = ["file_path", "path", "command", "pattern", "url", "query", "description", "notebook_path"]
         .iter()
-        .find_map(|k| inp[*k].as_str())
-        .unwrap_or("")
+        .find_map(|k| inp[*k].as_str().map(|v| (*k, v)))
+        .unwrap_or(("", ""));
+    // Las rutas, con «~» en lugar de la carpeta personal (como en la barra de abajo).
+    let arg = if key.ends_with("path") { crate::chrome::short_path(arg) } else { arg.to_string() };
+    let arg = arg
         .lines()
         .next()
         .unwrap_or("")

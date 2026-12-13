@@ -282,8 +282,10 @@ impl App {
         let Some((a, b, w)) = words(&d.buf.line_text(line), scope).into_iter().find(|(a, b, w)| *a <= col && col <= *b && self.spell.bad.contains(w)) else {
             return vec![];
         };
+        // Las mejores, no todas: con muchas, el menú no cabe.
         let mut items: Vec<crate::dialogs::MenuItem> = suggest(&self.settings.spell_lang, &w)
             .into_iter()
+            .take(6)
             .map(|s| crate::dialogs::MenuItem::new(&s, "", Action::SpellReplace(ls + a, ls + b, s.clone())))
             .collect();
         if items.is_empty() {

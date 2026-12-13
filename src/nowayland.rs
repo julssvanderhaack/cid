@@ -17,6 +17,14 @@ pub fn listen(_: &impl raw_window_handle::HasDisplayHandle) -> Option<(Receiver<
 
 pub struct Pinch;
 
+/// Lo que ha pasado con el pellizco desde la última vez (aquí, nada).
+pub struct PinchNow {
+    pub factor: f32,
+    pub began: bool,
+    pub ended: bool,
+    pub active: bool,
+}
+
 impl Pinch {
     pub fn new(_: &impl raw_window_handle::HasDisplayHandle) -> Option<Self> {
         None
@@ -28,5 +36,9 @@ impl Pinch {
 
     pub fn take(&mut self) -> f32 {
         1.0
+    }
+
+    pub fn take_now(&mut self) -> PinchNow {
+        PinchNow { factor: 1.0, began: false, ended: false, active: false }
     }
 }

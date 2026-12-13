@@ -52,12 +52,12 @@ fn continues_block(text: &str) -> bool {
     t.starts_with('}') && t.ends_with('{') && t.len() > 2
 }
 
-/// Las líneas que abren los bloques donde está `line` (de fuera a dentro).
-/// Desde la declaración de la función donde está, todos los bloques hasta el
-/// de dentro; lo de fuera de la función (la clase, el `impl`…) solo si caben
-/// en `max`. Nunca más de `limit`: si no caben, se quitan los de en medio,
-/// pero la función se queda la primera.
-pub fn sticky_lines(doc: &Doc, line: usize, max: usize, limit: usize) -> Vec<usize> {
+/// Las líneas que abren los bloques donde está `line` (de fuera a dentro),
+/// todas, como en VS Code: la clase o el `impl`, la función y los bloques
+/// hasta el de dentro. Nunca más de `limit`: si no caben, se quita primero lo
+/// de fuera de la función, y luego los de en medio; la función se queda la
+/// primera.
+pub fn sticky_lines(doc: &Doc, line: usize, limit: usize) -> Vec<usize> {
     let n = doc.buf.len_lines();
     let Some(mut cur) = (line..n.min(line + 50)).find_map(|l| indent_cols(&doc.buf.line_text(l))) else {
         return vec![];
@@ -77,29 +77,46 @@ pub fn sticky_lines(doc: &Doc, line: usize, max: usize, limit: usize) -> Vec<usi
                 }
                 out.push(h);
                 cur = i;
-            } else if i < cur && cur != i + 1 && continues_block(&text) && !doc.is_hidden(l) && !starts_quiet(doc, l, &text) {
-                // `} else {`, `} catch … {`: abre el bloque donde estás, y
-                // encima va el `if` (o el `try`) que lo empieza, a su altura.
+            } else if i < cur && continues_block(&text) && !doc.is_hidden(l) && !starts_quiet(doc, l, &text) {
+                // `} else {`, `} catch … {`: abre el bloque donde estás. Como
+                // en VS Code, va él solo: el `if` de arriba ya se cerró.
                 out.push(l);
-                cur = i + 1;
+                cur = i;
             }
         }
     }
     out.reverse();
     let limit = limit.max(1);
-    let func = out.iter().rposition(|l| defines_fn(doc, *l));
-    let func_line = func.map(|f| out[f]);
-    // Desde la función hasta dentro, todos; y al menos `max`.
-    let want = func.map_or(max, |f| (out.len() - f).max(max)).min(limit);
-    let skip = out.len().saturating_sub(want);
-    out.drain(..skip);
-    // No caben: la función la primera y detrás los bloques más de dentro.
-    if let (Some(f), Some(fl)) = (func, func_line) {
-        if f < skip && !out.is_empty() {
-            out[0] = fl;
-        }
+    if out.len() <= limit {
+        return out;
+    }
+    // No caben: fuera lo de fuera de la función…
+    let func = out.iter().rposition(|l| defines_fn(doc, *l)).unwrap_or(0);
+    out.drain(..func.min(out.len() - limit));
+    // …y si aún sobran, la función la primera y detrás los de más dentro.
+    if out.len() > limit {
+        let inner = out.split_off(out.len() - (limit - 1));
+        out.truncate(if limit > 1 { 1 } else { 0 });
+        out.extend(inner);
     }
     out
+}
+
+/// La cabecera fija cuando arriba del todo se ve la fila `first` (`line_at`
+/// da la línea de cada fila), como en VS Code: la fila `i` de la cabecera
+/// lleva el bloque que contiene la línea que queda debajo de ella, de fuera a
+/// dentro, mientras le quede algo debajo. Así un bloque sale en cuanto su
+/// cabecera sube y se va justo cuando sube su llave de cierre.
+pub fn sticky_header(doc: &Doc, first: usize, limit: usize, line_at: impl Fn(usize) -> usize) -> Vec<usize> {
+    let mut heads: Vec<usize> = Vec::new();
+    for i in 0..limit.max(1) {
+        let chain = sticky_lines(doc, line_at(first + i), usize::MAX);
+        if chain.len() <= i || chain[..i] != heads[..] {
+            break;
+        }
+        heads.push(chain[i]);
+    }
+    heads
 }
 
 /// La línea empieza dentro de una cadena o de un comentario de varias líneas
@@ -248,21 +265,38 @@ mod tests {
         let syn = crate::syntax::Syntaxes::new();
         let mut d = Doc::untitled(1, 1, &syn);
         d.insert_text("fn a() {\n    if x {\n        uno();\n\n        dos();\n    }\n}\n");
-        assert_eq!(sticky_lines(&d, 4, 3, 10), vec![0, 1]);
-        assert_eq!(sticky_lines(&d, 5, 3, 10), vec![0]);
-        assert!(sticky_lines(&d, 0, 3, 10).is_empty());
+        assert_eq!(sticky_lines(&d, 4, 10), vec![0, 1]);
+        assert_eq!(sticky_lines(&d, 5, 10), vec![0]);
+        assert!(sticky_lines(&d, 0, 10).is_empty());
         let mut a = Doc::untitled(2, 1, &syn);
         a.insert_text("int f()\n{\n    x();\n}\n");
-        assert_eq!(sticky_lines(&a, 2, 3, 10), vec![0]);
-        // En el `else`: el `if` y debajo su `} else {`.
+        assert_eq!(sticky_lines(&a, 2, 10), vec![0]);
+        // En el `else`: su `} else {`, sin el `if`, que ya se cerró.
         let mut e = Doc::untitled(3, 1, &syn);
         e.insert_text("fn c() {\n    if x {\n        uno();\n    } else {\n        dos();\n    }\n}\n");
-        assert_eq!(sticky_lines(&e, 4, 3, 10), vec![0, 1, 3]);
-        assert_eq!(sticky_lines(&e, 2, 3, 10), vec![0, 1]);
-        // Una escalera de `else if`: el `if` y la rama donde estás, nada más.
+        assert_eq!(sticky_lines(&e, 4, 10), vec![0, 3]);
+        assert_eq!(sticky_lines(&e, 2, 10), vec![0, 1]);
+        // Una escalera de `else if`: solo la rama donde estás.
         let mut g = Doc::untitled(4, 1, &syn);
         g.insert_text("fn d() {\n    if a {\n        x();\n    } else if b {\n        y();\n    } else {\n        z();\n    }\n}\n");
-        assert_eq!(sticky_lines(&g, 6, 3, 10), vec![0, 1, 5]);
+        assert_eq!(sticky_lines(&g, 6, 10), vec![0, 5]);
+    }
+
+    #[test]
+    fn cabecera_como_vscode() {
+        let syn = crate::syntax::Syntaxes::new();
+        let mut d = Doc::untitled(1, 1, &syn);
+        d.insert_text("impl A {\n    fn b() {\n        if x {\n            uno();\n            dos();\n        } else {\n            tres();\n            cuatro();\n        }\n        cinco();\n    }\n}\n");
+        let h = |first: usize| sticky_header(&d, first, 10, |r| r);
+        // El `impl` y la función no se van mientras se está dentro.
+        assert_eq!(h(2), vec![0, 1, 2]);
+        // El `if` se va cuando su `} else {` llega debajo; luego sale el `else`.
+        assert_eq!(h(3), vec![0, 1]);
+        assert_eq!(h(4), vec![0, 1, 5]);
+        assert_eq!(h(5), vec![0, 1, 5]);
+        // Cerrado el `else`, la función sigue.
+        assert_eq!(h(8), vec![0, 1]);
+        assert_eq!(h(10), vec![0]);
     }
 
     #[test]
@@ -271,18 +305,19 @@ mod tests {
         // Muy anidado: la función va la primera aunque no quepan todos.
         let mut d = Doc::untitled(1, 1, &syn);
         d.insert_text("impl A {\n    fn b() {\n        if x {\n            for y in z {\n                match y {\n                    _ => {\n                        c();\n                    }\n                }\n            }\n        }\n    }\n}\n");
-        // Desde la función, todos los bloques (el `impl` de fuera, solo si cabe en 3).
-        assert_eq!(sticky_lines(&d, 6, 3, 10), vec![1, 2, 3, 4, 5]);
+        // Todos, de fuera a dentro, como en VS Code: el `impl` también.
+        assert_eq!(sticky_lines(&d, 6, 10), vec![0, 1, 2, 3, 4, 5]);
+        // Sin sitio para el `impl`: se va él antes que la función.
+        assert_eq!(sticky_lines(&d, 6, 5), vec![1, 2, 3, 4, 5]);
         // Sin sitio: la función la primera y los de más dentro.
-        assert_eq!(sticky_lines(&d, 6, 3, 3), vec![1, 4, 5]);
+        assert_eq!(sticky_lines(&d, 6, 3), vec![1, 4, 5]);
         // Poco anidado: cabe también lo de fuera.
-        assert_eq!(sticky_lines(&d, 2, 3, 10), vec![0, 1]);
+        assert_eq!(sticky_lines(&d, 2, 10), vec![0, 1]);
         // Una cadena de varias líneas sin sangría dentro de la función.
         let mut s = Doc::untitled(2, 1, &syn);
         s.insert_text("fn t() {\n    let x = r#\"\nhola\nadiós\n\"#;\n    uno();\n}\n");
         s.syn.set_syntax(syn.detect("x.rs", ""));
         s.syn.ensure(&syn, &s.buf, 20, std::time::Duration::from_secs(5));
-        assert_eq!(sticky_lines(&s, 5, 3, 10), vec![0]);
+        assert_eq!(sticky_lines(&s, 5, 10), vec![0]);
     }
 }
-

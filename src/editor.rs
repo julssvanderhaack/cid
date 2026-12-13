@@ -1123,28 +1123,9 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     let _t_st = crate::prof::t("ed:cabecera");
     // ---- la cabecera fija: las líneas que abren los bloques de arriba ----
     if cx.sticky && doc.top > 0.0 {
-        let f = doc.wrap.line_at(first_row + 1).min(n_lines - 1);
         // Como mucho, un tercio de lo que se ve.
         let limit = ((view_h / lh) as usize / 3).max(3);
-        let mut heads = crate::decor::sticky_lines(doc, f, 3, limit);
-        // La cabecera tapa sus filas: lo que cuenta es la primera línea que
-        // se ve debajo de ella (y las que tapa también van en la cabecera).
-        for _ in 0..4 {
-            if heads.is_empty() {
-                break;
-            }
-            let f2 = doc.wrap.line_at(first_row + heads.len()).min(n_lines - 1);
-            let next = crate::decor::sticky_lines(doc, f2, 3, limit);
-            // Si lo de debajo es parte de lo que ya hay (es la llave que
-            // cierra el bloque de más dentro), se queda la cabecera grande:
-            // si no, iría y vendría de un tamaño a otro.
-            if next.len() <= heads.len() && heads.starts_with(&next) {
-                break;
-            }
-            heads = next;
-        }
-        let covered = first_row + heads.len().max(1);
-        heads.retain(|l| doc.wrap.row_of(*l) < covered);
+        let heads = crate::decor::sticky_header(doc, first_row, limit, |r| doc.wrap.line_at(r).min(n_lines - 1));
         if !heads.is_empty() {
             let h = heads.len() as f32 * lh;
             let band = Rect::from_min_max(rect.min, pos2(text_rect.right(), rect.top() + h));

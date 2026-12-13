@@ -5,6 +5,8 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.8.1 · 13 de diciembre de 2026
+
 ### Novedades
 - **Moverse por partes de una palabra**: `Ctrl+Alt+←` / `→` para en cada
   parte de `parseHttpResponse` o de `mi_variable_larga` (con `Shift`,
@@ -50,13 +52,15 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
   y el mapa del código pasan a `docs/funciones.md`.
 
 ### Arreglos
-- **La cabecera fija llega hasta la declaración de la función**: enseña
-  todos los bloques desde la función hasta donde estás, sin saltarse los de
-  en medio (como mucho, un tercio de lo que se ve; si no caben, la función
-  sigue la primera). Ya no la pierde en funciones largas y muy anidadas, ni
-  por una cadena o un comentario de varias líneas sin sangría; en un
-  `} else {` se ve el `if` y debajo el `else`; y ya no va y viene de tamaño
-  al pasar por la llave que cierra un bloque.
+- **La cabecera fija funciona como la de VS Code**: enseña todos los bloques
+  donde estás, de fuera a dentro (el `impl` o la clase, la función y los de
+  dentro), y cada fila lleva el bloque de la línea que queda debajo de ella.
+  Así un bloque sale en cuanto su cabecera sube y se va justo cuando sube su
+  llave de cierre: ya no se pierde la función ni el `impl`, ni va y viene de
+  tamaño al bajar. En un `} else {` se ve él solo, como en VS Code. Como
+  mucho ocupa un tercio de lo que se ve; si no cabe, se quita primero lo de
+  fuera de la función. Tampoco se confunde con una cadena o un comentario
+  de varias líneas sin sangría.
 - **Cid ya no se cae al cerrarlo** (por ejemplo con Super+W en Hyprland): el
   hilo que lee el pellizco del touchpad soltaba sus objetos de Wayland cuando
   la conexión ya estaba cerrada.

@@ -115,9 +115,16 @@ impl Pinch {
         std::thread::Builder::new()
             .name("cid-pellizco".into())
             .spawn(move || {
-                let _keep = (pointer, pinch, seat, gestures);
+                let keep = (pointer, pinch, seat, gestures);
                 // Hasta que se cierre la conexión (al cerrarse Cid).
                 while queue.blocking_dispatch(&mut state).is_ok() {}
+                // La conexión ya no existe: soltar los objetos ahora llamaría a
+                // `wl_proxy_destroy` sobre memoria liberada (y Cid caería al
+                // cerrarlo con Super+W). Se quedan sin soltar hasta que acabe.
+                std::mem::forget((keep, queue, state));
+                loop {
+                    std::thread::park();
+                }
             })
             .ok()?;
         Some(Self { shared, acc: 0.0 })

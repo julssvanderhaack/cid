@@ -83,6 +83,8 @@ pub struct Doc {
     pub git: crate::gitline::DocGit,
     /// Si es la copia local de un fichero remoto: de dónde viene.
     pub remote: Option<crate::remote::RemoteFile>,
+    /// Ampliar la selección: de dónde se venía (cursor, ancla) y a qué se llegó.
+    pub grow: Vec<((usize, usize), (usize, usize))>,
     last: Kind,
 }
 
@@ -204,6 +206,7 @@ impl Doc {
             hot: Vec::new(),
             git: Default::default(),
             remote: None,
+            grow: Vec::new(),
             last: Kind::None,
         }
     }
@@ -816,6 +819,206 @@ impl Doc {
         self.col_anchor = None;
     }
 
+    // ---- partes de palabra y ampliar la selección ---------------------------
+
+    /// Si entre `k - 1` y `k` empieza una parte de palabra (camelCase, snake_case).
+    fn part_edge(&self, k: usize) -> bool {
+        let (Some(p), Some(c)) = (k.checked_sub(1).and_then(|i| self.buf.char_at(i)), self.buf.char_at(k)) else {
+            return false;
+        };
+        let low = |c: char| c.is_lowercase() || c.is_numeric();
+        (low(p) && c.is_uppercase())
+            || (p == '_' && c != '_')
+            || (p.is_uppercase() && c.is_uppercase() && self.buf.char_at(k + 1).is_some_and(|n| n.is_lowercase()))
+    }
+
+    /// A dónde lleva Ctrl+Alt+← →: a la siguiente parte de la palabra.
+    pub fn part_target(&self, p: usize, right: bool) -> usize {
+        let n = self.buf.len_chars();
+        if right {
+            if !self.buf.char_at(p).is_some_and(is_word) {
+                return self.word_right(p);
+            }
+            let mut k = p + 1;
+            while k < n && self.buf.char_at(k).is_some_and(is_word) && !self.part_edge(k) {
+                k += 1;
+            }
+            k
+        } else {
+            if !p.checked_sub(1).and_then(|i| self.buf.char_at(i)).is_some_and(is_word) {
+                return self.word_left(p);
+            }
+            let mut k = p - 1;
+            while k > 0 && self.buf.char_at(k - 1).is_some_and(is_word) && !self.part_edge(k) {
+                k -= 1;
+            }
+            k
+        }
+    }
+
+    pub fn move_part(&mut self, right: bool, extend: bool) {
+        let pos = self.part_target(self.caret, right);
+        self.set_caret(pos, extend);
+        self.col_anchor = None;
+    }
+
+    /// Los trozos con sentido que contienen `a..b`: la palabra, lo de dentro de
+    /// unas comillas o de unos paréntesis, la línea, el párrafo, todo.
+    fn grow_candidates(&self, a: usize, b: usize) -> Vec<(usize, usize)> {
+        let n = self.buf.len_chars();
+        let mut out = Vec::new();
+        // La palabra.
+        let (wa, wb) = self.word_at(a);
+        if wa < wb && self.buf.char_at(wa).is_some_and(is_word) {
+            out.push((wa, wb));
+        }
+        // Las comillas de la línea.
+        let line = self.buf.line_of(a);
+        let ls = self.buf.line_start(line);
+        let chars: Vec<char> = self.buf.line_text(line).chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let q = chars[i];
+            if q == '"' || q == '\'' || q == '`' {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != q {
+                    j += if chars[j] == '\\' { 2 } else { 1 };
+                }
+                if j < chars.len() {
+                    let (o, c) = (ls + i, ls + j);
+                    out.push((o + 1, c));
+                    out.push((o, c + 1));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        // Los paréntesis que lo rodean.
+        let lo = a.saturating_sub(200_000);
+        let hi = (b + 200_000).min(n);
+        let closer = |o: char| match o {
+            '(' => ')',
+            '[' => ']',
+            _ => '}',
+        };
+        let mut depth = 0usize;
+        let mut k = a;
+        while k > lo {
+            k -= 1;
+            match self.buf.char_at(k) {
+                Some(')' | ']' | '}') => depth += 1,
+                Some(o @ ('(' | '[' | '{')) => {
+                    if depth > 0 {
+                        depth -= 1;
+                        continue;
+                    }
+                    // Su pareja.
+                    let (mut d, mut m) = (0usize, k + 1);
+                    let cl = closer(o);
+                    let mut found = None;
+                    while m < hi {
+                        match self.buf.char_at(m) {
+                            Some(c) if c == o => d += 1,
+                            Some(c) if c == cl => {
+                                if d == 0 {
+                                    found = Some(m);
+                                    break;
+                                }
+                                d -= 1;
+                            }
+                            _ => {}
+                        }
+                        m += 1;
+                    }
+                    if let Some(m) = found.filter(|&m| m >= b) {
+                        let (mut x, mut y) = (k + 1, m);
+                        out.push((x, y));
+                        while x < y && self.buf.char_at(x).is_some_and(char::is_whitespace) {
+                            x += 1;
+                        }
+                        while y > x && self.buf.char_at(y - 1).is_some_and(char::is_whitespace) {
+                            y -= 1;
+                        }
+                        out.push((x, y));
+                        out.push((k, m + 1));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // La línea (sin la sangría), las líneas enteras, el párrafo y todo.
+        let (la, lb) = (self.buf.line_of(a), self.buf.line_of(b.saturating_sub(1).max(a)));
+        let (s, e) = (self.buf.line_start(la), self.buf.line_end(lb));
+        let (mut x, mut y) = (s, e);
+        while x < y && self.buf.char_at(x).is_some_and(char::is_whitespace) {
+            x += 1;
+        }
+        while y > x && self.buf.char_at(y - 1).is_some_and(char::is_whitespace) {
+            y -= 1;
+        }
+        out.push((x, y));
+        out.push((s, if lb + 1 < self.buf.len_lines() { self.buf.line_start(lb + 1) } else { e }));
+        let blank = |l: usize| self.buf.line_text(l).trim().is_empty();
+        let (mut pa, mut pb) = (la, lb);
+        while pa > 0 && !blank(pa - 1) {
+            pa -= 1;
+        }
+        while pb + 1 < self.buf.len_lines() && !blank(pb + 1) {
+            pb += 1;
+        }
+        out.push((self.buf.line_start(pa), self.buf.line_end(pb)));
+        out.push((0, n));
+        out
+    }
+
+    /// Shift+Alt+→: amplía la selección al siguiente trozo con sentido.
+    pub fn expand_selection(&mut self) {
+        let (a, b) = self.selection().unwrap_or((self.caret, self.caret));
+        if self.grow.last().is_some_and(|g| g.1 != (a, b)) {
+            self.grow.clear();
+        }
+        let best = self
+            .grow_candidates(a, b)
+            .into_iter()
+            .filter(|&(x, y)| x <= a && y >= b && y - x > b - a)
+            .min_by_key(|&(x, y)| y - x);
+        if let Some((x, y)) = best {
+            let prev = (self.caret, self.anchor);
+            self.anchor = x;
+            self.caret = y;
+            self.moved();
+            self.grow.push((prev, (x, y)));
+        }
+    }
+
+    /// Shift+Alt+←: vuelve a la selección de antes de ampliarla.
+    pub fn shrink_selection(&mut self) {
+        let now = self.selection().unwrap_or((self.caret, self.caret));
+        match self.grow.pop() {
+            Some((prev, got)) if got == now => {
+                self.caret = prev.0;
+                self.anchor = prev.1;
+                self.moved();
+            }
+            _ => {
+                self.grow.clear();
+                if let Some((a, b)) = self.selection() {
+                    // Sin historia: se queda en la palabra del cursor, o en nada.
+                    let (wa, wb) = self.word_at(self.caret);
+                    if wa < wb && (wa, wb) != (a, b) && a <= wa && wb <= b {
+                        self.anchor = wa;
+                        self.caret = wb;
+                    } else {
+                        self.anchor = self.caret;
+                    }
+                    self.moved();
+                }
+            }
+        }
+    }
+
     /// Hace `f` en cada cursor, de abajo arriba, como un solo paso de deshacer.
     pub fn each(&mut self, mut f: impl FnMut(&mut Doc)) {
         let mut cs: Vec<(usize, usize, bool)> = self.cursors().into_iter().enumerate().map(|(i, (c, a))| (c, a, i == 0)).collect();
@@ -1027,5 +1230,51 @@ mod tests {
         d.insert_snippet("if ($0) {\n\t\n}");
         assert_eq!(d.buf.text(), "    if () {\n        \n    }");
         assert_eq!(d.caret, 8);
+    }
+
+    #[test]
+    fn partes_de_palabra() {
+        let syn = Syntaxes::new();
+        let mut d = Doc::from_text(1, "parseHTTPResponse mi_var_larga x", None, "t.txt".into(), &syn);
+        let mut stops = vec![];
+        d.set_caret(0, false);
+        for _ in 0..6 {
+            d.move_part(true, false);
+            stops.push(d.caret);
+        }
+        assert_eq!(stops, vec![5, 9, 17, 18, 21, 25]);
+        d.set_caret(17, false);
+        d.move_part(false, false);
+        assert_eq!(d.caret, 9);
+        d.move_part(false, true);
+        assert_eq!((d.caret, d.anchor), (5, 9));
+    }
+
+    #[test]
+    fn ampliar_y_reducir() {
+        let syn = Syntaxes::new();
+        let text = "fn f() {\n    let x = g(\"hola mundo\", 2);\n}\n";
+        let mut d = Doc::from_text(1, text, None, "t.rs".into(), &syn);
+        let at = text.find("mundo").unwrap() + 1;
+        d.set_caret(at, false);
+        let mut seen = vec![];
+        for _ in 0..7 {
+            d.expand_selection();
+            seen.push(d.selected_text().unwrap());
+        }
+        assert_eq!(seen[0], "mundo");
+        assert_eq!(seen[1], "hola mundo");
+        assert_eq!(seen[2], "\"hola mundo\"");
+        assert_eq!(seen[3], "\"hola mundo\", 2");
+        assert_eq!(seen[4], "(\"hola mundo\", 2)");
+        assert_eq!(seen[5], "let x = g(\"hola mundo\", 2);");
+        d.shrink_selection();
+        d.shrink_selection();
+        assert_eq!(d.selected_text().unwrap(), "(\"hola mundo\", 2)");
+        for _ in 0..5 {
+            d.shrink_selection();
+        }
+        assert_eq!(d.selection(), None);
+        assert_eq!(d.caret, at);
     }
 }

@@ -47,6 +47,11 @@ pub(crate) enum Wait {
     Actions { doc: u64, version: u64, line: usize, menu: bool },
     Resolve,
     Hints { doc: u64, version: u64 },
+    /// Las referencias de una función, para «N referencias».
+    Refs { doc: u64, version: u64, line: usize, path: PathBuf },
+    /// La jerarquía de llamadas: primero qué función hay, luego sus llamadas.
+    CallPrepare { incoming: bool, key: String, word: String },
+    Calls { incoming: bool, key: String, name: String, item: serde_json::Value },
 }
 
 #[derive(Default)]
@@ -210,6 +215,7 @@ impl App {
         self.poll_index();
         self.sync_lsp();
         self.actions_tick();
+        self.lens_tick();
         let mut events = Vec::new();
         for l in self.lsps.values_mut() {
             events.extend(l.poll());
@@ -225,7 +231,11 @@ impl App {
                     }
                 }
                 Event::Locations(id, locs) => {
-                    if let Some(Wait::Goto { what, word }) = self.code.wait.remove(&id) {
+                    let w = self.code.wait.remove(&id);
+                    if let Some(Wait::Refs { doc, version, line, path }) = &w {
+                        self.refs_arrived(*doc, *version, *line, path, &locs);
+                    }
+                    if let Some(Wait::Goto { what, word }) = w {
                         let mut cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
                         let list: Vec<(PathBuf, usize, usize)> = locs
                             .into_iter()
@@ -272,6 +282,16 @@ impl App {
                         self.code.hints = Some((doc, version, list));
                     }
                 }
+                Event::CallItems(id, items) => {
+                    if let Some(Wait::CallPrepare { incoming, key, word }) = self.code.wait.remove(&id) {
+                        self.call_items_arrived(incoming, key, word, items);
+                    }
+                }
+                Event::Calls(id, list) => {
+                    if let Some(Wait::Calls { incoming, key, name, item }) = self.code.wait.remove(&id) {
+                        self.calls_arrived(incoming, key, name, item, list);
+                    }
+                }
                 Event::Rename(id, files) => {
                     if let Some(Wait::Rename) = self.code.wait.remove(&id) {
                         self.apply_rename(files);
@@ -282,6 +302,8 @@ impl App {
                         Some(Wait::Goto { what, word }) => self.goto_fallback(what, &word),
                         Some(Wait::Rename) => self.say("El servidor no ha podido renombrarlo", true),
                         Some(Wait::Actions { menu: true, .. }) => self.say(crate::i18n::tr("No hay arreglos ni refactorizaciones aquí"), false),
+                        Some(Wait::Refs { .. }) => self.refs_failed(),
+                        Some(Wait::CallPrepare { .. } | Wait::Calls { .. }) => self.say("El servidor de lenguaje no sabe hacer la jerarquía de llamadas", true),
                         _ => {}
                     }
                 }

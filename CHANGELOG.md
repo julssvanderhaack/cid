@@ -3,6 +3,57 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## Sin publicar
+
+### Novedades
+- **Moverse por partes de una palabra**: `Ctrl+Alt+←` / `→` para en cada
+  parte de `parseHttpResponse` o de `mi_variable_larga` (con `Shift`,
+  eligiendo).
+- **Ampliar y reducir la selección** (`Shift+Alt+→` / `←`): la palabra, lo de
+  dentro de las comillas, las comillas, lo de dentro de los paréntesis, los
+  paréntesis, la línea, el párrafo y todo; reducir vuelve paso a paso.
+- **Caracteres invisibles o que engañan**, en un recuadro: espacios de
+  anchura cero, controles de dirección (el truco «Trojan Source», en rojo),
+  espacios duros y letras cirílicas o griegas que parecen latinas en mitad de
+  un nombre. Al pasar el ratón dice cuál es (`U+202E`…). Se quita en Ajustes →
+  Editor.
+- **Desplazarse con el botón del medio**: un clic con la rueda y el texto
+  corre hacia donde se lleve el ratón, más deprisa cuanto más lejos; otro
+  clic o una tecla lo para.
+- **Candado en la vista partida**: los dos ficheros se desplazan a la vez.
+- **Procesos de Cid** (menú de Cid): todo lo que ha lanzado Cid (terminales,
+  tareas, servidores de lenguaje, Claude…) en árbol, con su procesador y su
+  memoria; «Parar» le pide que acabe y, si no, «Matar».
+- **Los resultados de Buscar en el proyecto, en una pestaña**: todo junto y
+  marcado, para leerlo o buscar dentro; doble clic en una línea lleva a ella.
+- **Línea de tiempo de un fichero** (menú de Cid): las copias del historial
+  local y los commits de git que lo tocan, juntos y por fecha; de un commit se
+  puede comparar con lo de ahora, verlo o volver a él.
+- **«N referencias»** al final de la línea de cada función (lo cuenta el
+  servidor de lenguaje).
+- **Jerarquía de llamadas**: «Quién llama a esto» (`Shift+Alt+H`) y «A qué
+  llama esto», en el menú del botón derecho.
+- **Adivina el lenguaje al pegar** en un documento nuevo sin nombre: pegar
+  Python lo colorea como Python.
+- **Disposiciones con nombre** (menú de Cid → Disposiciones): guardar qué
+  paneles se ven y de qué tamaño (barra lateral y su apartado, terminal,
+  Claude, vista partida) y volver a ellas con un clic.
+- **Fusionar a tres bandas**: «Fusionar…» en un conflicto de git abre lo mío,
+  la base y lo suyo lado a lado; se elige qué queda en cada conflicto (lo
+  mío, lo suyo, los dos, la base) y se aplica al fichero de una vez.
+- **Pruebas de rendimiento**: escribir en mitad de un fichero de 50.000
+  líneas y desplazarse por él tienen un tiempo máximo por fotograma
+  (`cargo test --release perfgate -- --ignored`).
+- **Guía de uso con capturas** de todo esto en `docs/guia.md`.
+
+### Arreglos
+- **La cabecera fija ya no pierde la función donde estás**: con más de tres
+  bloques anidados, la función va siempre la primera; y una cadena o un
+  comentario de varias líneas sin sangría ya no la corta.
+- **Cid ya no se cae al cerrarlo** (por ejemplo con Super+W en Hyprland): el
+  hilo que lee el pellizco del touchpad soltaba sus objetos de Wayland cuando
+  la conexión ya estaba cerrada.
+
 ## 0.8 · 13 de diciembre de 2026
 
 ### Novedades

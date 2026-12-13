@@ -59,7 +59,7 @@ pub fn sticky_lines(doc: &Doc, line: usize, max: usize) -> Vec<usize> {
         }
         let text = doc.buf.line_text(l);
         if let Some(i) = indent_cols(&text) {
-            if i < cur && is_header_candidate(&text) && !doc.is_hidden(l) {
+            if i < cur && is_header_candidate(&text) && !doc.is_hidden(l) && !starts_quiet(doc, l, &text) {
                 // Una llave sola en su línea: la cabecera es la de antes.
                 let mut h = l;
                 if text.trim() == "{" && l > 0 && indent_cols(&doc.buf.line_text(l - 1)).is_some() {
@@ -72,8 +72,46 @@ pub fn sticky_lines(doc: &Doc, line: usize, max: usize) -> Vec<usize> {
     }
     out.reverse();
     let skip = out.len().saturating_sub(max);
+    // Si no caben todos, la función donde estás no se pierde: va la primera,
+    // y detrás los bloques más de dentro.
+    let lost_fn = out[..skip].iter().rev().find(|l| defines_fn(doc, **l)).copied();
     out.drain(..skip);
+    if let Some(f) = lost_fn {
+        if max > 0 && !out.iter().any(|l| defines_fn(doc, *l)) {
+            out[0] = f;
+        }
+    }
     out
+}
+
+/// La línea empieza dentro de una cadena o de un comentario de varias líneas
+/// (si ya está coloreada): no abre ningún bloque aunque no tenga sangría.
+fn starts_quiet(doc: &Doc, line: usize, text: &str) -> bool {
+    use crate::syntax::Class;
+    let b = text.len() - text.trim_start().len();
+    if doc.syn.spans(line).is_some_and(|sp| sp.iter().any(|s| (s.start as usize) <= b && b < s.end as usize && matches!(s.cls, Class::String | Class::Comment))) {
+        return true;
+    }
+    // Las comillas que cierran una cadena que viene de la línea de antes.
+    if line > 0 && text.trim_start().starts_with(['"', '\'', '`']) {
+        let prev = doc.buf.line_text(line - 1);
+        let end = prev.trim_end().len();
+        return end > 0 && doc.syn.spans(line - 1).is_some_and(|sp| sp.iter().any(|s| s.cls == Class::String && s.start == 0 && s.end as usize >= end));
+    }
+    false
+}
+
+/// La línea define una función (según el coloreado, o por cómo empieza).
+fn defines_fn(doc: &Doc, line: usize) -> bool {
+    if doc.syn.spans(line).is_some_and(|sp| sp.iter().any(|s| s.def == 1)) {
+        return true;
+    }
+    let text = doc.buf.line_text(line);
+    let mut words = text.split_whitespace();
+    words.any(|w| {
+        let w = w.split('(').next().unwrap_or(w);
+        matches!(w, "fn" | "def" | "function" | "func" | "fun" | "sub" | "procedure")
+    })
 }
 
 fn hex(s: &str) -> Option<u8> {
@@ -198,5 +236,20 @@ mod tests {
         let mut a = Doc::untitled(2, 1, &syn);
         a.insert_text("int f()\n{\n    x();\n}\n");
         assert_eq!(sticky_lines(&a, 2, 3), vec![0]);
+    }
+
+    #[test]
+    fn sticky_no_pierde_la_funcion() {
+        let syn = crate::syntax::Syntaxes::new();
+        // Muy anidado: la función va la primera aunque no quepan todos.
+        let mut d = Doc::untitled(1, 1, &syn);
+        d.insert_text("impl A {\n    fn b() {\n        if x {\n            for y in z {\n                match y {\n                    _ => {\n                        c();\n                    }\n                }\n            }\n        }\n    }\n}\n");
+        assert_eq!(sticky_lines(&d, 6, 3), vec![1, 4, 5]);
+        // Una cadena de varias líneas sin sangría dentro de la función.
+        let mut s = Doc::untitled(2, 1, &syn);
+        s.insert_text("fn t() {\n    let x = r#\"\nhola\nadiós\n\"#;\n    uno();\n}\n");
+        s.syn.set_syntax(syn.detect("x.rs", ""));
+        s.syn.ensure(&syn, &s.buf, 20, std::time::Duration::from_secs(5));
+        assert_eq!(sticky_lines(&s, 5, 3), vec![0]);
     }
 }

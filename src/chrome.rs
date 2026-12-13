@@ -334,6 +334,7 @@ impl App {
                 MenuItem::sub("Recientes", recent),
                 MenuItem::new("Recargar del disco", "", Action::Reload).sep().enabled(self.doc().is_some_and(|d| d.path.is_some())),
                 MenuItem::new("Historial local…", "", Action::LocalHistory).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),
+                MenuItem::new("Línea de tiempo…", "", Action::Timeline).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),
                 MenuItem::sub(
                     "Imprimir y exportar",
                     if self.doc().is_some_and(|d| d.diff.is_none()) {
@@ -354,6 +355,8 @@ impl App {
                 ),
                 MenuItem::new("Comparar…", "", Action::Compare).enabled(self.doc().is_some_and(|d| !d.is_media())),
                 MenuItem::new("Sesiones remotas (SSH)…", "", Action::RemoteMenu).sep(),
+                MenuItem::sub("Disposiciones", self.layouts_menu()),
+                MenuItem::new("Procesos de Cid…", "", Action::Procs),
                 MenuItem::new("Ajustes", "Ctrl+,", Action::Settings),
                 MenuItem::new(&format!("Acerca de {APP_NAME}"), "", Action::About).sep(),
                 MenuItem::new("Cerrar la ventana", "", Action::CloseWindow).enabled(!self.others.is_empty()),
@@ -1751,10 +1754,15 @@ impl App {
                     }
                     let doc = &mut self.docs[self.active];
                     let _te = crate::prof::t("handle_event");
+                    // Pegar en un documento nuevo sin lenguaje: se adivina por lo pegado.
+                    let guess_after = matches!(ev, egui::Event::Paste(_)) && doc.path.is_none() && !doc.temp && doc.syn.syntax == self.syn.plain;
                     if handle_event(doc, ev, &ctx, page) {
                         typed = true;
                     } else if is_key {
                         other = true;
+                    }
+                    if guess_after {
+                        self.guess_language();
                     }
                 }
                 for m in std::mem::take(&mut self.tabs) {
@@ -1800,8 +1808,12 @@ impl App {
                 syn: &self.syn,
                 font_size: self.settings.font_size,
                 focused: editor_keys,
-                matches: if show_matches { &self.search.matches } else { &[] },
-                current: self.search.current,
+                matches: match self.search_tabs.get(&self.docs[self.active].id) {
+                    Some((_, m)) if !show_matches => m,
+                    _ if show_matches => &self.search.matches,
+                    _ => &[],
+                },
+                current: if show_matches { self.search.current } else { None },
                 interactive: !modal,
                 block: self.popup_rect,
                 wrap: self.settings.wrap,
@@ -1823,6 +1835,7 @@ impl App {
                 bulb: self.code.bulb.as_ref().filter(|b| b.0 == self.docs[self.active].id).map(|b| b.2),
                 hints: &hints,
                 rainbow: self.settings.rainbow,
+                unicode: self.settings.unicode_marks,
                 tests: &test_marks,
                 coverage: &cov_marks,
             };
@@ -1840,6 +1853,11 @@ impl App {
             }
             if out.ctrl_click {
                 self.actions.push(Action::Goto(crate::code::Goto::Definition));
+            }
+            if self.search_tabs.contains_key(&self.docs[self.active].id)
+                && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) && i.pointer.interact_pos().is_some_and(|p| ed.contains(p)))
+            {
+                self.search_tab_jump();
             }
             if let Some(p) = out.bulb {
                 self.bulb_clicked(p);
@@ -1884,6 +1902,8 @@ impl App {
                         MenuItem::new("Ir a la declaración", "Ctrl+F12", Action::Goto(crate::code::Goto::Declaration)).enabled(on_word),
                         MenuItem::new("Ir a la implementación", "", Action::Goto(crate::code::Goto::Implementation)).enabled(on_word),
                         MenuItem::new("Buscar sus usos", "Shift+F12", Action::Goto(crate::code::Goto::References)).enabled(on_word),
+                        MenuItem::new("Quién llama a esto", "Alt+Shift+H", Action::CallHierarchy(true)).enabled(on_word),
+                        MenuItem::new("A qué llama esto", "", Action::CallHierarchy(false)).enabled(on_word),
                         MenuItem::new("Renombrar…", "F2", Action::RenameSymbol).enabled(on_word),
                         MenuItem::sub("Edición", self.tools_menu()).sep(),
                         MenuItem::sub("Plegar y marcadores", self.fold_menu()),

@@ -57,6 +57,8 @@ pub struct EdCx<'a> {
     pub bulb: Option<usize>,
     /// Las pistas de tipos al final de cada línea: (línea, texto), en orden.
     pub hints: &'a [(usize, String)],
+    /// Marcar los caracteres invisibles o engañosos.
+    pub unicode: bool,
 }
 
 #[derive(Default)]
@@ -311,6 +313,7 @@ pub fn handle_event(doc: &mut Doc, ev: &egui::Event, ctx: &egui::Context, page: 
         egui::Event::Key { key, pressed: true, modifiers: m, .. } => {
             let (ctrl, shift) = (m.ctrl || m.command, m.shift);
             match key {
+                Key::ArrowLeft | Key::ArrowRight if ctrl && m.alt => doc.move_part(*key == Key::ArrowRight, shift),
                 Key::ArrowLeft => doc.move_h(false, ctrl, shift),
                 Key::ArrowRight => doc.move_h(true, ctrl, shift),
                 Key::ArrowUp if !m.alt => doc.move_v(-1, shift),
@@ -388,6 +391,13 @@ fn handle_multi(doc: &mut Doc, ev: &egui::Event, ctx: &egui::Context, page: usiz
                     doc.single_cursor();
                     doc.reveal = true;
                 }
+                Key::ArrowLeft | Key::ArrowRight if ctrl && m.alt => doc.each(|d| {
+                    let p = d.part_target(d.caret, *key == Key::ArrowRight);
+                    d.caret = p;
+                    if !shift {
+                        d.anchor = p;
+                    }
+                }),
                 Key::ArrowLeft => doc.each(|d| d.move_h(false, ctrl, shift)),
                 Key::ArrowRight => doc.each(|d| d.move_h(true, ctrl, shift)),
                 Key::ArrowUp => doc.each(|d| d.move_v(-1, shift)),
@@ -604,6 +614,47 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         }
     }
 
+    // ---- desplazarse con el botón del medio: se pulsa y el texto corre
+    // hacia donde se lleve el ratón, más deprisa cuanto más lejos ----
+    if cx.interactive {
+        let auto_id = id.with("autoscroll");
+        let mut origin: Option<Pos2> = ui.data(|d| d.get_temp::<Option<Pos2>>(auto_id)).flatten();
+        let (mid, other, key, pos, dt) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.button_pressed(egui::PointerButton::Primary) || i.pointer.button_pressed(egui::PointerButton::Secondary),
+                i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
+                i.pointer.hover_pos(),
+                i.stable_dt.min(0.05),
+            )
+        });
+        if origin.is_some() && (mid || other || key) {
+            origin = None;
+        } else if mid && pos.is_some_and(|p| text_rect.contains(p)) {
+            origin = pos;
+        }
+        if let (Some(o), Some(p)) = (origin, pos) {
+            let speed = |d: f32| {
+                let a = (d.abs() - 10.0).max(0.0);
+                d.signum() * a.powf(1.3) * 1.6
+            };
+            doc.top += speed(p.y - o.y) * dt;
+            if !wrapping {
+                doc.left += speed(p.x - o.x) * dt;
+            }
+            let lp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, auto_id));
+            lp.circle(o, 13.0, t.raised, egui::Stroke::new(1.0, t.accent));
+            for dir in [-1.0f32, 1.0] {
+                let tip = o + vec2(0.0, dir * 8.0);
+                lp.add(egui::Shape::convex_polygon(vec![tip, o + vec2(-4.0, dir * 3.0), o + vec2(4.0, dir * 3.0)], t.muted, egui::Stroke::NONE));
+            }
+            lp.circle_filled(o, 2.0, t.muted);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::AllScroll);
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(auto_id, origin));
+    }
+
     // ---- llevar el cursor a la vista ----
     let (cline, ccol) = doc.buf.line_col(doc.caret.min(doc.buf.len_chars()));
     if doc.reveal || doc.center {
@@ -676,6 +727,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     let mut hot: Vec<(Rect, crate::decor::Hot)> = Vec::new();
     let step = if doc.indent == "\t" { TAB_W } else { doc.indent.len().max(1) };
     let guide_c = mix(t.surface, t.border, 0.6);
+    let mut uni_tip: Option<String> = None;
     for line in first..=last {
         if !doc.folds.hidden.is_empty() && doc.is_hidden(line) {
             continue;
@@ -760,6 +812,32 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             for (a, b, w) in crate::spell::words(&text, scope) {
                 if bad.contains(&w) {
                     under(disp_col(&text, a), disp_col(&text, b), mix(t.red, t.fg, 0.25));
+                }
+            }
+        }
+        // Los caracteres invisibles o engañosos, en un recuadro.
+        if cx.unicode {
+            for (i, c, why) in crate::unimark::marks(&text) {
+                let d = disp_col(&text, i);
+                let k = sub_row(d, rows);
+                let shift = k as f32 * wrap_w;
+                let mut xa = ox + gx(&galley, d) - shift;
+                let mut xb = ox + gx(&galley, d + 1) - shift;
+                if xb - xa < cw * 0.4 {
+                    xa -= cw * 0.25;
+                    xb = xa + cw * 0.5;
+                }
+                let ry = y + k as f32 * lh;
+                let r = Rect::from_min_max(pos2(xa, ry + 2.0), pos2(xb, ry + lh - 2.0));
+                let color = match why {
+                    crate::unimark::Why::Bidi => t.red,
+                    crate::unimark::Why::Confusable => t.warn,
+                    _ => mix(t.warn, t.muted, 0.3),
+                };
+                painter.rect_filled(r, 2.0, alpha(color, 0.18));
+                painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                if ui.ctx().pointer_hover_pos().is_some_and(|p| r.expand(2.0).contains(p)) {
+                    uni_tip = Some(crate::unimark::describe(c, why));
                 }
             }
         }
@@ -860,7 +938,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             ex += w + cw * 0.5;
         }
         if let Some(ci) = conflict.filter(|ci| doc.git.conflicts[*ci].start == line) {
-            for (k, label) in ["Aceptar la mía", "Aceptar la suya", "Ambas", "Comparar"].into_iter().enumerate() {
+            for (k, label) in ["Aceptar la mía", "Aceptar la suya", "Ambas", "Comparar", "Fusionar…"].into_iter().enumerate() {
                 let label = crate::i18n::tr(label);
                 let w = cw * (label.chars().count() as f32 + 2.0);
                 let r = Rect::from_min_size(pos2(ex, ey + 2.0), vec2(w, lh - 4.0));
@@ -1036,6 +1114,9 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         if let Some(color) = mark {
             gp.rect_filled(Rect::from_min_max(pos2(gutter.right() - 4.0, y), pos2(gutter.right() - 1.0, block.bottom())), 0.0, color);
         }
+    }
+    if let Some(tip) = uni_tip {
+        resp.clone().on_hover_text_at_pointer(tip);
     }
 
     drop(_t_hl);

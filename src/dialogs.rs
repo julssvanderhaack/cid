@@ -85,6 +85,8 @@ pub enum PromptKind {
     NoteLink,
     NoteFolder(PathBuf),
     RenameNoteFolder(PathBuf),
+    /// El nombre de una disposición de los paneles.
+    Layout,
 }
 
 pub use crate::filedialog::FileDialog;
@@ -101,6 +103,10 @@ pub enum Dialog {
     Gallery(Box<crate::gallery::Gallery>),
     /// Imprimir o exportar a PDF, con la vista de las hojas.
     Print(Box<crate::printdlg::PrintDlg>),
+    /// El explorador de procesos.
+    Procs(Box<crate::procview::ProcView>),
+    /// Fusionar a tres bandas los conflictos de un fichero.
+    Merge(Box<crate::merge::MergeView>),
     Picker {
         title: String,
         filter: String,
@@ -774,8 +780,10 @@ impl App {
                         changed |= check(ui, &mut y, "crumbs", "Ruta y símbolos sobre el editor", &mut st.breadcrumbs);
                         changed |= check(ui, &mut y, "colors", "Muestras de los colores (#hex, rgb)", &mut st.css_colors);
                         changed |= check(ui, &mut y, "rainbow", "Cada pareja de paréntesis de un color", &mut st.rainbow);
+                        changed |= check(ui, &mut y, "unicode", "Marcar caracteres invisibles o que engañan", &mut st.unicode_marks);
                         changed |= check(ui, &mut y, "preview_follow", "La vista previa al lado sigue al cursor", &mut st.preview_follow);
                         changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
+                        changed |= check(ui, &mut y, "refcounts", "Cuántas veces se usa cada función (servidor de lenguaje)", &mut st.ref_counts);
                         }
                     }
                     1 => {
@@ -1232,6 +1240,16 @@ impl App {
                     close = true;
                 }
             }
+            Dialog::Merge(mv) => {
+                if self.merge_ui(ui, full, mv, &lk, id, bh) {
+                    close = true;
+                }
+            }
+            Dialog::Procs(pv) => {
+                if self.procs_ui(ui, full, pv, &lk, id, bh) {
+                    close = true;
+                }
+            }
             Dialog::File(fd) => match self.file_dialog_ui(ui, full, fd, &lk, id, enter, bh) {
                 crate::filedialog::Outcome::Stay => {}
                 crate::filedialog::Outcome::Close => close = true,
@@ -1308,6 +1326,8 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Se ve en el editor", "Cada pareja de paréntesis de un color"),
     (0, "Se ve en el editor", "La vista previa al lado sigue al cursor"),
     (0, "Se ve en el editor", "Tipos deducidos al final de la línea (servidor de lenguaje)"),
+    (0, "Se ve en el editor", "Marcar caracteres invisibles o que engañan"),
+    (0, "Se ve en el editor", "Cuántas veces se usa cada función (servidor de lenguaje)"),
     (1, "Líneas largas", "Líneas largas"),
     (1, "Líneas largas", "Ajustarlas al ancho de la ventana"),
     (1, "Margen derecho", "Margen derecho"),

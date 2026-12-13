@@ -187,6 +187,52 @@ impl App {
         p
     }
 
+    /// Lo encontrado, en una pestaña: se puede leer entero, buscar en ello y
+    /// un doble clic en una línea lleva a ella.
+    pub fn search_to_tab(&mut self) {
+        if self.psearch.rows.is_empty() {
+            return;
+        }
+        let q = self.psearch.ran.as_ref().map(|r| r.0.clone()).unwrap_or_default();
+        let tr = crate::i18n::tr;
+        let mut text = format!("{} «{q}» · {} {} {} {}\n", tr("Buscar"), self.psearch.hits, tr("resultados en"), self.psearch.files.len(), tr("ficheros"));
+        text.push_str(&format!("{}\n", tr("(Doble clic en una línea para ir a ella)")));
+        let mut targets: Vec<Option<(std::path::PathBuf, usize, usize)>> = vec![None, None];
+        let mut marks = Vec::new();
+        for row in &self.psearch.rows {
+            match row {
+                Row::File { file, count } => {
+                    text.push_str(&format!("\n{} ({count})\n", self.psearch.files[*file]));
+                    targets.push(None);
+                    targets.push(Some((self.found_path(*file), 0, 0)));
+                }
+                Row::Hit { file, line, col, text: t, hl } => {
+                    let head = format!("{:>6}:  ", line + 1);
+                    let n = head.chars().count();
+                    marks.push(crate::search::Match { line: targets.len(), start: n + hl.0, end: n + hl.1 });
+                    text.push_str(&head);
+                    text.push_str(t);
+                    text.push('\n');
+                    targets.push(Some((self.found_path(*file), *line, *col)));
+                }
+            }
+        }
+        self.open_scratch(&format!("{} «{q}»", tr("Búsqueda")), &text);
+        if let Some(d) = self.docs.last() {
+            self.search_tabs.insert(d.id, (targets, marks));
+        }
+        self.active = self.docs.len() - 1;
+    }
+
+    /// Doble clic en una pestaña de búsqueda: al fichero y la línea.
+    pub fn search_tab_jump(&mut self) {
+        let Some(d) = self.doc() else { return };
+        let line = d.buf.line_of(d.caret);
+        if let Some(Some((path, l, c))) = self.search_tabs.get(&d.id).and_then(|(t, _)| t.get(line)).cloned() {
+            self.actions.push(Action::OpenAt(path, l, c));
+        }
+    }
+
     pub fn find_in_project(&mut self) {
         let sel = self.doc().and_then(|d| d.selected_text()).filter(|s| !s.contains('\n') && !s.is_empty());
         if let Some(s) = sel {
@@ -314,6 +360,17 @@ impl App {
             let more = if ps.truncated { "+" } else { "" };
             (format!("{}{more} resultados en {} ficheros", ps.hits, ps.files.len()), false)
         };
+        // Abrirlo todo en una pestaña.
+        let mut w = w;
+        if self.psearch.hits > 0 && self.psearch.rx.is_none() {
+            let br = Rect::from_center_size(pos2(x + w - 11.0, y + s * 0.8), vec2(22.0, 22.0));
+            let resp = crate::widgets::icon_button(ui, br, Id::unique("ps-tab"), crate::widgets::Icon::Tabs, lk, false, true);
+            if resp.clicked() {
+                self.actions.push(Action::SearchTab);
+            }
+            resp.on_hover_text(crate::i18n::tr("Abrir los resultados en una pestaña"));
+            w -= 28.0;
+        }
         let summary = elide(ui.painter(), &crate::i18n::tr(&summary), ui_font(s), w);
         ui.painter().text(pos2(x + 2.0, y + s * 0.8), Align2::LEFT_CENTER, summary, ui_font(s), if bad { t.red } else { t.muted });
         y += s * 1.9;

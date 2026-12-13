@@ -140,6 +140,92 @@ impl App {
         self.dialog = Some(crate::dialogs::Dialog::picker_raw(&format!("{} · {name}", tr("Historial local")), items));
     }
 
+    /// La línea de tiempo del fichero: las copias del historial local y los
+    /// commits de git que lo tocan, juntos y de lo más nuevo a lo más viejo.
+    pub fn timeline(&mut self) {
+        let Some(path) = self.doc().and_then(|d| d.path.clone()) else { return };
+        let mut all: Vec<(u64, String, Action)> = versions(&path)
+            .into_iter()
+            .map(|(p, when, len)| {
+                let secs = when.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                (secs, format!("{}  {}\t{} · {}", tr("Guardado"), clock(when), ago(when), size(len)), Action::HistoryPick(p))
+            })
+            .collect();
+        if let (Some(repo), Some(rel)) = (self.git.repo.clone(), self.git_rel()) {
+            let log = crate::git::git(&repo, &["log", "--follow", "-n", "80", "--format=%H%x1f%at%x1f%an%x1f%s", "--", &rel]).unwrap_or_default();
+            for l in log.lines() {
+                let f: Vec<&str> = l.split('\x1f').collect();
+                if f.len() < 4 {
+                    continue;
+                }
+                let secs: u64 = f[1].parse().unwrap_or(0);
+                let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+                let short: String = f[0].chars().take(7).collect();
+                all.push((secs, format!("git {short}  {}\t{} · {}", f[3], ago(when), f[2]), Action::TimelineCommit(f[0].to_string())));
+            }
+        }
+        if all.is_empty() {
+            self.say(tr("Este fichero aún no tiene historia: ni copias guardadas ni commits"), false);
+            return;
+        }
+        all.sort_by(|a, b| b.0.cmp(&a.0));
+        let items = all.into_iter().map(|(_, l, a)| (l, a)).collect();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.dialog = Some(crate::dialogs::Dialog::picker_raw(&format!("{} · {name}", tr("Línea de tiempo")), items));
+    }
+
+    /// Un commit de la línea de tiempo: compararlo, verlo o volver a él.
+    pub fn timeline_commit(&mut self, hash: String) {
+        let short: String = hash.chars().take(7).collect();
+        self.dialog = Some(crate::dialogs::Dialog::confirm(
+            format!("{} {short}", tr("El fichero en el commit")),
+            vec![
+                (tr("Comparar con lo de ahora").into_owned(), Action::TimelineCompare(hash.clone()), false),
+                (tr("Ver el commit").into_owned(), Action::Git(crate::git::GitOp::ShowCommit(hash.clone())), false),
+                (tr("Volver a esa versión").into_owned(), Action::TimelineRestore(hash), true),
+            ],
+        ));
+    }
+
+    /// El fichero tal como estaba en un commit (sigue los renombres).
+    fn at_commit(&self, hash: &str) -> Option<String> {
+        let repo = self.git.repo.clone()?;
+        let rel = self.git_rel()?;
+        // Con qué nombre estaba entonces.
+        let names = crate::git::git(&repo, &["log", "--follow", "--name-only", "--format=%H", "--", &rel]).unwrap_or_default();
+        let mut then = rel.clone();
+        let mut lines = names.lines().filter(|l| !l.is_empty());
+        while let Some(h) = lines.next() {
+            let name = lines.next().unwrap_or(&rel);
+            if h == hash {
+                then = name.to_string();
+                break;
+            }
+        }
+        crate::git::git(&repo, &["show", &format!("{hash}:{then}")]).ok()
+    }
+
+    pub fn timeline_compare(&mut self, hash: &str) {
+        let Some(old) = self.at_commit(hash) else {
+            self.say("El fichero no existía en ese commit", true);
+            return;
+        };
+        let Some(d) = self.doc() else { return };
+        let (name, now) = (d.name.clone(), d.buf.text());
+        let short: String = hash.chars().take(7).collect();
+        self.open_diff(&format!("{name} @ {short}"), &old, &format!("{name} ({})", tr("ahora")), &now);
+    }
+
+    pub fn timeline_restore(&mut self, hash: &str) {
+        let Some(old) = self.at_commit(hash) else {
+            self.say("El fichero no existía en ese commit", true);
+            return;
+        };
+        let Some(d) = self.docs.get_mut(self.active) else { return };
+        crate::session::restore_text(d, &old);
+        self.say(tr("Vuelto a la versión del commit; Ctrl+Z lo deshace"), false);
+    }
+
     /// Una versión elegida: compararla con lo de ahora o volver a ella.
     pub fn history_pick(&mut self, copy: PathBuf) {
         let when = std::fs::metadata(&copy).and_then(|m| m.modified()).map(ago).unwrap_or_default();

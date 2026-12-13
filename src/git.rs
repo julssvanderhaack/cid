@@ -389,12 +389,12 @@ impl App {
         });
     }
 
-    fn git_show(&self, spec: &str) -> String {
+    pub(crate) fn git_show(&self, spec: &str) -> String {
         self.git.repo.as_ref().and_then(|r| git(r, &["show", spec]).ok()).unwrap_or_default()
     }
 
     /// La ruta del fichero activo dentro del repositorio.
-    fn git_rel(&self) -> Option<String> {
+    pub(crate) fn git_rel(&self) -> Option<String> {
         let repo = self.git.repo.as_ref()?;
         let p = self.doc()?.path.as_ref()?;
         p.strip_prefix(repo).ok().map(|r| r.to_string_lossy().into_owned())

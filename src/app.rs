@@ -119,6 +119,25 @@ pub enum Action {
     Activate(usize),
     TogglePreview,
     ToggleWrap,
+    /// Fusionar a tres bandas los conflictos del fichero.
+    Merge,
+    /// Las disposiciones con nombre.
+    LayoutApply(usize),
+    LayoutSave,
+    LayoutDelete(usize),
+    /// La jerarquía de llamadas: true, quién llama; false, a quién llama.
+    CallHierarchy(bool),
+    /// La línea de tiempo del fichero.
+    Timeline,
+    TimelineCommit(String),
+    TimelineCompare(String),
+    TimelineRestore(String),
+    /// Los resultados de Buscar en el proyecto, en una pestaña.
+    SearchTab,
+    /// El explorador de procesos.
+    Procs,
+    /// Ampliar (true) o reducir la selección.
+    ExpandSel(bool),
     ToggleHidden,
     /// Vuelve a leer las carpetas del explorador (lo cambiado desde fuera).
     RefreshExplorer,
@@ -387,6 +406,8 @@ pub struct App {
     pub macro_rec: Option<Vec<egui::Event>>,
     pub macro_last: Vec<egui::Event>,
     pub gitline: crate::gitline::GitLine,
+    /// Las pestañas con resultados de búsqueda: a dónde lleva cada línea y qué se marca.
+    pub search_tabs: HashMap<u64, (Vec<Option<(PathBuf, usize, usize)>>, Vec<crate::search::Match>)>,
     pub watch: crate::files::Watch,
     pub agent: crate::agent::AgentState,
     pub remote: crate::remote::RemoteState,
@@ -402,6 +423,8 @@ pub struct App {
     pub fonts: Option<Vec<crate::fonts::Family>>,
     pub pinch: Option<crate::gestures::Pinch>,
     pub code: crate::code::CodeState,
+    /// «N referencias» de cada función.
+    pub lens: crate::lens::Lens,
     pub session_saved: Vec<(u64, u64, usize)>,
     pub session_at: std::time::Instant,
     pub backups_written: Vec<(u64, u64)>,
@@ -538,6 +561,7 @@ impl App {
             macro_rec: None,
             macro_last: Vec::new(),
             gitline: Default::default(),
+            search_tabs: HashMap::new(),
             watch: Default::default(),
             agent: Default::default(),
             remote: Default::default(),
@@ -552,6 +576,7 @@ impl App {
             fonts: None,
             pinch,
             code: Default::default(),
+            lens: Default::default(),
             session_saved: vec![],
             session_at: std::time::Instant::now(),
             backups_written: vec![],
@@ -1119,6 +1144,13 @@ impl App {
         match action {
             Action::NewFile => self.new_doc(),
             Action::Templates => self.open_gallery(),
+            Action::Procs => self.open_procs(),
+            Action::Merge => self.open_merge(),
+            Action::LayoutApply(i) => self.apply_layout(i),
+            Action::LayoutDelete(i) => self.delete_layout(i),
+            Action::LayoutSave => self.dialog = Some(Dialog::prompt("Nombre de la disposición", String::new(), PromptKind::Layout)),
+            Action::CallHierarchy(incoming) => self.call_hierarchy(incoming),
+            Action::SearchTab => self.search_to_tab(),
             Action::OpenFileDialog => self.open_file_dialog(FileMode::OpenFile),
             Action::OpenFolderDialog => self.open_file_dialog(FileMode::OpenFolder),
             Action::OpenPath(p) => self.open_path(&p),
@@ -1140,6 +1172,10 @@ impl App {
                 }
             }
             Action::LocalHistory => self.local_history(),
+            Action::Timeline => self.timeline(),
+            Action::TimelineCommit(h) => self.timeline_commit(h),
+            Action::TimelineCompare(h) => self.timeline_compare(&h),
+            Action::TimelineRestore(h) => self.timeline_restore(&h),
             Action::HistoryPick(p) => self.history_pick(p),
             Action::HistoryCompare(p) => self.history_compare(&p),
             Action::HistoryRestore(p) => self.history_restore(&p),
@@ -1741,6 +1777,7 @@ impl App {
             Action::CodeActions => self.code_actions(),
             Action::RunCodeAction(i) => self.run_code_action(i),
             Action::ShowProblems => self.show_problems(),
+            Action::ExpandSel(grow) => self.edit(|d| if grow { d.expand_selection() } else { d.shrink_selection() }),
             Action::Tool(tool) => {
                 let syntax = self.doc().map(|d| self.syntax_name(d)).unwrap_or_default();
                 self.edit(|d| d.apply_tool(tool, &syntax));
@@ -2042,6 +2079,20 @@ impl App {
         }
     }
 
+    /// Colorea un documento sin nombre según lo que parece su texto.
+    pub fn guess_language(&mut self) {
+        let Some(d) = self.docs.get_mut(self.active) else { return };
+        let text = d.buf.slice(0, d.buf.len_chars().min(20_000));
+        let Some(ext) = crate::langguess::guess(&text) else { return };
+        let idx = self.syn.detect(&format!("x.{ext}"), "");
+        if idx == self.syn.plain {
+            return;
+        }
+        d.syn.set_syntax(idx);
+        let name = self.syn.name(idx).to_string();
+        self.say(format!("{} {name}", crate::i18n::tr("Parece")), false);
+    }
+
     pub(crate) fn edit(&mut self, f: impl FnOnce(&mut Doc)) {
         if let Some(d) = self.doc_mut() {
             if !d.is_media() {
@@ -2059,6 +2110,7 @@ impl App {
         }
         match kind {
             PromptKind::RenameSymbol => self.rename_to(&value),
+            PromptKind::Layout => self.save_layout(value),
             PromptKind::Git(ask) => self.git_ask_done(ask, value),
             PromptKind::NoteLink => self.note_cmd(crate::rich::Cmd::SetLink(value)),
             PromptKind::NoteFolder(parent) => self.make_note_folder(parent, value),
@@ -2575,6 +2627,12 @@ impl App {
                 Key::ArrowDown => return Some(Action::Tool(crate::tools::Tool::MoveDown)),
                 _ => {}
             }
+        }
+        if m.alt && m.shift && !ctrl && !term && key == Key::H {
+            return Some(Action::CallHierarchy(true));
+        }
+        if m.alt && m.shift && !ctrl && !term && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+            return Some(Action::ExpandSel(key == Key::ArrowRight));
         }
         if ctrl && m.alt && !m.shift && key == Key::N {
             return Some(Action::NewWindow);

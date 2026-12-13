@@ -256,6 +256,10 @@ impl App {
         let lines = |a: usize, b: usize| -> String { (a..b).map(|l| doc.buf.line_text(l).to_string() + "\n").collect() };
         let ours = lines(c.start + 1, c.mid);
         let theirs = lines(c.mid + 1, c.end);
+        if choice == 4 {
+            self.open_merge();
+            return;
+        }
         if choice == 3 {
             let (o, t) = (ours, theirs);
             self.open_diff(&tr("Lo mío"), &o, &tr("Lo suyo"), &t);

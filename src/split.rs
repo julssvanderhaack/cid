@@ -28,6 +28,10 @@ pub struct SplitState {
     /// El ratón está sobre un visor del panel de al lado (la vista previa, una
     /// imagen, un PDF): Ctrl+rueda es suyo, no el tamaño de la letra del editor.
     pub over: bool,
+    /// Los dos ficheros se desplazan a la vez.
+    pub lock: bool,
+    /// Cómo estaban los dos al final del último fotograma: (ids, desplazamientos).
+    lock_last: Option<((u64, u64), (f32, f32))>,
     cur: u64,
     prev: u64,
 }
@@ -134,7 +138,7 @@ impl App {
             if on {
                 p.rect_filled(Rect::from_min_size(head.left_bottom() - vec2(0.0, 2.0), vec2(head.width(), 2.0)), 0.0, t.accent);
             }
-            let name = elide(&p, name, ui_bold(s * 0.95), head.width() - 50.0);
+            let name = elide(&p, name, ui_bold(s * 0.95), head.width() - if is_active { 50.0 } else { 76.0 });
             p.text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, name, if is_active { ui_bold(s * 0.95) } else { ui_font(s * 0.95) }, if on { t.fg } else { t.muted });
             if !is_active {
                 let close = Rect::from_center_size(pos2(head.right() - 14.0, head.center().y), vec2(20.0, 20.0));
@@ -143,6 +147,15 @@ impl App {
                     self.actions.push(Action::ToggleSplit);
                 }
                 resp.on_hover_text(crate::i18n::tr("Cerrar la vista partida"));
+                if matches!(view, Split::Doc(_)) {
+                    let lr = Rect::from_center_size(pos2(head.right() - 38.0, head.center().y), vec2(20.0, 20.0));
+                    let resp = icon_button(ui, lr, Id::unique("split-lock"), Icon::Lock, lk, self.split.lock, true);
+                    if resp.clicked() {
+                        self.split.lock = !self.split.lock;
+                        self.split.lock_last = None;
+                    }
+                    resp.on_hover_text(crate::i18n::tr(if self.split.lock { "Desplazarse cada uno por su lado" } else { "Desplazarse los dos a la vez" }));
+                }
             }
         }
         ui.painter().vline(mid, full.y_range(), Stroke::new(1.0, if r.hovered() || r.dragged() { t.accent } else { t.border }));
@@ -179,6 +192,23 @@ impl App {
             _ => 0,
         };
         let mut zoomed = None;
+        // Desplazarse a la vez: lo que se ha movido uno, lo mueve el otro.
+        let lock_idx = match view {
+            Split::Doc(id) if self.split.lock => self.docs.iter().position(|d| d.id == id).filter(|&i| i != self.active),
+            _ => None,
+        };
+        if let Some(oi) = lock_idx {
+            let ids = (self.docs[self.active].id, self.docs[oi].id);
+            if let Some((last_ids, (la, lb))) = self.split.lock_last.filter(|l| l.0 == ids) {
+                let _ = last_ids;
+                let (da, db) = (self.docs[self.active].top - la, self.docs[oi].top - lb);
+                if da != 0.0 {
+                    self.docs[oi].top += da;
+                } else if db != 0.0 {
+                    self.docs[self.active].top += db;
+                }
+            }
+        }
         ui.push_id("other-pane", |ui| match view {
             Split::Preview => {
                 let Some(doc) = self.docs.get(self.active) else { return };
@@ -249,6 +279,7 @@ impl App {
                         bulb: None,
                         hints: &[],
                         rainbow: self.settings.rainbow,
+                unicode: self.settings.unicode_marks,
                         tests: &[],
                         coverage: &[],
                         theme: &lk.t,
@@ -277,6 +308,10 @@ impl App {
                 }
             }
         });
+        if let Some(oi) = lock_idx {
+            let ids = (self.docs[self.active].id, self.docs[oi].id);
+            self.split.lock_last = Some((ids, (self.docs[self.active].top, self.docs[oi].top)));
+        }
         if let Some(a) = action {
             self.actions.push(a);
         }

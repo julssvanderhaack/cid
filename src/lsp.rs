@@ -111,6 +111,10 @@ pub enum Event {
     /// El servidor pide que se apliquen unos cambios (tras ejecutar una orden).
     ApplyEdit(Vec<(PathBuf, Vec<TextEdit>)>),
     Hints(i64, Vec<Hint>),
+    /// Las funciones que hay en un sitio (para la jerarquía de llamadas), tal cual.
+    CallItems(i64, Vec<Value>),
+    /// Quién llama a una función, o a quién llama.
+    Calls(i64, Vec<Call>),
     Diagnostics(PathBuf, Vec<Diag>),
     Failed(i64),
 }
@@ -126,6 +130,20 @@ enum Req {
     Resolve,
     Exec,
     Hints,
+    Prepare,
+    /// true: quién llama; false: a quién llama.
+    Calls(bool),
+}
+
+/// Una llamada de la jerarquía: la otra función y dónde ir.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub name: String,
+    pub path: PathBuf,
+    pub line: usize,
+    pub col16: usize,
+    /// Cuántas veces.
+    pub times: usize,
 }
 
 pub struct Lsp {
@@ -298,6 +316,7 @@ impl Lsp {
                             "resolveSupport": {"properties": ["edit"]}
                         },
                         "inlayHint": {},
+                        "callHierarchy": {},
                         "publishDiagnostics": {"relatedInformation": false}
                     },
                     "workspace": {"applyEdit": true, "workspaceEdit": {"documentChanges": true}, "configuration": true}
@@ -413,6 +432,17 @@ impl Lsp {
             "textDocument/inlayHint",
             json!({"textDocument": {"uri": uri(path)}, "range": {"start": {"line": first, "character": 0}, "end": {"line": last + 1, "character": 0}}}),
         )
+    }
+
+    /// La función que hay en un sitio, para luego pedir sus llamadas.
+    pub fn prepare_calls(&mut self, path: &Path, line: usize, col16: usize) -> i64 {
+        self.ask(Req::Prepare, "textDocument/prepareCallHierarchy", path, line, col16, None)
+    }
+
+    /// Quién llama a `item` (incoming) o a quién llama (outgoing).
+    pub fn calls(&mut self, item: &Value, incoming: bool) -> i64 {
+        let method = if incoming { "callHierarchy/incomingCalls" } else { "callHierarchy/outgoingCalls" };
+        self.request(Req::Calls(incoming), method, json!({"item": item}))
     }
 
     pub fn rename(&mut self, path: &Path, line: usize, col16: usize, new_name: &str) -> i64 {
@@ -546,6 +576,33 @@ impl Lsp {
                     }
                 }
                 Req::Exec => {}
+                Req::Prepare => out.push(Event::CallItems(id, result.as_array().cloned().unwrap_or_default())),
+                Req::Calls(incoming) => {
+                    let list = result
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|c| {
+                                    let item = if incoming { &c["from"] } else { &c["to"] };
+                                    let ranges = c["fromRanges"].as_array().map(|r| r.len()).unwrap_or(0);
+                                    // Quien llama: al sitio de la llamada; a quien se llama: a su definición.
+                                    let (u, at) = match c["fromRanges"].get(0) {
+                                        Some(r) if incoming => (item["uri"].as_str()?, pos(&r["start"])),
+                                        _ => (item["uri"].as_str()?, pos(&item["selectionRange"]["start"])),
+                                    };
+                                    Some(Call {
+                                        name: item["name"].as_str().unwrap_or("").to_string(),
+                                        path: path_of(u)?,
+                                        line: at.0,
+                                        col16: at.1,
+                                        times: ranges.max(1),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.push(Event::Calls(id, list));
+                }
                 Req::Hints => {
                     let list = result
                         .as_array()

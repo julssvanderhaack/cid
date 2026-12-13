@@ -188,6 +188,19 @@ impl App {
 
     /// Las pistas de tipos de cada línea del documento activo, ya juntas: (línea, texto).
     pub fn eol_hints(&self) -> Vec<(usize, String)> {
+        let mut out = self.type_hints();
+        out.sort_by_key(|h| h.0);
+        // Y cuántas veces se usa cada función.
+        for (line, label) in self.ref_marks() {
+            match out.binary_search_by_key(&line, |h| h.0) {
+                Ok(i) => out[i].1 = format!("{label}  ·  {}", out[i].1),
+                Err(i) => out.insert(i, (line, label)),
+            }
+        }
+        out
+    }
+
+    fn type_hints(&self) -> Vec<(usize, String)> {
         let Some(doc) = self.doc() else { return vec![] };
         let Some((d, v, list)) = &self.code.hints else { return vec![] };
         if *d != doc.id || *v != doc.buf.version() || !self.settings.inlay_hints {

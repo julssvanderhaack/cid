@@ -8,7 +8,7 @@ depuración), vista previa de Markdown y HTML, sesiones SSH y unas **notas con
 formato al estilo de OneNote** con su agenda. En español y en inglés, con
 temas propios y todos los de Omarchy.
 
-Lo nuevo de cada versión está en [CHANGELOG.md](CHANGELOG.md).
+Lo nuevo de cada versión está en [CHANGELOG.md](CHANGELOG.md), y una guía con capturas de lo último, en [docs/guia.md](docs/guia.md).
 
 ![El editor: pestañas por tipo de fichero, explorador, marcas de git, cabecera fija, minimapa y la terminal](docs/capturas/editor.png)
 
@@ -268,7 +268,12 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Vista partida** (`Ctrl+\` o su botón): otro fichero al lado, o la vista
   previa junto al Markdown / HTML, que va a la parte donde está el cursor
   (se quita en Ajustes). Un clic en un lado le da el teclado; la raya del
-  medio se arrastra.
+  medio se arrastra. El candado de su cabecera hace que los dos ficheros se
+  desplacen a la vez.
+- **Disposiciones con nombre** (menú de Cid → Disposiciones): qué paneles se
+  ven y de qué tamaño, guardado con un nombre para volver a ello.
+- **Procesos de Cid** (menú de Cid): lo que ha lanzado Cid, con procesador y
+  memoria, y un botón para pararlo.
 - **Comparador**, con los colores de la
   sintaxis como en el editor: lado a lado o unificado,
   las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
@@ -400,6 +405,12 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   marcas en la barra de desplazamiento.
 - **Ruta y símbolos** sobre el editor, y **cabecera fija** con la función o el
   bloque donde está el cursor.
+- **Partes de palabra** (`Ctrl+Alt+←/→`): para en cada parte de `camelCase` y
+  `snake_case`.
+- **Desplazarse con el botón del medio**: clic con la rueda y el texto corre
+  hacia el ratón.
+- **Jerarquía de llamadas**: quién llama a una función (`Shift+Alt+H`) y a qué
+  llama, y «N referencias» al final de la línea de cada función.
 
 ### Editar
 
@@ -410,6 +421,11 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   selector que cambia el texto.
 - **Emmet** en HTML y CSS con `Tab` (`ul>li.item*3`, `m10`, `!`…).
 - **Macros**: grabar con `Ctrl+Shift+R` y repetir con `Ctrl+Shift+Y`.
+- **Ampliar / reducir la selección** (`Shift+Alt+→/←`): palabra, comillas,
+  paréntesis, línea, párrafo, todo.
+- **Caracteres invisibles o que engañan** (anchura cero, dirección, letras
+  cirílicas que parecen latinas) marcados en un recuadro.
+- **Lenguaje adivinado** al pegar en un documento nuevo.
 - **Corrector ortográfico**, dentro de Cid (sin `hunspell`): en los textos
   todo y en el código solo los comentarios. El clic derecho da sugerencias y
   «Añadir al diccionario» (`~/.config/cid/palabras.dic`). Trae el español y
@@ -421,7 +437,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Marcas en el margen** (verde lo nuevo, azul lo cambiado, rojo lo borrado);
   al pulsarlas se ve el cambio y se puede revertir.
 - **Autor de la línea** (blame) en gris al final de la línea del cursor.
-- **Conflictos**: botones «Aceptar la mía / la suya / Ambas / Comparar».
+- **Conflictos**: botones «Aceptar la mía / la suya / Ambas / Comparar /
+  Fusionar…»; «Fusionar…» abre lo mío, la base y lo suyo lado a lado.
+- **Línea de tiempo** de un fichero: historial local y commits juntos.
 
 ### Compilar, ejecutar y depurar
 
@@ -733,6 +751,9 @@ entrada, no en la línea de órdenes. Opcionales: `"color"` (`"#rrggbb"`) y
 | Sangrar / quitar sangría | `Tab` / `Shift+Tab` |
 | Barra lateral; explorador, pestañas, navegar | `Ctrl+B`; `Ctrl+Shift+E`, `Ctrl+Shift+T`, `Ctrl+Shift+N` |
 | Otro cursor | `Alt+clic`, `Ctrl+Alt+↑/↓` |
+| Por partes de palabra | `Ctrl+Alt+←/→` |
+| Ampliar / reducir la selección | `Shift+Alt+→` / `Shift+Alt+←` |
+| Quién llama a esto | `Shift+Alt+H` |
 | Ajustar las líneas largas | `Alt+Z` |
 | Vista previa (Markdown, HTML) | `Ctrl+Shift+V` |
 | Pegar del historial de lo copiado | `Ctrl+Alt+V` |
@@ -818,7 +839,14 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/fileicons.rs` | Los iconos del explorador, por tipo de fichero |
 | `src/fonts.rs` | Las tipografías propias y las del sistema |
 | `src/code.rs`, `src/index.rs` | Ir a la definición, usos, renombrar, errores; el índice del proyecto |
-| `src/psearch.rs` | Buscar en todo el proyecto |
+| `src/psearch.rs` | Buscar en todo el proyecto (y los resultados en una pestaña) |
+| `src/lens.rs` | «N referencias» y la jerarquía de llamadas |
+| `src/merge.rs` | Fusionar los conflictos a tres bandas |
+| `src/procview.rs` | Los procesos de Cid |
+| `src/layouts.rs` | Las disposiciones con nombre |
+| `src/unimark.rs` | Los caracteres invisibles o que engañan |
+| `src/langguess.rs` | Adivinar el lenguaje de lo pegado |
+| `src/perfgate.rs` | Las pruebas de rendimiento |
 | `src/split.rs` | La vista partida |
 | `src/diff.rs` | El comparador de textos |
 | `src/git.rs` | El panel de git |

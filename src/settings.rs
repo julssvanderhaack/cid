@@ -61,6 +61,10 @@ pub struct Settings {
     pub inlay_hints: bool,
     /// Cada pareja de paréntesis de un color.
     pub rainbow: bool,
+    /// Marcar los caracteres invisibles, los de dirección y las letras que engañan.
+    pub unicode_marks: bool,
+    /// «N referencias» al final de la línea de cada función (servidor de lenguaje).
+    pub ref_counts: bool,
     /// La vista previa al lado va a la parte donde está el cursor.
     pub preview_follow: bool,
     /// El tamaño de la vista previa (1: el normal); el último elegido es
@@ -105,6 +109,8 @@ pub struct Settings {
     pub agent_active: String,
     /// Las conexiones remotas (ssh).
     pub remotes: Vec<crate::remote::RemoteConn>,
+    /// Las disposiciones de los paneles guardadas con nombre.
+    pub layouts: Vec<crate::layouts::Layout>,
     /// Los atajos cambiados: nombre de la orden → «Ctrl+Shift+K» ("" = ninguno).
     pub keys: std::collections::BTreeMap<String, String>,
     /// El corrector ortográfico y su diccionario.
@@ -183,6 +189,8 @@ impl Default for Settings {
             inline_blame: false,
             inlay_hints: true,
             rainbow: true,
+            unicode_marks: true,
+            ref_counts: true,
             preview_follow: true,
             preview_zoom: 1.0,
             note_zoom: 1.0,
@@ -208,6 +216,7 @@ impl Default for Settings {
             agent_width: 420.0,
             agent_active: String::new(),
             remotes: Vec::new(),
+            layouts: Vec::new(),
             keys: Default::default(),
             spell_check: false,
             spell_lang: crate::spell::lang_default(),

@@ -35,7 +35,37 @@ pub enum Role {
     Tool,
     Info,
     Error,
+    /// Lo que razona antes de contestar (se enseña plegado).
+    Thinking,
 }
+
+/// Una tarea de la lista de Claude (TodoWrite).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Todo {
+    pub text: String,
+    /// «pending», «in_progress» o «completed».
+    pub status: String,
+    /// Lo que está haciendo, mientras la hace («Compilando…»).
+    pub active: String,
+}
+
+/// La lista de tareas de una llamada a TodoWrite.
+pub(crate) fn parse_todos(input: &Value) -> Vec<Todo> {
+    input["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| Todo {
+            text: t["content"].as_str().unwrap_or("").to_string(),
+            status: t["status"].as_str().unwrap_or("pending").to_string(),
+            active: t["activeForm"].as_str().unwrap_or("").to_string(),
+        })
+        .filter(|t| !t.text.is_empty())
+        .collect()
+}
+
+/// Lo que se le dice a la CLI para lanzarla: modelo, permisos, programa y esfuerzo.
+pub(crate) type Key = (String, String, String, String);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Msg {
@@ -186,7 +216,7 @@ enum AskAct {
 struct Proc {
     child: Arc<Mutex<Option<Child>>>,
     stdin: ChildStdin,
-    key: (String, String, String),
+    pub(crate) key: Key,
 }
 
 /// Una pregunta aparte (`/btw`): se contesta con una copia de la
@@ -277,7 +307,40 @@ pub struct AgentState {
     /// El cambio que se está revisando en su pestaña (ver `review.rs`).
     pub review: Option<crate::review::Review>,
     /// Una herramienta ha acabado: lo que haya escrito se lee ya.
-    touched: bool,
+    pub(crate) touched: bool,
+    /// Las órdenes «/» de la CLI y sus habilidades (del evento init).
+    pub(crate) slash: Vec<String>,
+    /// La lista de tareas de Claude y si se ve entera.
+    pub(crate) todos: Vec<Todo>,
+    pub(crate) todos_open: bool,
+    /// El contexto usado (tokens, máximo y %), según la CLI.
+    pub(crate) ctx_used: u64,
+    pub(crate) ctx_max: u64,
+    pub(crate) ctx_pct: f64,
+    ctx_n: u64,
+    /// Desde cuándo trabaja en este turno y qué está haciendo.
+    pub(crate) turn_t0: Option<Instant>,
+    pub(crate) activity: String,
+    /// El modo en que dice la CLI que está (cambia sola al aprobar un plan).
+    pub(crate) mode_live: Option<String>,
+    /// Los razonamientos desplegados (por mensaje).
+    pub(crate) think_open: std::collections::HashSet<usize>,
+    /// Lo escrito antes (↑/↓), por dónde se va y lo que había en la caja.
+    pub(crate) sent: Vec<String>,
+    pub(crate) sent_loaded: bool,
+    pub(crate) hist_i: Option<usize>,
+    pub(crate) hist_draft: String,
+    /// El menú de «/» y «@»: la fila elegida, y el texto con que se cerró (Esc).
+    pub(crate) comp_sel: usize,
+    pub(crate) comp_closed: Option<String>,
+    /// Lo último buscado para el menú («/cl», «@mai») y lo que salió.
+    pub(crate) comp_cache: Option<(String, Vec<(String, String, String)>)>,
+    /// Los ficheros del proyecto, para «@».
+    pub(crate) files: Option<Vec<String>>,
+    /// «!orden» en marcha: lo que devuelve (orden, salida).
+    pub(crate) shell_rx: Option<Receiver<(String, String)>>,
+    /// La última instrucción, fija arriba, se ve entera (se ha pulsado «Mostrar más»).
+    pub(crate) pin_open: bool,
 }
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
@@ -438,11 +501,12 @@ fn list_history(root: &Path) -> Vec<Conv> {
     out
 }
 
-fn load_conversation(root: &Path, id: &str) -> (Vec<Msg>, Vec<Change>) {
-    let Some(dir) = project_dir(root) else { return (vec![], vec![]) };
-    let Ok(f) = std::fs::File::open(dir.join(format!("{id}.jsonl"))) else { return (vec![], vec![]) };
+fn load_conversation(root: &Path, id: &str) -> (Vec<Msg>, Vec<Change>, Vec<Todo>) {
+    let Some(dir) = project_dir(root) else { return (vec![], vec![], vec![]) };
+    let Ok(f) = std::fs::File::open(dir.join(format!("{id}.jsonl"))) else { return (vec![], vec![], vec![]) };
     let mut msgs: Vec<Msg> = Vec::new();
     let mut changes: Vec<Change> = Vec::new();
+    let mut todos: Vec<Todo> = Vec::new();
     for line in BufReader::new(f).lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         // Lo que cambió Claude, si la CLI guardó cómo estaba el fichero.
@@ -468,7 +532,19 @@ fn load_conversation(root: &Path, id: &str) -> (Vec<Msg>, Vec<Change>) {
                                 msgs.push(Msg { role: Role::Assistant, text: t, streaming: false });
                             }
                         }
-                        Some("tool_use") => msgs.push(Msg { role: Role::Tool, text: tool_summary(b), streaming: false }),
+                        Some("tool_use") => {
+                            if b["name"] == "TodoWrite" {
+                                todos = parse_todos(&b["input"]);
+                            } else {
+                                msgs.push(Msg { role: Role::Tool, text: tool_summary(b), streaming: false })
+                            }
+                        }
+                        Some("thinking") => {
+                            let t = b["thinking"].as_str().unwrap_or("").trim().to_string();
+                            if !t.is_empty() {
+                                msgs.push(Msg { role: Role::Thinking, text: t, streaming: false });
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -476,7 +552,7 @@ fn load_conversation(root: &Path, id: &str) -> (Vec<Msg>, Vec<Change>) {
             _ => {}
         }
     }
-    (msgs, changes)
+    (msgs, changes, todos)
 }
 
 /// «Edit src/main.rs», «Bash cargo build»…
@@ -669,7 +745,7 @@ impl AgentState {
     }
 
     /// Una línea de JSON a la CLI.
-    fn write_line(&mut self, v: &Value) -> bool {
+    pub(crate) fn write_line(&mut self, v: &Value) -> bool {
         let Some(p) = &mut self.proc else { return false };
         let mut line = v.to_string();
         line.push('\n');
@@ -746,6 +822,8 @@ impl AgentState {
             }
         }
         self.started = None;
+        self.turn_t0 = None;
+        self.activity.clear();
         self.rx = None;
         self.ask = None;
         self.running = false;
@@ -801,14 +879,61 @@ impl AgentState {
                 if let Some(m) = v["model"].as_str() {
                     self.model_seen = m.to_string();
                 }
+                let mut slash: Vec<String> = v["slash_commands"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).filter(|c| !c.starts_with('_')).map(str::to_string).collect();
+                slash.dedup();
+                if !slash.is_empty() {
+                    self.slash = slash;
+                }
+                if let Some(m) = v["permissionMode"].as_str() {
+                    self.mode_live = Some(m.to_string());
+                }
+            }
+            // El modo (al aprobar un plan, la CLI sale de él) y si está compactando.
+            Some("system") if v["subtype"] == "status" => {
+                if let Some(m) = v["permissionMode"].as_str() {
+                    self.mode_live = Some(m.to_string());
+                }
+                if v["status"] == "compacting" {
+                    self.activity = tr("Compactando la conversación").into_owned();
+                }
             }
             Some("stream_event") => {
                 let e = &v["event"];
+                if e["type"] == "content_block_start" && e["content_block"]["type"] == "thinking" {
+                    for m in &mut self.msgs {
+                        m.streaming = false;
+                    }
+                    self.msgs.push(Msg { role: Role::Thinking, text: String::new(), streaming: true });
+                    self.activity.clear();
+                }
+                if e["type"] == "content_block_delta" && e["delta"]["type"] == "thinking_delta" {
+                    if let (Some(t), Some(m)) = (e["delta"]["thinking"].as_str(), self.msgs.last_mut()) {
+                        if m.role == Role::Thinking && m.streaming {
+                            m.text.push_str(t);
+                        }
+                    }
+                }
                 if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
                     if let Some(t) = e["delta"]["text"].as_str() {
+                        if self.msgs.last().is_some_and(|m| m.role == Role::Thinking) {
+                            if let Some(m) = self.msgs.last_mut() {
+                                m.streaming = false;
+                            }
+                        }
                         self.got_delta = true;
+                        self.activity.clear();
                         self.push_text(t);
                     }
+                }
+            }
+            // Lo que contesta la CLI a lo que se le pide (el contexto usado).
+            Some("control_response") => {
+                let r = &v["response"];
+                if r["subtype"] == "success" && r["request_id"].as_str().is_some_and(|id| id.starts_with("cid-ctx")) {
+                    let c = &r["response"];
+                    self.ctx_used = c["totalTokens"].as_u64().unwrap_or(self.ctx_used);
+                    self.ctx_max = c["maxTokens"].as_u64().unwrap_or(self.ctx_max);
+                    self.ctx_pct = c["percentage"].as_f64().unwrap_or(if self.ctx_max > 0 { self.ctx_used as f64 * 100.0 / self.ctx_max as f64 } else { 0.0 });
                 }
             }
             Some("assistant") => {
@@ -819,7 +944,14 @@ impl AgentState {
                             self.push_text(t);
                         }
                         Some("tool_use") => {
-                            self.msgs.push(Msg { role: Role::Tool, text: tool_summary(b), streaming: false });
+                            let summary = tool_summary(b);
+                            self.activity = summary.clone();
+                            if b["name"] == "TodoWrite" {
+                                self.todos = parse_todos(&b["input"]);
+                                self.todos_open = true;
+                            } else {
+                                self.msgs.push(Msg { role: Role::Tool, text: summary, streaming: false });
+                            }
                             if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
                                 if crate::review::reviewable(name) {
                                     self.tools.insert(id.to_string(), (name.to_string(), b["input"].clone()));
@@ -951,6 +1083,11 @@ impl AgentState {
                 // (o, si queda algo en la cola, empieza otro con eso).
                 self.turn_done = self.queued.is_empty();
                 self.ask = None;
+                self.activity.clear();
+                // Cuánto contexto queda: se le pregunta a la CLI.
+                self.ctx_n += 1;
+                let id = format!("cid-ctx-{}", self.ctx_n);
+                self.write_line(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "get_context_usage", "detail": "summary"}}));
             }
             _ => {}
         }
@@ -1024,6 +1161,7 @@ impl App {
         if want != self.agent.cur {
             self.switch_agent(&want);
         }
+        self.agent_shell_tick();
         let a = &mut self.agent;
         if let Some(b) = &mut a.btw {
             if let Some(r) = b.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -1072,6 +1210,7 @@ impl App {
             a.rx = Some(rx);
             if turn_done {
                 a.running = false;
+                a.turn_t0 = None;
             }
         } else {
             // La CLI se ha ido (o no llegó a arrancar).
@@ -1088,10 +1227,12 @@ impl App {
             }
             a.req = None;
             a.started = None;
+            a.turn_t0 = None;
         }
         if let Some((q, r)) = reply {
             self.got_reply(q, r);
         }
+        self.sync_agent_mode();
         if turn_done || !keep {
             // Lo que Claude haya cambiado se vuelve a leer (files_tick), y la lista de conversaciones.
             self.refresh_history();
@@ -1305,6 +1446,10 @@ impl App {
         let a = &mut self.agent;
         a.msgs.clear();
         a.changes.clear();
+        a.todos.clear();
+        a.think_open.clear();
+        a.ctx_used = 0;
+        a.ctx_pct = 0.0;
         a.undo_ask = None;
         a.note_next = None;
         a.sel.clear();
@@ -1323,8 +1468,9 @@ impl App {
                 (s.msgs, s.turns, s.cost)
             }
             None => {
-                let (m, ch) = load_conversation(&self.root, &id);
+                let (m, ch, todos) = load_conversation(&self.root, &id);
                 self.agent.changes = ch;
+                self.agent.todos = todos;
                 (m, vec![], 0.0)
             }
         };
@@ -1332,6 +1478,13 @@ impl App {
         if a.other().is_some() {
             a.changes.clear();
         }
+        if a.other().is_some() {
+            a.todos.clear();
+        }
+        a.todos_open = false;
+        a.think_open.clear();
+        a.ctx_used = 0;
+        a.ctx_pct = 0.0;
         a.undo_ask = None;
         a.note_next = None;
         a.msgs = msgs;
@@ -1520,7 +1673,7 @@ impl App {
     }
 
     /// Lanza la CLI, que se queda leyendo mensajes por su entrada.
-    fn start_agent(&mut self, key: &(String, String, String), ctx: &egui::Context) -> bool {
+    fn start_agent(&mut self, key: &Key, ctx: &egui::Context) -> bool {
         let Some(cli) = find_cli(&key.2) else {
             self.agent.msgs.push(Msg { role: Role::Error, text: tr("No se encuentra Claude Code: instálalo (o la extensión de VS Code) o indica el programa en Ajustes → Modelos de IA").into_owned(), streaming: false });
             return false;
@@ -1532,6 +1685,12 @@ impl App {
         if !key.0.is_empty() {
             cmd.args(["--model", &key.0]);
         }
+        if !key.3.is_empty() {
+            cmd.args(["--effort", &key.3]);
+        }
+        // Que se vea lo que razona (resumido), y su lista de tareas.
+        cmd.args(["--settings", r#"{"showThinkingSummaries":true}"#]);
+        cmd.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
         if let Some(s) = &self.agent.session {
             cmd.args(["--resume", s]);
         }
@@ -1592,9 +1751,19 @@ impl App {
         if claude {
             if let Some(q) = btw_question(&text) {
                 self.agent.input.clear();
+                self.remember_prompt(&text);
                 self.ask_btw(q, ctx);
                 return;
             }
+            // Las órdenes de Cid («/clear», «/model»…) y «!orden».
+            if self.agent_local_command(&text, ctx) {
+                self.remember_prompt(&text);
+                self.agent.input.clear();
+                return;
+            }
+        }
+        if !text.is_empty() {
+            self.remember_prompt(&text);
         }
         // Con Claude se puede escribir mientras trabaja (se le añade al turno);
         // los demás agentes contestan de una vez.
@@ -1686,7 +1855,7 @@ impl App {
         // La CLI sigue viva de un mensaje al siguiente; si han cambiado el
         // modelo, los permisos o el programa, se vuelve a lanzar (y retoma
         // la conversación).
-        let key = (self.settings.agent_model.clone(), self.settings.agent_permission.clone(), self.settings.agent_cli.trim().to_string());
+        let key = self.agent_key();
         if !busy && self.agent.proc.as_ref().is_some_and(|p| p.key != key) {
             self.agent.kill();
         }
@@ -1715,6 +1884,48 @@ impl App {
         a.running = true;
         a.turn_done = false;
         a.got_delta = false;
+        a.turn_t0 = Some(Instant::now());
+        a.activity.clear();
+    }
+
+    /// Con qué se lanza la CLI: si cambia (salvo el modo, que se le dice en
+    /// marcha), se vuelve a lanzar retomando la conversación.
+    pub(crate) fn agent_key(&self) -> Key {
+        (self.settings.agent_model.clone(), self.settings.agent_permission.clone(), self.settings.agent_cli.trim().to_string(), self.settings.agent_effort.clone())
+    }
+
+    /// Cambia el modo de permisos: a la CLI en marcha se le dice sin pararla.
+    pub fn set_agent_mode(&mut self, mode: &str) {
+        if self.settings.agent_permission != mode {
+            self.settings.agent_permission = mode.to_string();
+            self.settings.save();
+        }
+        let a = &mut self.agent;
+        a.mode_live = None;
+        if a.proc.as_ref().is_some_and(|p| p.key.1 != mode) {
+            a.ctx_n += 1;
+            let id = format!("cid-mode-{}", a.ctx_n);
+            if a.write_line(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "set_permission_mode", "mode": mode}})) {
+                if let Some(p) = &mut a.proc {
+                    p.key.1 = mode.to_string();
+                }
+            }
+        }
+    }
+
+    /// El modo en que se ha puesto la CLI sola (al aprobar un plan) pasa a Ajustes.
+    fn sync_agent_mode(&mut self) {
+        let Some(m) = self.agent.mode_live.take() else { return };
+        if !["default", "acceptEdits", "plan", "bypassPermissions"].contains(&m.as_str()) {
+            return;
+        }
+        if let Some(p) = &mut self.agent.proc {
+            p.key.1 = m.clone();
+        }
+        if self.settings.agent_permission != m {
+            self.settings.agent_permission = m;
+            self.settings.save();
+        }
     }
 
     /// La barra lateral de la derecha.
@@ -1799,13 +2010,22 @@ impl App {
         let pad = 8.0;
         let min_h = (s * 6.0).round();
         let max_h = (body.height() * 0.45).max(min_h);
-        let input_h = (self.agent.input_h + pad * 2.0).clamp(min_h, max_h).min((body.height() - 34.0 - 80.0).max(s * 3.0)).round();
-        let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - 34.0), pos2(body.right() - 10.0, body.bottom() - 34.0));
+        // Debajo de la caja, una fila (contexto y enviar) y, con Claude, otra
+        // (modo, esfuerzo y contexto usado).
+        let foot = 34.0 + if claude { (s * 1.7).round() + 4.0 } else { 0.0 };
+        let input_h = (self.agent.input_h + pad * 2.0).clamp(min_h, max_h).min((body.height() - foot - 80.0).max(s * 3.0)).round();
+        let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - foot), pos2(body.right() - 10.0, body.bottom() - foot));
         // Encima, los ficheros adjuntos (soltados en el panel).
         let chips_h = if self.agent.attached.is_empty() && self.agent.pasted.is_empty() && self.agent.snippets.is_empty() && self.agent.changes.is_empty() { 0.0 } else { (s * 2.1).round() };
         let chips = Rect::from_min_max(pos2(input.left(), input.top() - chips_h), pos2(input.right(), input.top() - 4.0));
-        let list = Rect::from_min_max(body.min, pos2(body.right(), chips.top() - 8.0));
+        // Y encima de ellos, la lista de tareas de Claude.
+        let todos_h = if claude { self.todos_height(s).min((body.height() - foot - input_h - chips_h - 120.0).max(0.0)) } else { 0.0 };
+        let todos = Rect::from_min_max(pos2(input.left(), chips.top() - if todos_h > 0.0 { todos_h + 6.0 } else { 0.0 }), pos2(input.right(), chips.top() - if todos_h > 0.0 { 6.0 } else { 0.0 }));
+        let list = Rect::from_min_max(body.min, pos2(body.right(), todos.top() - 8.0));
         self.agent_messages(ui, list, lk);
+        if todos_h > (s * 1.55).round() {
+            self.agent_todos(ui, todos, lk);
+        }
         if chips_h > 0.0 {
             self.agent_chips(ui, chips, lk);
         }
@@ -1839,10 +2059,59 @@ impl App {
                 child.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::PasteImage(_))));
             }
         }
-        let send = has_focus && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        // Con Claude: el menú de «/» y «@», lo escrito antes (↑/↓), el modo
+        // (Shift+Tab) y parar (Esc). Las teclas se cogen antes que la caja.
+        use crate::agentbox::take_key;
+        let ectx = ui.ctx().clone();
+        let comp = if has_focus && claude {
+            let cur = crate::agentbox::cursor_of(&ectx, id, &self.agent.input);
+            self.agent_completion(cur)
+        } else {
+            None
+        };
+        let mut pick: Option<(usize, bool)> = None;
+        if has_focus && claude && take_key(&child, egui::Key::Tab, true) {
+            self.cycle_agent_mode();
+        }
+        if let Some(c) = &comp {
+            let n = c.items.len();
+            let sel = self.agent.comp_sel.min(n - 1);
+            if take_key(&child, egui::Key::ArrowDown, false) {
+                self.agent.comp_sel = (sel + 1) % n;
+            } else if take_key(&child, egui::Key::ArrowUp, false) {
+                self.agent.comp_sel = (sel + n - 1) % n;
+            } else if take_key(&child, egui::Key::Tab, false) {
+                pick = Some((sel, false));
+            } else if take_key(&child, egui::Key::Enter, false) {
+                pick = Some((sel, true));
+            } else if take_key(&child, egui::Key::Escape, false) {
+                self.agent.comp_closed = Some(self.agent.input.clone());
+            }
+        } else if has_focus && claude {
+            // Sin menú, Tab no hace nada (ni mete un tabulador).
+            take_key(&child, egui::Key::Tab, false);
+            let browsing = self.agent.hist_i.is_some();
+            if (self.agent.input.trim().is_empty() || browsing) && child.input(|i| i.key_pressed(egui::Key::ArrowUp) && i.modifiers.is_none()) && self.prompt_history(true, &ectx, id) {
+                take_key(&child, egui::Key::ArrowUp, false);
+            } else if browsing && child.input(|i| i.key_pressed(egui::Key::ArrowDown) && i.modifiers.is_none()) && self.prompt_history(false, &ectx, id) {
+                take_key(&child, egui::Key::ArrowDown, false);
+            }
+            if self.agent.running && take_key(&child, egui::Key::Escape, false) {
+                self.stop_agent();
+            }
+        }
+        if let Some(k) = comp.as_ref().and_then(|c| self.completion_ui(ui, input, c, lk)) {
+            pick = Some((k, true));
+        }
+        // Enter envía; con Shift, otra línea (eso lo hace la caja).
+        let send = has_focus && pick.is_none() && take_key(&child, egui::Key::Enter, false);
+        if let (Some((k, run)), Some(c)) = (pick, &comp) {
+            self.apply_completion(c, k, run, &ectx, id);
+            self.agent.focus_input = true;
+        }
         let hint = match (self.agent.other().map(|d| d.nombre.clone()), self.agent.running) {
             (None, true) => tr("Añade o aclara algo mientras trabaja (Enter), o /btw para una pregunta aparte"),
-            (None, false) => tr("Pregunta o pide algo a Claude (Enter envía, Shift+Enter: otra línea)"),
+            (None, false) => tr("Pregunta o pide algo a Claude: / órdenes, @ ficheros, ! una orden (Enter envía, Shift+Enter: otra línea)"),
             (Some(n), true) => tr(&format!("{n} está buscando…")).into_owned().into(),
             (Some(n), false) => tr(&format!("Pregunta a {n} (Enter envía, Shift+Enter: otra línea)")).into_owned().into(),
         };
@@ -1856,9 +2125,16 @@ impl App {
                     .font(egui::FontId::new(s, egui::FontFamily::Proportional))
                     .desired_width(w)
                     .desired_rows(2)
+                    // Con Claude, Tab es del menú y Shift+Tab del modo: no pasa al siguiente control.
+                    .lock_focus(claude)
                     .frame(egui::Frame::new()),
             );
         });
+        // Con el menú abierto o Claude trabajando, Esc es de aquí (cierra el
+        // menú o le para): que egui no le quite el teclado a la caja.
+        if has_focus && claude && (comp.is_some() || self.agent.running) {
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+        }
         // Lo que mide el texto: con eso se da el alto a la caja en el próximo fotograma.
         let text_h = out.content_size.y;
         if (text_h - self.agent.input_h).abs() > 0.5 {
@@ -1874,7 +2150,11 @@ impl App {
             self.send_to_agent(&ctx);
         }
         // Debajo: el contexto y enviar / parar.
-        let row = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, body.bottom() - 4.0));
+        let row = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, input.bottom() + 30.0));
+        if claude {
+            let row2 = Rect::from_min_max(pos2(row.left(), row.bottom() + 4.0), pos2(row.right(), body.bottom() - 4.0));
+            self.agent_status_row(ui, row2, lk);
+        }
         let mut ctxv = self.settings.agent_context;
         // A Claude se le dice el fichero; a los demás, lo elegido en él.
         let ctx_label = if !claude {
@@ -2028,10 +2308,19 @@ impl App {
             }
             return;
         }
-        let waiting = match self.agent.started {
-            Some(t0) if self.agent.other().is_some() => format!("{} {} s", tr("Consultando…"), t0.elapsed().as_secs()),
+        // Lo que está haciendo y cuánto lleva en este turno.
+        let waiting = match (self.agent.started, self.agent.turn_t0) {
+            (Some(t0), _) if self.agent.other().is_some() => format!("{} {} s", tr("Consultando…"), t0.elapsed().as_secs()),
+            (_, Some(t0)) => {
+                let doing = if self.agent.activity.is_empty() { tr("Pensando…").into_owned() } else { format!("{}…", self.agent.activity.replace(&format!("{}/", self.root.display()), "")) };
+                format!("{doing}  ·  {}", crate::agentbox::elapsed(t0.elapsed().as_secs()))
+            }
             _ => tr("Pensando…").into_owned(),
         };
+        let mut think_toggle: Option<usize> = None;
+        // La última instrucción: si se va de la vista, queda fija arriba.
+        let last_user = self.agent.msgs.iter().rposition(|m| m.role == Role::User);
+        let mut last_user_rect: Option<Rect> = None;
         let mono = egui::FontId::new(self.settings.font_size * 0.92, egui::FontFamily::Monospace);
         let prop = egui::FontId::new(s, egui::FontFamily::Proportional);
         // Las respuestas se leen como Markdown solo cuando cambian.
@@ -2078,10 +2367,13 @@ impl App {
                 match m.role {
                     Role::User => {
                         // Lo de uno, del color de la carpeta elegida en las notas: se distingue del fondo.
-                        egui::Frame::new().fill(alpha(t.accent, 0.14)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                        let fr = egui::Frame::new().fill(alpha(t.accent, 0.14)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             sel_label(ui, &m.text, prop.clone(), t.fg, &mut pieces, sel, sel_col);
                         });
+                        if last_user == Some(i) {
+                            last_user_rect = Some(fr.response.rect);
+                        }
                         if undo_from.iter().any(|&k| k >= i) {
                             let small = egui::FontId::new(s * 0.85, egui::FontFamily::Proportional);
                             if undo_ask == Some(i) {
@@ -2119,7 +2411,9 @@ impl App {
                             }
                         }
                         if m.streaming {
-                            ui.label(egui::RichText::new("▍").color(color));
+                            // El cursor de lo que va llegando (pintado: no todas las fuentes traen «▍»).
+                            let (cr, _) = ui.allocate_exact_size(vec2((s * 0.45).round(), s), egui::Sense::hover());
+                            ui.painter().rect_filled(cr, 1.0, color);
                         }
                     }
                     Role::Tool => {
@@ -2127,6 +2421,32 @@ impl App {
                     }
                     Role::Info => sel_label(ui, &m.text, prop.clone(), t.muted, &mut pieces, sel, sel_col),
                     Role::Error => sel_label(ui, &m.text, prop.clone(), t.red, &mut pieces, sel, sel_col),
+                    // Lo que razona: plegado, se abre pulsando.
+                    Role::Thinking => {
+                        if m.text.trim().is_empty() && !m.streaming {
+                            continue;
+                        }
+                        let open = self.agent.think_open.contains(&i);
+                        let small = egui::FontId::new(s * 0.88, egui::FontFamily::Proportional);
+                        let head_col = if m.streaming { color } else { t.muted };
+                        let head = ui.painter().layout_no_wrap(if m.streaming { tr("Pensando…") } else { tr("Razonamiento") }.into_owned(), small.clone(), head_col);
+                        let (hr, r) = ui.allocate_exact_size(vec2(16.0 + head.size().x, head.size().y), egui::Sense::click());
+                        let icon = if open { crate::widgets::Icon::ChevronDown } else { crate::widgets::Icon::ChevronRight };
+                        crate::widgets::draw_icon(ui.painter(), Rect::from_center_size(pos2(hr.left() + 5.0, hr.center().y + 1.0), vec2(7.0, 7.0)), icon, head_col, head_col);
+                        ui.painter().galley(pos2(hr.left() + 16.0, hr.top()), head, head_col);
+                        if r.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r.clicked() {
+                            think_toggle = Some(i);
+                        }
+                        if open && !m.text.trim().is_empty() {
+                            egui::Frame::new().fill(mix(t.surface, t.bg, 0.5)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                sel_label(ui, m.text.trim(), small, t.muted, &mut pieces, sel, sel_col);
+                            });
+                        }
+                    }
                 }
             }
             // Lo que Claude pide antes de seguir, al final de la conversación.
@@ -2198,7 +2518,7 @@ impl App {
                     }
                 });
                 ask_rect = Some(asked.response.rect);
-            } else if running && !msgs.last().is_some_and(|m| m.streaming) {
+            } else if running && !msgs.last().is_some_and(|m| m.streaming && m.role == Role::Assistant) {
                 ui.label(egui::RichText::new(&waiting).italics().color(color));
             }
             // Lo escrito mientras trabaja: atenuado, hasta que lo coja.
@@ -2241,12 +2561,69 @@ impl App {
         if btw_close {
             self.agent.btw = None;
         }
+        // La última instrucción dada, fija arriba mientras su mensaje queda
+        // fuera de la vista (como en la extensión de VS Code): recortada a
+        // unas líneas, con «Mostrar más» para verla entera un momento.
+        let mut pin_rect: Option<Rect> = None;
+        let pinned = last_user.filter(|_| self.settings.agent_pin_prompt && last_user_rect.is_some_and(|r| r.bottom() < list.top() + 6.0));
+        if let Some(text) = pinned.and_then(|i| self.agent.msgs.get(i)).map(|m| m.text.trim().to_string()) {
+            let p = ui.painter_at(list);
+            let w = list.width() - 16.0 - 14.0;
+            let lines = self.settings.agent_pin_lines.clamp(1, 20) as usize;
+            let job = |max_rows: usize| {
+                let mut j = egui::text::LayoutJob::simple(text.clone(), prop.clone(), t.fg, w - 16.0);
+                j.wrap.max_rows = max_rows;
+                j
+            };
+            let full = p.layout_job(job(usize::MAX));
+            let long = full.rows.len() > lines;
+            let galley = if long && !self.agent.pin_open { p.layout_job(job(lines)) } else { full };
+            let small = egui::FontId::new(s * 0.85, egui::FontFamily::Proportional);
+            let more_h = if long { (s * 1.5).round() } else { 0.0 };
+            // Entera, pero sin tapar toda la conversación.
+            let text_h = galley.size().y.min((list.height() * 0.6).max(s * 2.0));
+            let r = Rect::from_min_size(pos2(list.left() + 8.0, list.top() + 4.0), vec2(w, text_h + 10.0 + more_h));
+            let resp = ui.interact(r, Id::unique("agent-pin"), egui::Sense::click());
+            p.rect_filled(r.expand2(vec2(0.0, 4.0)), 0.0, t.surface);
+            p.rect_filled(r, 6.0, mix(t.surface, t.accent, 0.16));
+            p.rect_stroke(r, 6.0, egui::Stroke::new(1.0, alpha(t.accent, 0.45)), egui::StrokeKind::Inside);
+            let clip = Rect::from_min_size(r.min + vec2(8.0, 5.0), vec2(w - 16.0, text_h));
+            p.with_clip_rect(clip).galley(clip.min, galley, t.fg);
+            if long {
+                let label = tr(if self.agent.pin_open { "Mostrar menos" } else { "Mostrar más" });
+                let lw = text_w(&p, &label, small.clone());
+                let br = Rect::from_min_size(pos2(r.left() + 8.0, r.bottom() - more_h - 3.0), vec2(lw + 4.0, more_h));
+                let b = ui.interact(br, Id::unique("agent-pin-more"), egui::Sense::click());
+                p.text(br.left_center(), Align2::LEFT_CENTER, &label, small, if b.hovered() { t.fg } else { t.accent });
+                if b.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if b.clicked() {
+                    self.agent.pin_open = !self.agent.pin_open;
+                }
+            }
+            // Abierta solo un momento: se recoge al irse el ratón de ella (a
+            // otro sitio de la ventana; si sale de Cid, sigue abierta).
+            let away = ui.input(|i| i.pointer.latest_pos()).is_some_and(|m| !r.expand(6.0).contains(m));
+            if self.agent.pin_open && away {
+                self.agent.pin_open = false;
+            }
+            let _ = resp;
+            pin_rect = Some(r);
+        } else {
+            self.agent.pin_open = false;
+        }
+        if let Some(i) = think_toggle {
+            if !self.agent.think_open.remove(&i) {
+                self.agent.think_open.insert(i);
+            }
+        }
         // Elegir texto con el ratón: en toda la conversación, salvo en la
         // barra de desplazamiento y en los botones de lo que Claude pregunta.
         let area = Rect::from_min_max(list.min, pos2(list.right() - 14.0, list.bottom()));
         let modal = self.menu.is_some() || self.dialog.is_some();
         let (mouse, pressed) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_pressed()));
-        let hot = !modal && ui.rect_contains_pointer(area) && !mouse.is_some_and(|m| ask_rect.is_some_and(|r| r.contains(m)));
+        let hot = !modal && ui.rect_contains_pointer(area) && !mouse.is_some_and(|m| ask_rect.is_some_and(|r| r.contains(m)) || pin_rect.is_some_and(|r| r.contains(m)));
         let out = self.agent.sel.interact(ui, area, hot, &pieces);
         if out.scroll != 0.0 {
             self.agent.scroll_to = Some((shown.state.clamped_offset().y + out.scroll).max(0.0));
@@ -2474,6 +2851,28 @@ impl App {
             *changed = true;
         }
         *y += row_h;
+        // La última instrucción, fija arriba de la conversación.
+        label(ui, *y, "Última instrucción");
+        let mut v = self.settings.agent_pin_prompt;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-pin"), "Dejarla fija arriba mientras se lee la respuesta", &mut v, lk).0 {
+            self.settings.agent_pin_prompt = v;
+            *changed = true;
+        }
+        *y += row_h;
+        if self.settings.agent_pin_prompt {
+            label(ui, *y, "Líneas que se ven de ella");
+            let mut x = x_ctl;
+            for n in [1u8, 2, 3, 5, 8] {
+                let on = self.settings.agent_pin_lines == n;
+                if button(ui, Rect::from_min_size(pos2(x, *y), vec2(bh * 1.3, bh)), id.with(("ai-pin-lines", n)), &n.to_string(), lk, true, on).clicked() && !on {
+                    self.settings.agent_pin_lines = n;
+                    *changed = true;
+                }
+                x += bh * 1.3 + 8.0;
+            }
+            ui.painter().text(pos2(x + 6.0, *y + bh * 0.5), Align2::LEFT_CENTER, tr("si es más larga, «Mostrar más» la abre un momento"), ui_font(s * 0.9), t.muted);
+            *y += row_h;
+        }
         label(ui, *y, "Programa");
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-cli"), &mut self.settings.agent_cli, "claude", lk, false).changed() {
@@ -2582,6 +2981,31 @@ Una respuesta.
         run(&mut sel, vec![button(top, true)]);
         run(&mut sel, vec![Event::PointerMoved(bottom)]);
         assert_eq!(run(&mut sel, vec![button(bottom, false)]).1.as_deref(), Some(all));
+    }
+
+    /// El razonamiento, la lista de tareas, las órdenes y el contexto usado.
+    #[test]
+    fn ideas_de_claude_code() {
+        let mut a = AgentState::default();
+        a.handle(&json!({"type": "system", "subtype": "init", "session_id": "s", "model": "m", "permissionMode": "plan", "slash_commands": ["compact", "context", "__oculta"]}));
+        assert_eq!(a.slash, vec!["compact", "context"]);
+        assert_eq!(a.mode_live.as_deref(), Some("plan"));
+        a.handle(&json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}}));
+        a.handle(&json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "A ver"}}}));
+        a.handle(&json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hola"}}}));
+        assert_eq!(a.msgs.len(), 2);
+        assert_eq!((a.msgs[0].role, a.msgs[0].text.as_str(), a.msgs[0].streaming), (Role::Thinking, "A ver", false));
+        assert_eq!((a.msgs[1].role, a.msgs[1].text.as_str()), (Role::Assistant, "Hola"));
+        a.handle(&json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": [
+            {"content": "Compilar", "status": "completed", "activeForm": "Compilando"},
+            {"content": "Probar", "status": "in_progress", "activeForm": "Probando"}]}}]}}));
+        assert_eq!(a.todos.len(), 2);
+        assert_eq!((a.todos[1].status.as_str(), a.todos[1].active.as_str()), ("in_progress", "Probando"));
+        assert_eq!(a.activity, "TodoWrite");
+        a.handle(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": "cid-ctx-1", "response": {"totalTokens": 34807, "maxTokens": 1000000, "percentage": 3}}}));
+        assert_eq!((a.ctx_used, a.ctx_max, a.ctx_pct), (34807, 1000000, 3.0));
+        a.handle(&json!({"type": "result", "total_cost_usd": 0.1}));
+        assert!(a.activity.is_empty() && a.turn_done);
     }
 
     #[test]

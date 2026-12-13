@@ -1,6 +1,6 @@
 [package]
 name = "cid"
-version = "0.7.2"
+version = "0.8.0"
 edition = "2021"
 description = "Editor de texto / IDE sencillo y libre, escrito en Rust, para vibecodear"
 authors = ["Julio Albisua"]
@@ -9,7 +9,9 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard"] }
-egui = "0.38"
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+# Los emojis en color (la tipografía de emojis del sistema).
+epaint = { version = "0.38", features = ["color_fonts"] }
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
@@ -25,6 +27,8 @@ ignore = "0.4"
 similar = "2"
 # Los PDF (verlos y su texto), en Rust: sin poppler.
 hayro = "0.10"
+# Rellenar formularios y poner firmas: leer y volver a escribir el PDF.
+lopdf = { version = "0.48", default-features = false }
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
 spellbook = "0.4"

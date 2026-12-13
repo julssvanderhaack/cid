@@ -216,6 +216,11 @@ impl Doc {
         doc
     }
 
+    /// Hay algo sin guardar: el texto, o lo rellenado y las firmas de un PDF.
+    pub fn dirty(&self) -> bool {
+        self.buf.dirty() || self.pdf.as_ref().is_some_and(|p| p.editable && p.dirty())
+    }
+
     pub fn is_media(&self) -> bool {
         self.image.is_some() || self.pdf.is_some() || self.diff.is_some() || self.note.is_some() || self.sheet.as_ref().is_some_and(|s| !s.csv)
     }

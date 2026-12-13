@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "Cid Text Editor";
 /// La fecha de esta versión (la 0.6).
-pub const RELEASE_DATE: &str = "12 de diciembre de 2026";
+pub const RELEASE_DATE: &str = "13 de diciembre de 2026";
 /// El aviso de la licencia, en «Acerca de».
-pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA; ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR.";
+pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU publicada por la Free Software Foundation, versión 3 o (a su elección) cualquier versión posterior.\n\nEste programa no tiene ningún tipo de garantía de uso: se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA, ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR. El autor no se hace responsable de los daños que pueda causar su uso. Consulte la Licencia Pública General de GNU para más detalles.";
 pub const DEFAULT_FONT: f32 = 14.0;
 pub const DEFAULT_RADIUS: f32 = 6.0;
 
@@ -36,6 +36,8 @@ pub enum SideTab {
     Git,
     Notes,
     Tests,
+    /// Las páginas y los marcadores del PDF que se ve.
+    Pdf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +85,10 @@ pub enum Action {
     /// En un PDF: dos páginas una al lado de la otra, y ver la página entera.
     PdfTwoPages,
     PdfFitPage,
+    /// La imagen de la firma, elegida para ponerla en el PDF.
+    PdfSignature(PathBuf),
+    /// Elegir la imagen de la firma (el diálogo de ficheros).
+    PdfPickSignature,
     Complete,
     Undo,
     Redo,
@@ -166,6 +172,11 @@ pub enum Action {
     AgentUsage(Pos2),
     PickAgentModel,
     SetAgentModel(String),
+    SetAgentMode(String),
+    SetAgentEffort(String),
+    /// Exportar la conversación: a una nota (true) o a Markdown.
+    AgentExport(bool),
+    AgentSessionDiff,
     /// Elegir el agente de la barra; pasar a uno («» Claude); abrir agentes.json.
     PickAgent,
     SetAgent(String),
@@ -321,6 +332,8 @@ pub struct App {
     lsp_failed: HashSet<String>,
     pub note: String,
     pub note_bad: bool,
+    /// El aviso es de un trabajo largo que ha acabado bien (se ve más rato, en verde).
+    pub note_done: bool,
     pub note_at: Option<std::time::Instant>,
     pub actions: Vec<Action>,
     pub tabs: Vec<Modifiers>, // los Tab que egui no debe usar para cambiar de foco
@@ -336,6 +349,10 @@ pub struct App {
     pub symbols_key: (u64, u64, usize),
     /// La página de Ajustes que se ve.
     pub settings_page: u8,
+    /// La sección de Apariencia (la columna de la izquierda).
+    pub settings_sub: u8,
+    /// La sección de «Ajustes del editor» que se ve.
+    pub settings_sub_ed: u8,
     /// Lo que se busca en Ajustes, lo que se ha bajado la página y la opción
     /// encontrada que se ilumina (y si aún hay que llevarla a la vista).
     pub settings_query: String,
@@ -423,6 +440,8 @@ pub struct App {
     pub tab_revealed: Option<u64>,
     /// Dónde se dibujó la barra del agente (soltar ficheros en ella se los da).
     pub agent_rect: Option<Rect>,
+    /// Dónde se ve un PDF (su desplazamiento lleva su propia inercia).
+    pub momentum_skip: Option<Rect>,
     /// Ficheros soltados que esperan a saberse dónde (X11 no lo dice al soltar).
     pending_drop: Option<(Vec<PathBuf>, std::time::Instant)>,
     settings_seen: u64,
@@ -483,6 +502,7 @@ impl App {
             lsp_failed: HashSet::new(),
             note: String::new(),
             note_bad: false,
+            note_done: false,
             note_at: None,
             actions: vec![],
             tabs: vec![],
@@ -496,6 +516,8 @@ impl App {
             symbols: vec![],
             symbols_key: (0, 0, 0),
             settings_page: 0,
+            settings_sub: 0,
+            settings_sub_ed: 0,
             settings_query: String::new(),
             key_capture: None,
             settings_scroll: 0.0,
@@ -553,6 +575,7 @@ impl App {
             tabs_overflow: false,
             tab_revealed: None,
             agent_rect: None,
+            momentum_skip: None,
             pending_drop: None,
             settings_seen: Settings::saves(),
         };
@@ -561,6 +584,12 @@ impl App {
             app.restore_session();
         }
         app.open_args(&args);
+        // La carpeta de esta vez, para abrir en ella la próxima (ver `main`).
+        let here = app.root.to_string_lossy().into_owned();
+        if app.settings.last_root != here && !cfg!(test) {
+            app.settings.last_root = here;
+            app.settings.save();
+        }
         app
     }
 
@@ -608,6 +637,7 @@ impl App {
     pub fn say(&mut self, text: impl Into<String>, bad: bool) {
         self.note = tr(&text.into()).into_owned();
         self.note_bad = bad;
+        self.note_done = false;
         self.note_at = (!self.note.is_empty()).then(std::time::Instant::now);
     }
 
@@ -754,10 +784,16 @@ impl App {
         self.trust = None;
         self.code = Default::default();
         Settings::add_recent(&mut self.settings.recent_folders, &dir.to_string_lossy());
+        self.settings.last_root = dir.to_string_lossy().into_owned();
         self.settings.sidebar = true;
         self.side = SideTab::Explorer;
         self.settings.save();
         self.start_index();
+    }
+
+    /// Hay un PDF con cosas rellenadas o firmas sin guardar.
+    fn pdf_dirty(&self) -> bool {
+        self.docs.iter().any(|d| d.pdf.as_ref().is_some_and(|p| p.editable && p.dirty()))
     }
 
     pub fn save_doc_pub(&mut self, i: usize) -> bool {
@@ -771,6 +807,38 @@ impl App {
             return true;
         }
         let Some(doc) = self.docs.get_mut(i) else { return false };
+        // Un PDF: lo rellenado y las firmas (en el mismo fichero, o en otro con «Guardar como»).
+        let office = doc.office;
+        if let (Some(pdf), Some(to)) = (doc.pdf.as_mut().filter(|p| p.editable && !office), doc.path.clone()) {
+            let same = to == pdf.path;
+            if same && !pdf.dirty() {
+                return true;
+            }
+            let res = pdf.save_to(&to);
+            if res.is_ok() {
+                if !same {
+                    // Se sigue con el nuevo (el viejo queda como estaba).
+                    let mut v = crate::media::PdfView::open(&to);
+                    v.scroll = pdf.scroll;
+                    v.zoom = pdf.zoom;
+                    v.two = pdf.two;
+                    v.side = pdf.side;
+                    **pdf = v;
+                }
+                doc.mtime = std::fs::metadata(&to).and_then(|m| m.modified()).ok();
+            }
+            return match res {
+                Ok(()) => {
+                    self.say(format!("Guardado en {}", crate::chrome::short_path(&to.to_string_lossy())), false);
+                    self.explorer.refresh();
+                    true
+                }
+                Err(e) => {
+                    self.say(format!("No se pudo guardar: {e}"), true);
+                    false
+                }
+            };
+        }
         if doc.is_media() || doc.temp || doc.office {
             return true; // una imagen, un PDF, un Word o una versión antigua solo se miran
         }
@@ -1066,7 +1134,7 @@ impl App {
             Action::SaveAsPath(p) => self.save_as(p),
             Action::SaveAll => {
                 for i in 0..self.docs.len() {
-                    if self.docs[i].buf.dirty() && self.docs[i].path.is_some() {
+                    if self.docs[i].dirty() && self.docs[i].path.is_some() {
                         self.save_doc(i);
                     }
                 }
@@ -1106,7 +1174,7 @@ impl App {
             }
             Action::CloseTab(i) => {
                 if let Some(doc) = self.docs.get(i) {
-                    if doc.buf.dirty() {
+                    if doc.dirty() {
                         self.active = i;
                         self.dialog = Some(Dialog::confirm(
                             format!("«{}» tiene cambios sin guardar.", doc.name),
@@ -1132,7 +1200,7 @@ impl App {
                     let mut k = self.docs.len();
                     while k > 0 {
                         k -= 1;
-                        if self.docs[k].id != keep && !self.docs[k].buf.dirty() {
+                        if self.docs[k].id != keep && !self.docs[k].dirty() {
                             self.close_doc(k);
                         }
                     }
@@ -1232,6 +1300,22 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
                 }
             }
+            // En un PDF, su propia barra de buscar.
+            Action::Find if self.doc().and_then(|d| d.pdf.as_ref()).is_some_and(|p| p.chrome) => {
+                if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    pdf.open_find();
+                }
+            }
+            Action::FindNext | Action::FindPrev if self.doc().and_then(|d| d.pdf.as_ref()).is_some_and(|p| p.chrome) => {
+                if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    pdf.find_step(matches!(action, Action::FindNext));
+                }
+            }
+            Action::GotoLine if self.doc().and_then(|d| d.pdf.as_ref()).is_some_and(|p| p.chrome) => {
+                if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    pdf.ask_page();
+                }
+            }
             Action::Find | Action::Replace => {
                 self.settings.sidebar = true;
                 if self.zen {
@@ -1263,7 +1347,7 @@ impl App {
                     if let Some(sh) = doc.sheet.as_mut() {
                         sh.step_zoom(d);
                     } else if let Some(pdf) = doc.pdf.as_mut() {
-                        pdf.set_zoom(if d == 0 { 1.0 } else { pdf.zoom * 1.15f32.powi(d) });
+                        if d == 0 { pdf.set_zoom(1.0) } else { pdf.step_zoom(d) };
                     } else if let Some(img) = doc.image.as_mut() {
                         img.step_zoom(d);
                     }
@@ -1307,6 +1391,28 @@ impl App {
                     // Al cambiar, enteras y sin perder la página por la que se iba.
                     pdf.fit = true;
                 }
+            }
+            Action::PdfSignature(p) => {
+                self.settings.pdf_signature = Some(p.to_string_lossy().into_owned());
+                self.settings_dirty = true;
+                let ctx2 = self.ctx.clone();
+                let res = self.doc_mut().and_then(|d| d.pdf.as_mut()).map(|pdf| {
+                    pdf.sign_image = Some(p.clone());
+                    pdf.begin_stamp(&p, &ctx2)
+                });
+                if let Some(Err(e)) = res {
+                    self.say(format!("No se pudo leer la imagen: {e}"), true);
+                }
+            }
+            Action::PdfPickSignature => {
+                let dir = self
+                    .settings
+                    .pdf_signature
+                    .as_ref()
+                    .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
+                    .or_else(crate::sys::home)
+                    .unwrap_or_else(|| self.root.clone());
+                self.dialog = Some(Dialog::file(FileMode::Signature, dir, String::new()));
             }
             Action::PdfFitPage => {
                 if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
@@ -1378,7 +1484,7 @@ impl App {
                         let mut k = self.docs.len();
                         while k > 0 {
                             k -= 1;
-                            if self.docs[k].path.as_ref().is_some_and(|d| d.starts_with(&p)) && !self.docs[k].buf.dirty() {
+                            if self.docs[k].path.as_ref().is_some_and(|d| d.starts_with(&p)) && !self.docs[k].dirty() {
                                 self.close_doc(k);
                             }
                         }
@@ -1412,8 +1518,9 @@ impl App {
                     self.save_note_doc(i);
                 }
                 // La principal deja lo que está sin guardar en la sesión; las demás preguntan.
-                let safe = !self.secondary && self.settings.restore_session;
-                let dirty: Vec<&str> = self.docs.iter().filter(|d| d.buf.dirty()).map(|d| d.name.as_str()).collect();
+                // Lo rellenado en un PDF no va en la sesión: eso sí se pregunta.
+                let safe = !self.secondary && self.settings.restore_session && !self.pdf_dirty();
+                let dirty: Vec<&str> = self.docs.iter().filter(|d| d.dirty()).map(|d| d.name.as_str()).collect();
                 if dirty.is_empty() || safe {
                     self.run(Action::ForceCloseWindow, ctx);
                 } else {
@@ -1433,7 +1540,7 @@ impl App {
             }
             Action::SaveAllAndCloseWindow => {
                 self.run(Action::SaveAll, ctx);
-                if self.docs.iter().any(|d| d.buf.dirty()) {
+                if self.docs.iter().any(|d| d.dirty()) {
                     self.say("Quedan archivos sin nombre por guardar", true);
                 } else {
                     self.run(Action::ForceCloseWindow, ctx);
@@ -1452,11 +1559,11 @@ impl App {
                 for i in 0..self.docs.len() {
                     self.save_note_doc(i);
                 }
-                let dirty: Vec<&str> = self.docs.iter().filter(|d| d.buf.dirty()).map(|d| d.name.as_str()).collect();
+                let dirty: Vec<&str> = self.docs.iter().filter(|d| d.dirty()).map(|d| d.name.as_str()).collect();
                 let dirty: Vec<String> = dirty.into_iter().map(str::to_string).collect();
                 // Con la sesión, lo que está sin guardar se queda guardado aparte: no se pregunta
-                // (si de verdad se ha podido guardar).
-                if dirty.is_empty() || self.save_session(true) {
+                // (si de verdad se ha podido guardar; lo de los PDF no va en ella).
+                if dirty.is_empty() || (!self.pdf_dirty() && self.save_session(true)) {
                     self.run(Action::ForceQuit, ctx);
                 } else {
                     let text = if dirty.len() == 1 {
@@ -1475,7 +1582,7 @@ impl App {
             }
             Action::SaveAllAndQuit => {
                 self.run(Action::SaveAll, ctx);
-                if self.docs.iter().any(|d| d.buf.dirty()) {
+                if self.docs.iter().any(|d| d.dirty()) {
                     self.say("Quedan archivos sin nombre por guardar", true);
                 } else {
                     self.run(Action::ForceQuit, ctx);
@@ -1764,9 +1871,8 @@ impl App {
                 }
             }
             Action::SpellAdd(w) => self.spell_add(w),
-            // PDF y HTML: primero dónde y cómo se llama; imprimir va directo.
-            Action::Export(e) if e != crate::print::Export::Print => self.export_dialog(e),
-            Action::Export(e) => self.export_doc(e, None),
+            // Imprimir y PDF: la ventana con las opciones; HTML y Markdown: dónde y cómo se llama.
+            Action::Export(e) => self.export_dialog(e),
             Action::ExportTo(e, p) => self.export_doc(e, Some(p)),
             Action::AskDebug => self.ask_debug(),
             Action::RunFile(k) => self.run_file(k, ctx),
@@ -1836,6 +1942,13 @@ impl App {
                 self.settings.agent_model = m;
                 self.settings.save();
             }
+            Action::SetAgentMode(m) => self.set_agent_mode(&m),
+            Action::SetAgentEffort(e) => {
+                self.settings.agent_effort = e;
+                self.settings.save();
+            }
+            Action::AgentExport(note) => self.agent_export(note),
+            Action::AgentSessionDiff => self.agent_session_diff(),
             Action::PickAgent => self.pick_agent(),
             Action::SetAgent(id) => self.set_agent(id),
             Action::OpenAgentsFile => self.open_agents_file(),
@@ -2703,15 +2816,15 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
             self.run(Action::CloseWindow, ctx);
-        } else if closing && self.save_session(true) {
+        } else if closing && !self.pdf_dirty() && self.save_session(true) {
             self.session_release();
             self.quitting = true;
-        } else if closing && self.docs.iter().any(|d| d.buf.dirty()) {
+        } else if closing && self.docs.iter().any(|d| d.dirty()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.run(Action::Quit, ctx);
         }
         let title = match self.doc() {
-            Some(d) => format!("{}{} — {APP_NAME}", if d.buf.dirty() { "● " } else { "" }, d.name),
+            Some(d) => format!("{}{} — {APP_NAME}", if d.dirty() { "● " } else { "" }, d.name),
             None => APP_NAME.to_string(),
         };
         if title != self.title {

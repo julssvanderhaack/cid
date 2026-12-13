@@ -8,6 +8,8 @@
 mod agenda;
 mod ada;
 mod agent;
+mod momentum;
+mod agentbox;
 mod agents;
 mod app;
 mod run;
@@ -46,6 +48,9 @@ mod gestures;
 mod procs;
 mod keys;
 mod pdf;
+mod pdfdoc;
+mod pdfexport;
+mod pdfview;
 mod latex;
 mod launch;
 mod prof;
@@ -67,6 +72,7 @@ mod media;
 mod palette;
 mod preview;
 mod print;
+mod printdlg;
 mod psearch;
 mod remote;
 mod review;
@@ -119,6 +125,8 @@ struct Host {
     place: Option<Place>,
     place_saved: Option<Place>,
     place_at: Instant,
+    /// La inercia al desplazar con dos dedos (en la ventana principal).
+    momentum: momentum::Momentum,
 }
 
 /// Dónde estaba la ventana principal la última vez: su esquina y su tamaño
@@ -484,11 +492,16 @@ impl eframe::App for Host {
     /// Con el teclado en el editor o en la terminal, Tab es suyo: egui no
     /// debe usarlo para pasar el foco a otro control. (Esto es de la primera
     /// ventana; las demás lo hacen con `App::tab_hook`.)
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if raw.viewport_id != egui::ViewportId::ROOT {
             return;
         }
         let Some(first) = self.wins.first_mut() else { return };
+        // La inercia al soltar los dedos del touchpad (salvo en el PDF, que lleva la suya).
+        let skip = first.momentum_skip;
+        if self.momentum.hook(raw, |p| skip.is_some_and(|r| r.contains(p))) {
+            ctx.request_repaint();
+        }
         if !first.own_keys {
             return;
         }
@@ -526,6 +539,12 @@ fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> (bool, Vec<std::pa
     (new, paths)
 }
 
+/// Cid se ha lanzado escribiendo su nombre en una terminal.
+fn from_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() || std::io::stdout().is_terminal() || std::io::stderr().is_terminal()
+}
+
 fn main() -> eframe::Result {
     // Lo que hace Cid después de medir la cobertura (sin abrir ventana).
     let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
@@ -535,6 +554,14 @@ fn main() -> eframe::Result {
     // Un solo Cid (si se compila con la característica `una-instancia`).
     let (new, args) = cli(std::env::args_os().skip(1));
     let single = cfg!(feature = "una-instancia") && std::env::var_os("CID_NEW_INSTANCE").is_none() && !new;
+    // Sin decirle qué abrir: desde una terminal, la carpeta en la que se está;
+    // desde el menú de aplicaciones, la de la última vez.
+    if args.is_empty() && !from_terminal() {
+        let last = settings::Settings::load().last_root;
+        if !last.is_empty() && std::path::Path::new(&last).is_dir() {
+            let _ = std::env::set_current_dir(&last);
+        }
+    }
     // Si ya hay un Cid abierto, se lo queda él.
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     if single && instance::hand_over(&args, &cwd) {
@@ -575,7 +602,7 @@ fn main() -> eframe::Result {
             }
             let first = app::App::new(cc, args);
             let inbox = if single { instance::listen(cc.egui_ctx.clone()) } else { None };
-            let mut host = Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new(), inbox, icon, place, place_saved: place, place_at: Instant::now() };
+            let mut host = Host { wins: vec![first], next_win: 1, drops, file_drop: None, tab_out: None, guest_key: Vec::new(), inbox, icon, place, place_saved: place, place_at: Instant::now(), momentum: Default::default() };
             for d in more.iter().take(MAX_WINDOWS - 1) {
                 host.spawn(&cc.egui_ctx, sys::canon(d));
             }

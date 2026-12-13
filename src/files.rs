@@ -71,6 +71,8 @@ impl App {
             match r {
                 Ok(pdf) => {
                     let mut v = crate::media::PdfView::open(&pdf);
+                    // Es una copia hecha páginas: se lee, no se rellena.
+                    v.editable = false;
                     // Al volver a leerlo, en la misma página.
                     if let Some(old) = d.pdf.as_ref().or(d.pages_off.as_ref()) {
                         v.scroll = old.scroll;

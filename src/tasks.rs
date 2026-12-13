@@ -200,7 +200,7 @@ pub fn duration(secs: f32) -> String {
 }
 
 /// Un aviso del escritorio (notify-send; en macOS, osascript; en Windows, el del sistema).
-fn notify(title: &str, body: &str) {
+pub(crate) fn notify(title: &str, body: &str) {
     if cfg!(windows) {
         crate::sys::notify(title, body);
         return;

@@ -89,6 +89,10 @@ pub enum Icon {
     TwoPages,
     /// La página entera: una hoja entre dos topes, arriba y abajo.
     FitPage,
+    /// Una impresora con su hoja.
+    Print,
+    /// Una flecha que sale de una bandeja: exportar.
+    Export,
 }
 
 pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Color32) {
@@ -250,6 +254,17 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             let rs = Stroke::new(1.4, color);
             p.rect_stroke(Rect::from_min_max(at(-0.9, -0.65), at(-0.1, 0.65)), 1.0, rs, egui::StrokeKind::Middle);
             p.rect_stroke(Rect::from_min_max(at(0.1, -0.65), at(0.9, 0.65)), 1.0, rs, egui::StrokeKind::Middle);
+        }
+        Icon::Print => {
+            // La hoja de arriba, el cuerpo y la hoja que sale.
+            p.line(vec![at(-0.5, -0.25), at(-0.5, -0.85), at(0.5, -0.85), at(0.5, -0.25)], s);
+            p.line(vec![at(-0.5, 0.45), at(-0.9, 0.45), at(-0.9, -0.25), at(0.9, -0.25), at(0.9, 0.45), at(0.5, 0.45)], s);
+            p.rect_stroke(Rect::from_min_max(at(-0.5, 0.1), at(0.5, 0.85)), 0.0, s, StrokeKind::Middle);
+        }
+        Icon::Export => {
+            p.line(vec![at(-0.85, 0.15), at(-0.85, 0.8), at(0.85, 0.8), at(0.85, 0.15)], s);
+            line(at(0.0, 0.3), at(0.0, -0.8));
+            p.line(vec![at(-0.42, -0.4), at(0.0, -0.82), at(0.42, -0.4)], s);
         }
         Icon::FitPage => {
             let rs = Stroke::new(1.4, color);

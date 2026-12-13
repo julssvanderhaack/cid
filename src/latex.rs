@@ -238,6 +238,9 @@ impl TexPreview {
                 if o.pdf.is_file() {
                     // El PDF nuevo, por donde se iba y con el mismo tamaño.
                     let mut v = crate::media::PdfView::open(&o.pdf);
+                    // Una vista previa: sin barra ni nada que rellenar.
+                    v.chrome = false;
+                    v.editable = false;
                     if let Some(old) = &self.pdf {
                         v.scroll = old.scroll;
                         v.zoom = old.zoom;
@@ -344,7 +347,7 @@ impl App {
         match tp.pdf.as_mut() {
             Some(pdf) => {
                 if steps != 0 {
-                    pdf.set_zoom(pdf.zoom * 1.15f32.powi(steps));
+                    pdf.step_zoom(steps);
                 }
                 clicked = pdf.ui(ui, view, lk, interactive, false);
             }

@@ -334,6 +334,11 @@ impl SheetView {
         self.cursor = (self.cursor.0.min(r.saturating_sub(1)), self.cursor.1.min(c.saturating_sub(1)));
     }
 
+    /// La hoja que se ve, para imprimirla: su nombre y sus filas.
+    pub fn current(&self) -> Option<(String, Vec<Vec<Cell>>)> {
+        self.sheets.get(self.cur).map(|s| (s.name.clone(), s.rows.clone()))
+    }
+
     pub fn step_zoom(&mut self, d: i32) {
         self.zoom = if d == 0 { 1.0 } else { (self.zoom * 1.1f32.powi(d)).clamp(0.4, 4.0) };
     }

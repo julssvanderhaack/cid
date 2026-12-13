@@ -18,8 +18,28 @@ use std::time::SystemTime;
 /// Los últimos PDF abiertos (leerlos cada vez sería lento con los grandes).
 static OPEN: Mutex<Vec<(PathBuf, Option<SystemTime>, Arc<Pdf>)>> = Mutex::new(Vec::new());
 
+/// Los formularios se dibujan sin sus campos (los pinta Cid encima): el PDF
+/// que se dibuja en vez del del disco, mientras este no cambie.
+static BARE: Mutex<Vec<(PathBuf, Option<SystemTime>, Arc<Pdf>)>> = Mutex::new(Vec::new());
+
+/// Dibujar `path` con estos bytes (los de `pdfdoc::Structure::bare`).
+pub fn set_bare(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let pdf = Arc::new(Pdf::new(bytes).map_err(|e| format!("{e:?}"))?);
+    let mut bare = BARE.lock().unwrap_or_else(|e| e.into_inner());
+    bare.retain(|(p, _, _)| p != path);
+    bare.push((path.to_path_buf(), mtime, pdf));
+    if bare.len() > 6 {
+        bare.remove(0);
+    }
+    Ok(())
+}
+
 fn open(path: &Path) -> Result<Arc<Pdf>, String> {
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if let Some((_, _, pdf)) = BARE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, t, _)| p == path && *t == mtime) {
+        return Ok(pdf.clone());
+    }
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, pdf)) = open.iter().find(|(p, t, _)| p == path && *t == mtime) {
         return Ok(pdf.clone());
@@ -40,6 +60,16 @@ pub fn info(path: &Path) -> Result<(usize, f32), String> {
     let pages = pdf.pages();
     let ratio = pages.first().map(|p| p.render_dimensions()).filter(|(w, _)| *w > 0.0).map(|(w, h)| h / w).unwrap_or(1.414);
     Ok((pages.len(), ratio))
+}
+
+/// De cada página: su tamaño tal como se ve (en puntos) y lo que lleva de
+/// sus coordenadas de PDF a esas (origen arriba a la izquierda, ya girada).
+pub fn page_transforms(path: &Path) -> Result<Vec<(f32, f32, [f64; 6])>, String> {
+    let pdf = open(path)?;
+    Ok(pdf.pages().iter().map(|p| {
+        let (w, h) = p.render_dimensions();
+        (w, h, p.initial_transform(true).to_kurbo().as_coeffs())
+    }).collect())
 }
 
 /// La página `n` (desde 1), `width` píxeles de ancho, sobre blanco.

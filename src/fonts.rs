@@ -241,6 +241,36 @@ fn load(fonts: &mut FontDefinitions, key: &str, face: &(PathBuf, u32)) -> bool {
     }
 }
 
+/// La tipografía de emojis en color del sistema (se lee una vez).
+fn emoji_font() -> Option<Vec<u8>> {
+    static FONT: std::sync::OnceLock<Option<Arc<Vec<u8>>>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let mut paths: Vec<PathBuf> = [
+            "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+            "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/joypixels/JoyPixels.ttf",
+            "/usr/share/fonts/twemoji/twemoji.ttf",
+            "/System/Library/Fonts/Apple Color Emoji.ttc",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        if let Some(home) = crate::sys::home() {
+            paths.push(home.join(".local/share/fonts/NotoColorEmoji.ttf"));
+            paths.push(home.join(".fonts/NotoColorEmoji.ttf"));
+        }
+        if let Some(win) = std::env::var_os("WINDIR") {
+            paths.insert(0, PathBuf::from(win).join("Fonts").join("seguiemj.ttf"));
+        }
+        paths.iter().find_map(|p| std::fs::read(p).ok()).map(Arc::new)
+    })
+    .as_ref()
+    .map(|b| b.as_ref().clone())
+}
+
 /// Pone las tipografías de egui: `editor` y `ui` son nombres de familia del
 /// sistema, o vacío para las que trae Cid (que quedan siempre de respaldo).
 /// `extra` son las que usan las notas: cada una queda como `nf:Nombre`,
@@ -308,8 +338,15 @@ pub fn install(ctx: &egui::Context, editor: &str, ui: &str, extra: &[String]) ->
             }
         }
     }
-    let prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    let mut prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    // Los emojis, en color: con la tipografía de emojis del sistema, por
+    // delante de los de un solo color que trae egui.
+    if let Some(bytes) = emoji_font() {
+        fonts.font_data.insert("emoji-color".into(), Arc::new(FontData::from_owned(bytes)));
+        prop.insert(0, "emoji-color".to_string());
+        mono.insert(0, "emoji-color".to_string());
+    }
     let with = |chosen: Option<&str>, own: &str, rest: &[String], nerd: bool| {
         let mut v: Vec<String> = chosen.iter().map(|s| s.to_string()).collect();
         v.push(own.to_string());

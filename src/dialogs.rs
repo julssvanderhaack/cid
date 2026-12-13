@@ -55,6 +55,8 @@ pub enum FileMode {
     SaveAs,
     /// Una imagen para meter en la nota.
     Image,
+    /// La imagen de la firma, para ponerla en un PDF.
+    Signature,
     /// Markdown, HTML o PDF que importar a una carpeta de notas.
     ImportNotes,
     /// Dónde y con qué nombre exportar (PDF o HTML).
@@ -97,6 +99,8 @@ pub enum Dialog {
     Event(Box<crate::agenda::EventForm>),
     /// Plantillas de ficheros y de código, por lenguaje.
     Gallery(Box<crate::gallery::Gallery>),
+    /// Imprimir o exportar a PDF, con la vista de las hojas.
+    Print(Box<crate::printdlg::PrintDlg>),
     Picker {
         title: String,
         filter: String,
@@ -279,15 +283,17 @@ impl App {
         match &mut dialog {
             Dialog::Settings => {
                 let row_h = (s * 2.9).round();
-                let rect = dialog_frame(ui, full, vec2(900.0f32.min(full.width() - 20.0), (70.0 + bh + 24.0 + 15.5 * row_h + bh + 62.0).min(full.height() - 20.0)), &lk, id, "Ajustes");
-                let x_label = rect.left() + 30.0;
-                let x_ctl = rect.left() + 290.0;
+                let rect = dialog_frame(ui, full, vec2(960.0f32.min(full.width() - 20.0), (70.0 + bh + 24.0 + 15.5 * row_h + bh + 62.0).min(full.height() - 20.0)), &lk, id, "Ajustes");
+                // Apariencia lleva sus secciones en una columna a la izquierda.
+                let side_w = if self.settings_page <= 1 && self.settings_query.trim().is_empty() { 200.0 } else { 0.0 };
+                let x_label = rect.left() + 30.0 + side_w;
+                let x_ctl = if side_w > 0.0 { x_label + 215.0 } else { rect.left() + 290.0 };
                 let mut y = rect.top() + 70.0;
                 let label = |ui: &Ui, y: f32, text: &str| {
                     ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
                 };
                 // Las páginas: botones arriba.
-                let mut x = x_label;
+                let mut x = rect.left() + 30.0;
                 for (k, name) in SETTINGS_PAGES.into_iter().enumerate() {
                     let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
                     let on = self.settings_page == k as u8;
@@ -314,8 +320,41 @@ impl App {
                 ui.painter().hline(rect.left() + 20.0..=rect.right() - 20.0, y, egui::Stroke::new(1.0, t.border));
                 y += 16.0;
                 let mut changed = false;
+                // Las secciones de Apariencia, como en los ajustes de GNOME.
+                if side_w > 0.0 {
+                    let col = Rect::from_min_max(pos2(rect.left() + 16.0, y - 6.0), pos2(rect.left() + 16.0 + side_w - 18.0, rect.bottom() - 24.0 - bh - 14.0));
+                    ui.painter().rect_filled(col, lk.radius, mix(t.surface, t.raised, 0.5));
+                    let row = (s * 2.5).round();
+                    let editor_page = self.settings_page == 1;
+                    let sections: &[(&str, Icon)] = if editor_page { &EDITOR_SECTIONS } else { &APPEARANCE_SECTIONS };
+                    for (k, (name, icon)) in sections.iter().enumerate() {
+                        let r = Rect::from_min_size(pos2(col.left() + 6.0, col.top() + 6.0 + k as f32 * (row + 4.0)), vec2(col.width() - 12.0, row));
+                        let resp = ui.interact(r, id.with(("app-sub", k)), Sense::click());
+                        let on = if editor_page { self.settings_sub_ed } else { self.settings_sub } == k as u8;
+                        if on {
+                            ui.painter().rect_filled(r, lk.radius, alpha(t.accent, 0.2));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, lk.radius, t.raised);
+                        }
+                        let isz = s * 1.15;
+                        draw_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 10.0 + isz * 0.5, r.center().y), vec2(isz, isz)), *icon, if on { t.accent } else { t.muted }, t.muted);
+                        ui.painter().text(pos2(r.left() + 18.0 + isz, r.center().y), Align2::LEFT_CENTER, tr(name), if on { ui_bold(s) } else { ui_font(s) }, t.fg);
+                        if resp.clicked() && !on {
+                            if editor_page {
+                                self.settings_sub_ed = k as u8;
+                            } else {
+                                self.settings_sub = k as u8;
+                            }
+                            self.settings_scroll = 0.0;
+                            self.theme_drop = false;
+                            self.winbtn_drop = false;
+                        }
+                    }
+                }
+                let sub_k = self.settings_sub.min(APPEARANCE_SECTIONS.len() as u8 - 1);
+                let ed_k = self.settings_sub_ed.min(EDITOR_SECTIONS.len() as u8 - 1);
                 // La página va en su zona, recortada, y baja con la rueda.
-                let area = Rect::from_min_max(pos2(rect.left() + 2.0, y - 8.0), pos2(rect.right() - 2.0, rect.bottom() - 24.0 - bh - 14.0));
+                let area = Rect::from_min_max(pos2(rect.left() + 2.0 + side_w, y - 8.0), pos2(rect.right() - 2.0, rect.bottom() - 24.0 - bh - 14.0));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
                 child.set_clip_rect(area.intersect(ui.clip_rect()));
                 let top = y;
@@ -367,6 +406,12 @@ impl App {
                         ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, place, ui_font(s * 0.9), t.muted);
                         if resp.clicked() || (enter_hit && n == 0) {
                             self.settings_page = *page;
+                            if *page == 0 {
+                                self.settings_sub = appearance_section(group);
+                            }
+                            if *page == 1 {
+                                self.settings_sub_ed = editor_section(group);
+                            }
                             self.settings_query.clear();
                             self.settings_scroll = 0.0;
                             self.settings_flash = Some((text.to_string(), std::time::Instant::now(), true));
@@ -377,6 +422,7 @@ impl App {
                 } else {
                 match self.settings_page {
                     0 => {
+                        if sub_k == 0 {
                         // El tema, con una muestra de sus colores.
                         label(ui, y, "Tema");
                         // Un desplegable: cada tema con sus colores.
@@ -442,6 +488,8 @@ impl App {
                             }
                         }
                         y += row_h;
+                        }
+                        if sub_k == 1 {
                         for (is_ui, text, current, own) in [
                             (false, "Tipografía del editor", self.settings.font.clone(), "JetBrains Mono"),
                             (true, "Tipografía de la interfaz", self.settings.ui_font.clone(), "Ubuntu"),
@@ -473,6 +521,8 @@ impl App {
                             changed = true;
                         }
                         y += row_h;
+                        }
+                        if sub_k == 2 {
                         label(ui, y, "Redondez de las esquinas");
                         let v = format!("{} px", self.settings.corner_radius);
                         if let Some(d) = stepper(ui, &lk, pos2(x_ctl, y), bh, id.with("radius"), &v, self.settings.corner_radius == DEFAULT_RADIUS) {
@@ -480,6 +530,8 @@ impl App {
                             changed = true;
                         }
                         y += row_h;
+                        }
+                        if sub_k == 1 {
                         label(ui, y, "Idioma");
                         let mut x = x_ctl;
                         for (code, name) in [("es", "Español"), ("en", "English")] {
@@ -491,6 +543,8 @@ impl App {
                             x += w + 10.0;
                         }
                         y += row_h;
+                        }
+                        if sub_k == 2 {
                         // Los botones de la ventana: un desplegable, como el de los temas, cada estilo con su muestra.
                         label(ui, y, "Botones de la ventana");
                         {
@@ -563,6 +617,8 @@ impl App {
                             x += w + 10.0;
                         }
                         y += row_h;
+                        }
+                        if sub_k == 0 {
                         // Los colores de las pestañas: uno por tipo; clic en uno para cambiarlo.
                         label(ui, y, "Colores de las pestañas");
                         let edit_id = id.with("tabcol-edit");
@@ -629,6 +685,8 @@ impl App {
                         }
                         ui.data_mut(|d| d.insert_temp(edit_id, editing));
                         y += row_h;
+                        }
+                        if sub_k == 2 {
                         label(ui, y, "Pantalla completa (F11)");
                         let mut x = x_ctl;
                         for (code, name) in [("window", "Toda la ventana"), ("editor", "Solo el editor y la terminal")] {
@@ -646,6 +704,67 @@ impl App {
                             changed |= c;
                         }
                         y += row_h;
+                        // El orden de los botones de las barras: se arrastran.
+                        label(ui, y, "Orden de los botones");
+                        ui.painter().text(pos2(x_ctl, y + bh * 0.5), Align2::LEFT_CENTER, tr("Arrastra un botón para cambiarlo de sitio"), ui_font(s * 0.9), t.muted);
+                        y += row_h;
+                        let right = rect.right() - 30.0;
+                        for (bar_k, (bar_name, all)) in [("Barra de arriba", crate::chrome::TOP_BUTTONS), ("Barra de abajo (a la izquierda)", crate::chrome::BOTTOM_BUTTONS)].into_iter().enumerate() {
+                            ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(bar_name), ui_bold(s * 0.95), t.fg);
+                            let saved = if bar_k == 0 { &mut self.settings.top_buttons } else { &mut self.settings.bottom_buttons };
+                            let def_w = text_w(ui.painter(), &tr("Por defecto"), ui_font(s)) + 24.0;
+                            let dr = Rect::from_min_size(pos2(right - def_w, y), vec2(def_w, bh));
+                            if button(ui, dr, id.with(("order-def", bar_k)), "Por defecto", &lk, !saved.is_empty(), false).clicked() {
+                                saved.clear();
+                                changed = true;
+                            }
+                            y += bh + 8.0;
+                            let mut order = crate::chrome::bar_order(saved, all);
+                            // Las fichas, en filas que caben.
+                            let mut rects = Vec::new();
+                            let (mut cx, mut cy) = (x_label, y);
+                            for key in &order {
+                                let (_, name, _) = all.iter().find(|(k, _, _)| k == key).copied().unwrap_or(("", "", Icon::Plus));
+                                let w = text_w(ui.painter(), &tr(name), ui_font(s)) + s * 1.2 + 30.0;
+                                if cx + w > right && cx > x_label {
+                                    cx = x_label;
+                                    cy += bh + 8.0;
+                                }
+                                rects.push(Rect::from_min_size(pos2(cx, cy), vec2(w, bh)));
+                                cx += w + 8.0;
+                            }
+                            let mut dragging = None;
+                            for (i, key) in order.iter().enumerate() {
+                                let (_, name, icon) = all.iter().find(|(k, _, _)| k == key).copied().unwrap_or(("", "", Icon::Plus));
+                                let r = rects[i];
+                                let resp = ui.interact(r, id.with(("order", bar_k, *key)), Sense::click_and_drag());
+                                let held = resp.dragged();
+                                if held {
+                                    dragging = Some(i);
+                                }
+                                let rad = lk.radius.min(bh * 0.5);
+                                ui.painter().rect_filled(r, rad, if held { alpha(t.accent, 0.25) } else if resp.hovered() { mix(t.raised, t.border, 0.6) } else { t.raised });
+                                ui.painter().rect_stroke(r, rad, egui::Stroke::new(1.0, if held { t.accent } else { t.border }), egui::StrokeKind::Inside);
+                                let isz = s * 1.2;
+                                draw_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 10.0 + isz * 0.5, r.center().y), vec2(isz, isz)), icon, t.fg, t.fg);
+                                ui.painter().text(pos2(r.left() + 16.0 + isz, r.center().y), Align2::LEFT_CENTER, tr(name), ui_font(s), t.fg);
+                                if resp.hovered() || held {
+                                    ui.ctx().set_cursor_icon(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                                }
+                            }
+                            // Al pasar por encima de otro, se cambian de sitio.
+                            if let (Some(i), Some(p)) = (dragging, ui.input(|i| i.pointer.interact_pos())) {
+                                if let Some(j) = rects.iter().position(|r| r.contains(p)).filter(|j| *j != i) {
+                                    let k = order.remove(i);
+                                    order.insert(j, k);
+                                    *saved = order.iter().map(|k| k.to_string()).collect();
+                                    changed = true;
+                                }
+                            }
+                            y = rects.last().map(|r| r.bottom()).unwrap_or(y) + 18.0;
+                        }
+                        }
+                        if sub_k == 3 {
                         label(ui, y, "Se ve en el editor");
                         let st = &mut self.settings;
                         changed |= check(ui, &mut y, "minimap", "Minimapa a la derecha del texto", &mut st.minimap);
@@ -657,8 +776,10 @@ impl App {
                         changed |= check(ui, &mut y, "rainbow", "Cada pareja de paréntesis de un color", &mut st.rainbow);
                         changed |= check(ui, &mut y, "preview_follow", "La vista previa al lado sigue al cursor", &mut st.preview_follow);
                         changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
+                        }
                     }
                     1 => {
+                        if ed_k == 0 {
                         label(ui, y, "Líneas largas");
                         let mut wrap = self.settings.wrap;
                         if checkbox(ui, pos2(x_ctl, y), bh, id.with("wrap"), "Ajustarlas al ancho de la ventana", &mut wrap, &lk).0 {
@@ -695,7 +816,9 @@ impl App {
                             ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("diccionario (es_ES, en_US… o una ruta)"), ui_font(s * 0.9), lk.t.muted);
                             y += row_h;
                         }
-                        y += 6.0;
+                        }
+                        if ed_k == 1 {
+                        let st = &mut self.settings;
                         label(ui, y, "Ficheros nuevos");
                         changed |= check(ui, &mut y, "templates", "Con su plantilla (el main de C, la guarda de un .h…)", &mut st.templates);
                         if st.templates {
@@ -712,6 +835,9 @@ impl App {
                         changed |= check(ui, &mut y, "format", "Dar formato (rustfmt, clang-format, prettier…)", &mut st.format_on_save);
                         changed |= check(ui, &mut y, "autosave", "Guardar solo al dejar de escribir", &mut st.autosave);
                         y += 6.0;
+                        }
+                        if ed_k == 2 {
+                        let st = &mut self.settings;
                         label(ui, y, "Git");
                         changed |= check(ui, &mut y, "gutter", "Marcas de cambios en el margen", &mut st.git_gutter);
                         changed |= check(ui, &mut y, "blame", "Autor del último cambio de la línea", &mut st.inline_blame);
@@ -724,11 +850,15 @@ impl App {
                         changed |= check(ui, &mut y, "savetask", "Guardar los ficheros antes de una tarea", &mut st.save_before_task);
                         changed |= check(ui, &mut y, "notifytask", "Avisar en el escritorio cuando acaba una tarea larga (más de 10 s)", &mut st.notify_tasks);
                         y += 6.0;
+                        }
+                        if ed_k == 1 {
+                        let st = &mut self.settings;
                         label(ui, y, "Al salir");
                         changed |= check(ui, &mut y, "session", "Recordar la sesión, también lo que no se ha guardado", &mut st.restore_session);
                         changed |= check(ui, &mut y, "history", "Guardar una copia de cada fichero al guardarlo (historial local)", &mut st.local_history);
                         changed |= check(ui, &mut y, "trust", "Preguntar si se confía en una carpeta antes de arrancar sus herramientas", &mut st.ask_trust);
-                        y += 6.0;
+                        }
+                        if ed_k == 2 {
                         label(ui, y, "La terminal se abre");
                         let mut x = x_ctl;
                         for (in_file, name) in [(false, "En el proyecto"), (true, "En la carpeta del fichero")] {
@@ -739,6 +869,7 @@ impl App {
                                 changed = true;
                             }
                             x += w + 10.0;
+                        }
                         }
                     }
                     2 => {
@@ -760,10 +891,35 @@ impl App {
                             t.muted,
                         );
                         y += row_h;
-                        let x_key = x_ctl + 40.0;
+                        // En dos o tres columnas, según quepan: el nombre a la
+                        // izquierda (recortado si no cabe) y su atajo a la derecha.
+                        let avail = rect.right() - 30.0 - x_label;
+                        let cols = if avail >= 1080.0 { 3 } else if avail >= 640.0 { 2 } else { 1 };
+                        let cgap = 34.0;
+                        let cw = (avail - cgap * (cols - 1) as f32) / cols as f32;
+                        let kw = (cw * 0.42).clamp(120.0, 175.0);
                         for (i, c) in crate::keys::COMMANDS.iter().enumerate() {
+                            let col = i % cols;
+                            if col == 0 && i > 0 {
+                                y += bh + 8.0;
+                            }
+                            let x0 = x_label + col as f32 * (cw + cgap);
                             lit(ui, y, c.name);
-                            ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(c.name), ui_font(s), t.fg);
+                            let custom = self.settings.keys.contains_key(c.name);
+                            let reset_w = bh;
+                            let kx = x0 + cw - reset_w - 6.0 - kw;
+                            let mut job = egui::text::LayoutJob::simple_singleline(tr(c.name).into_owned(), ui_font(s), t.fg);
+                            job.wrap.max_width = kx - x0 - 10.0;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            let g = ui.painter().layout_job(job);
+                            let gh = g.size().y;
+                            let elided = g.elided;
+                            let name_r = Rect::from_min_size(pos2(x0, y), vec2(kx - x0 - 10.0, bh));
+                            ui.painter().galley(pos2(x0, y + (bh - gh) * 0.5), g, t.fg);
+                            if elided {
+                                ui.interact(name_r, id.with(("keyname", i)), Sense::hover()).on_hover_text(tr(c.name));
+                            }
                             let cur = crate::keys::current(c.name, c.keys);
                             let capturing = self.key_capture == Some(c.name);
                             let shown = if capturing {
@@ -773,26 +929,26 @@ impl App {
                             } else {
                                 cur.clone()
                             };
-                            let w = (text_w(ui.painter(), &shown, ui_bold(s)) + 30.0).max(130.0);
-                            let r = Rect::from_min_size(pos2(x_key, y), vec2(w, bh));
-                            if button(ui, r, id.with(("key", i)), &shown, &lk, true, capturing).clicked() {
+                            let r = Rect::from_min_size(pos2(kx, y), vec2(kw, bh));
+                            let resp = button(ui, r, id.with(("key", i)), &shown, &lk, true, capturing);
+                            if resp.clicked() {
                                 self.key_capture = if capturing { None } else { Some(c.name) };
                             }
-                            let mut x = r.right() + 12.0;
-                            if self.settings.keys.contains_key(c.name) {
-                                let label = format!("{} ({})", tr("De fábrica"), c.keys);
-                                let w = text_w(ui.painter(), &label, ui_bold(s)) + 30.0;
-                                if outline_button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("keydef", i)), &label, &lk, true).clicked() {
+                            // Si otro tiene el mismo atajo, una marca en el botón y el aviso al pasar.
+                            if let Some(other) = (!cur.is_empty()).then(|| crate::keys::taken_by(&cur, c.name)).flatten() {
+                                ui.painter().circle_filled(pos2(r.right() - 5.0, r.top() + 5.0), 3.5, t.warn);
+                                resp.on_hover_text(format!("{} «{}»", tr("También es de"), tr(other)));
+                            }
+                            if custom {
+                                let rr = Rect::from_min_size(pos2(r.right() + 6.0, y), vec2(reset_w, bh));
+                                let tip = format!("{} ({})", tr("De fábrica"), c.keys);
+                                if crate::widgets::icon_button(ui, rr, id.with(("keydef", i)), Icon::Undo, &lk, false, true).on_hover_text(tip).clicked() {
                                     self.settings.keys.remove(c.name);
                                     changed = true;
                                 }
-                                x += w + 12.0;
                             }
-                            if let Some(other) = (!cur.is_empty()).then(|| crate::keys::taken_by(&cur, c.name)).flatten() {
-                                ui.painter().text(pos2(x, y + bh * 0.5), Align2::LEFT_CENTER, format!("{} «{}»", tr("También es de"), tr(other)), ui_font(s * 0.9), t.warn);
-                            }
-                            y += bh + 8.0;
                         }
+                        y += bh + 8.0;
                     }
                 }
                 }
@@ -834,7 +990,7 @@ impl App {
                 }
             }
             Dialog::About => {
-                let rect = dialog_frame(ui, full, vec2(520.0, 450.0f32.min(full.height() - 20.0)), &lk, id, "");
+                let rect = dialog_frame(ui, full, vec2(560.0, 545.0f32.min(full.height() - 20.0)), &lk, id, "");
                 let c = rect.center();
                 draw_icon(ui.painter(), Rect::from_center_size(pos2(c.x, rect.top() + 86.0), vec2(110.0, 110.0)), Icon::Logo, t.accent, t.vnc);
                 ui.painter().text(pos2(c.x, rect.top() + 170.0), Align2::CENTER_CENTER, format!("{APP_NAME}."), ui_bold(s * 1.5), t.fg);
@@ -842,9 +998,9 @@ impl App {
                 let ver = env!("CARGO_PKG_VERSION").trim_end_matches(".0");
                 let lines: [(String, egui::FontId, egui::Color32); 4] = [
                     (format!("{} {ver} · {}", tr("Versión"), tr(RELEASE_DATE)), ui_font(s), t.muted),
-                    (tr("Un editor de texto y código ligero escrito en Rust.").into_owned(), ui_font(s), t.fg),
-                    (tr("Por Julio Albisua.").into_owned(), ui_font(s), t.fg),
-                    (tr("Licencia GPL 3.0").into_owned(), ui_bold(s), t.fg),
+                    (tr("Cid, un editor de texto IDE completo, ligero y libre.").into_owned(), ui_font(s), t.fg),
+                    (format!("© 2026 Julio Albisua · {}", tr("hecho en Rust")), ui_font(s), t.fg),
+                    (tr("Licencia Pública General de GNU, versión 3 (GPL v3)").into_owned(), ui_bold(s), t.fg),
                 ];
                 let mut y = rect.top() + 202.0;
                 for (text, font, color) in lines {
@@ -855,7 +1011,25 @@ impl App {
                 let mut job = egui::text::LayoutJob::simple(tr(WARRANTY).into_owned(), ui_font(s * 0.85), t.muted, rect.width() - 80.0);
                 job.halign = egui::Align::Center;
                 let warranty = ui.painter().layout_job(job);
+                let wh = warranty.size().y;
                 ui.painter().galley(pos2(c.x, y - s * 0.4), warranty, t.muted);
+                // El código y la licencia, en el navegador.
+                let links = [("Código fuente", env!("CARGO_PKG_REPOSITORY").to_string()), ("Texto de la licencia", "https://www.gnu.org/licenses/gpl-3.0.html".to_string())];
+                let ly = y - s * 0.4 + wh + s * 1.2;
+                let widths: Vec<f32> = links.iter().map(|(l, _)| text_w(ui.painter(), &tr(l), ui_font(s))).collect();
+                let mut lx = c.x - (widths.iter().sum::<f32>() + 30.0 * (links.len() - 1) as f32) * 0.5;
+                for ((label, url), w) in links.iter().zip(widths) {
+                    let lr = Rect::from_min_size(pos2(lx, ly - s * 0.7), vec2(w, s * 1.4));
+                    let resp = ui.interact(lr, id.with(("about-link", label)), Sense::click());
+                    let color = if resp.hovered() { t.fg } else { t.accent };
+                    ui.painter().text(pos2(lx, ly), Align2::LEFT_CENTER, tr(label), ui_font(s), color);
+                    ui.painter().hline(lx..=lx + w, ly + s * 0.65, Stroke::new(1.0, color));
+                    if resp.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                    resp.on_hover_text(url);
+                    lx += w + 30.0;
+                }
                 let r = Rect::from_center_size(pos2(c.x, rect.bottom() - 24.0 - bh * 0.5), vec2(110.0, bh));
                 if outline_button(ui, r, id.with("close"), "Cerrar", &lk, true).clicked() || enter {
                     close = true;
@@ -1045,6 +1219,19 @@ impl App {
                     close = true;
                 }
             }
+            Dialog::Print(pd) => {
+                // Esc con una lista abierta solo cierra la lista.
+                if esc && pd.list_open() {
+                    close = false;
+                    pd.close_list();
+                }
+                if self.print_ui(ui, full, pd, &lk, id, enter, bh) {
+                    if self.dialog.is_some() {
+                        return;
+                    }
+                    close = true;
+                }
+            }
             Dialog::File(fd) => match self.file_dialog_ui(ui, full, fd, &lk, id, enter, bh) {
                 crate::filedialog::Outcome::Stay => {}
                 crate::filedialog::Outcome::Close => close = true,
@@ -1067,6 +1254,31 @@ pub fn expand_home(path: &str) -> String {
     }
 }
 
+/// Las secciones de Apariencia.
+const APPEARANCE_SECTIONS: [(&str, Icon); 4] = [("Tema y colores", Icon::Eye), ("Texto e idioma", Icon::Edit), ("Ventana y barras", Icon::Sidebar), ("Editor", Icon::Outline)];
+
+/// Las secciones de «Ajustes del editor».
+const EDITOR_SECTIONS: [(&str, Icon); 3] = [("Escritura", Icon::Edit), ("Ficheros y guardado", Icon::Save), ("Git y herramientas", Icon::Git)];
+
+/// En qué sección de «Ajustes del editor» está una opción (por su grupo).
+fn editor_section(group: &str) -> u8 {
+    match group {
+        "Líneas largas" | "Margen derecho" | "Al escribir" | "Ortografía" => 0,
+        "Ficheros nuevos" | "Al guardar" | "Al salir" => 1,
+        _ => 2,
+    }
+}
+
+/// En qué sección de Apariencia está una opción (por su grupo).
+fn appearance_section(group: &str) -> u8 {
+    match group {
+        "Tema" | "Colores de las pestañas" => 0,
+        "Tipografía del editor" | "Tipografía de la interfaz" | "Tamaño de letra del editor" | "Tamaño de letra de la interfaz" | "Idioma" => 1,
+        "Se ve en el editor" => 3,
+        _ => 2,
+    }
+}
+
 const SETTINGS_PAGES: [&str; 5] = ["Apariencia", "Ajustes del editor", "Modelos de IA", "Sesiones remotas", "Atajos de teclado"];
 
 /// Todas las opciones de Ajustes, para buscarlas: (página, grupo, texto).
@@ -1085,6 +1297,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Colores de las pestañas", "Colores de las pestañas"),
     (0, "Pantalla completa (F11)", "Pantalla completa (F11)"),
     (0, "Pantalla completa (F11)", "Con la barra del agente de IA"),
+    (0, "Orden de los botones", "Orden de los botones"),
     (0, "Se ve en el editor", "Se ve en el editor"),
     (0, "Se ve en el editor", "Minimapa a la derecha del texto"),
     (0, "Se ve en el editor", "Archivos ocultos en el explorador"),
@@ -1131,6 +1344,9 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Permisos de Claude", "Permisos de Claude"),
     (2, "Contexto", "Contexto"),
     (2, "Contexto", "Decirle qué fichero y líneas tienes abiertos"),
+    (2, "Última instrucción", "Última instrucción"),
+    (2, "Última instrucción", "Dejarla fija arriba mientras se lee la respuesta"),
+    (2, "Última instrucción", "Líneas que se ven de ella"),
     (2, "Programa", "Programa"),
     (2, "Otros agentes", "Otros agentes"),
     (3, "Sesiones remotas", "Sesiones remotas"),

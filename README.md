@@ -33,8 +33,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.7.2-linux-x86_64.tar.gz
-cd cid-0.7.2-linux-x86_64
+tar xf cid-0.8.0-linux-x86_64.tar.gz
+cd cid-0.8.0-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -108,7 +108,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - Las tipografías se leen de las carpetas de Windows; la fecha, los avisos
   de la agenda y el portapapeles (HTML e imágenes) son los del sistema.
 - El PDF se hace con Edge (o Chrome); «Imprimir» se lo pide al programa que
-  tenga los PDF y, si no sabe, lo abre.
+  tenga los PDF (el papel, la doble cara y el color los pone la impresora)
+  y, si no sabe, lo abre.
 - SSH: el `ssh` de Windows no tiene conexión maestra, así que listar, abrir
   y guardar necesitan entrar con clave o con el agente (sin contraseña).
 - Claude: si no hay un `claude` en el `PATH`, se usa el que trae la
@@ -119,10 +120,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 
 - **Ventana propia**, sin la barra de título del sistema. Arriba, a todo lo
   ancho: el botón del logo con su menú (Nuevo archivo, Abrir archivo, Abrir
-  carpeta, Recientes, Guardar, Guardar como, Guardar todo, Recargar, vista
-  previa, ajuste de línea, barra lateral, terminal, Ajustes, Acerca de,
-  Salir), los botones de guardar, deshacer y rehacer (solo el icono), el de
-  ajustar las líneas y el de vista previa, `F11` y minimizar / maximizar /
+  carpeta, Recientes, Recargar, Imprimir y exportar, Ajustes, Acerca de,
+  Salir), los botones de guardar (con su flecha), imprimir, deshacer y
+  rehacer (solo el icono) y el de vista previa, `F11` y minimizar / maximizar /
   cerrar; el resto de la barra queda limpio. El logo puede ser icono y texto,
   solo el icono o solo el texto (Ajustes → Apariencia). La barra se arrastra
   para mover la ventana; doble clic la maximiza.
@@ -195,7 +195,7 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   ancho de la vista en lugar de desplazarse con la barra horizontal; ↑ y ↓
   van por las filas de la pantalla.
 - **Vista previa** de Markdown y de HTML (`Ctrl+Shift+V` o el botón del ojo):
-  títulos, listas, citas, código, tablas, enlaces e imágenes. Del HTML se ve
+  títulos, listas, citas, código, tablas, enlaces, imágenes y emojis en color. Del HTML se ve
   la estructura y el texto, sin CSS ni JavaScript. Los enlaces a otra parte
   del documento (`[Índice](#índice)`, con los nombres de los títulos como en
   GitHub, `{#id}` o un `id` de HTML) llevan a ella, y `otro.md#sección` abre
@@ -210,8 +210,23 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Visor**: las imágenes (PNG, JPEG, GIF animado, WebP, BMP, ICO; la rueda
   acerca, arrastrar mueve, doble clic ajusta) y los PDF (los lee y los
   dibuja el propio Cid, sin instalar nada; `Ctrl+rueda`, `Ctrl++` / `Ctrl+-` / `Ctrl+0` y el pellizco del
-  touchpad cambian el tamaño). En un PDF, la barra de abajo lleva además
+  touchpad cambian el tamaño, suave y hacia donde está el ratón; si la página
+  no cabe a lo ancho, se mueve también de lado; el desplazamiento y el
+  pellizco tienen inercia, y los bordes ceden y vuelven, como en Vista Previa). En un PDF, la barra de abajo lleva además
   **dos páginas** (una al lado de la otra) y **la página entera** (o las dos).
+- **Lector de PDF**: en la barra lateral, el botón **Páginas y marcadores**
+  (el **índice** y las **miniaturas**); en la barra de abajo, junto a «PDF»,
+  volver, anterior y siguiente, la **página actual / total** (`Ctrl+G`) y
+  **buscar** (`Ctrl+F`, `F3`, sin tildes ni mayúsculas); y los **enlaces**, a otra parte del PDF o a internet
+  («Volver» o `Alt+←` para regresar). **Rellena formularios** (los de la
+  Administración y cualquiera: texto, casillas de una letra, marcas, opciones
+  y listas; `Tab` pasa al siguiente) y **firma con una imagen** («Firmar», en la barra de arriba: PNG o JPG,
+  que se pone, se mueve y se agranda con el ratón; si tiene fondo blanco se
+  quita). Se guarda en el mismo PDF con `Ctrl+S`, sin Acrobat.
+  **«Exportar»**, también arriba, pasa el PDF a **Word** (con el diseño de la
+  página o solo el texto, en párrafos y títulos), OpenDocument, PowerPoint,
+  texto, página web o imágenes PNG/JPG, sin subirlo a ninguna web (conservar
+  el diseño lo hace LibreOffice, si está instalado).
   Los **documentos** de Word (`.docx`, y también el antiguo `.doc`),
   OpenDocument de LibreOffice (`.odt`, `.ott`, `.fodt`) y RTF se ven **en
   páginas**, como en un procesador de textos: con sus márgenes, encabezados
@@ -274,10 +289,14 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   tal como estaba antes o como quedó, checkout, revert, cherry-pick, reset,
   rama o etiqueta desde ahí. También el historial y el *blame* de un fichero.
   La rama se ve en la línea de estado.
+- **Inercia al desplazar** con dos dedos en el touchpad, en todo Cid: al
+  levantarlos, lo que se mueve sigue deslizándose y frena poco a poco.
 - **Sesión, como Notepad++**: al salir no pregunta; al volver a abrir la
   carpeta están las mismas pestañas, incluso las que no se habían guardado
   (y las «sin título»). Se guarda cada pocos segundos en
-  `~/.local/state/cid/sessions/`. Se puede quitar en Ajustes.
+  `~/.local/state/cid/sessions/`. Se puede quitar en Ajustes. Sin decirle
+  carpeta, Cid se abre en la de la última vez; lanzado desde la terminal, en
+  la carpeta donde se esté.
 - **Código** (con el servidor LSP del lenguaje): errores y avisos subrayados y
   contados en la línea de estado; `F12` / `Ctrl+clic` ir a la definición,
   `Ctrl+F12` a la declaración, también a la implementación, `Alt+F12` **ver la
@@ -343,10 +362,12 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   sus colores.
 - **Barra de arriba**: el menú Cid (archivos, imprimir, comparar, SSH,
   ajustes) y a su lado **Edición** (líneas, mayúsculas, sangría, plegar,
-  macros, tareas, depurar); luego guardar, deshacer, rehacer, ajustar, vista
-  previa (clic derecho: al lado), vista partida y nuevo. Los botones pueden
-  ser solo icono, solo texto o los dos (Ajustes → Apariencia). Abajo a la
-  izquierda: barra lateral, terminal y pantalla completa.
+  macros, tareas, depurar); luego guardar (con su flecha: guardar como,
+  guardar todo), imprimir, deshacer, rehacer, vista previa (clic derecho:
+  al lado) y nuevo. Los botones pueden ser solo icono, solo texto o los dos.
+  Abajo a la izquierda: barra lateral, terminal, pantalla completa, vista
+  partida y ajustar las líneas. Los botones de las dos barras se ordenan
+  como quieras arrastrándolos (Ajustes → Apariencia → Ventana y barras).
 - **F11** (la barra de abajo sigue a la vista): toda la ventana a pantalla completa o solo el editor (con la vista
   partida y la terminal, y si se quiere la barra del agente de IA), según
   Ajustes → Apariencia.
@@ -522,12 +543,21 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Codificación y fin de línea** desde la línea de estado (UTF-8 / Latin-1,
   LF / CRLF).
 - **Visor hexadecimal** para los binarios.
-- **Imprimir y exportar** (menú del logo): a HTML, a PDF (con Chromium sin
-  ventana) e imprimir con `lp`. El código sale con colores y números de
-  línea; el Markdown, ya formateado. Al exportar, una ventanita pregunta la
-  carpeta y el nombre del fichero (y si se sustituye uno que ya existe).
-  Las notas también: tal como se ven (PDF, HTML) o en Markdown, con sus
-  casillas, tablas e imágenes.
+- **Imprimir** (el botón de la impresora, junto a guardar): una ventana con
+  la impresora (o «Guardar como PDF»), las copias, las páginas (`1-3, 5`),
+  el papel (A4, A3, A5, Carta, Legal), la orientación, la doble cara, color
+  o blanco y negro y el **tema de impresión**, y a la derecha **las hojas tal
+  como saldrán**. Sirve para todo: los PDF (con lo rellenado y las firmas) y
+  los Word salen con sus páginas, ajustadas a la hoja; el código, con los
+  números de línea y las líneas largas ajustadas; Markdown, HTML, las notas,
+  los CSV y las hojas de cálculo, como en su vista previa. Por defecto con el
+  tema White (fondo blanco, para no gastar tinta). Se imprime con `lp` (las
+  opciones van a CUPS); a PDF, las hojas tal cual (en blanco y negro, un PDF
+  ya hecho se guarda como imagen, como saldría).
+- **Exportar a PDF** (menú Cid): la misma ventana, sin las opciones de la
+  impresora, y un PDF con el texto (se puede buscar y copiar). Exportar a
+  HTML (con el tema de impresión) y las notas, también a Markdown. Lo que no
+  viene ya en páginas lo pasa a PDF Chromium sin ventana.
 
 ### Sesiones remotas (SSH)
 
@@ -633,6 +663,21 @@ contesta una copia de la conversación (sin herramientas, sin cambiar nada y
 sin guardarse), en una tarjeta que se cierra con su aspa, sin parar ni
 ensuciar lo que Claude esté haciendo.
 
+**Como en Claude Code**: al escribir **`/`** sale el menú de órdenes
+(`/clear`, `/compact`, `/context`, `/model`, `/effort`, `/plan`, `/export`,
+`/diff` y las del proyecto y sus habilidades); **`@`** busca un fichero del
+proyecto y lo adjunta; **↑/↓** en la caja vacía traen lo escrito antes;
+**`!orden`** lanza una orden en la carpeta del proyecto y su salida va con el
+próximo mensaje. Encima de la caja queda fija la **lista de tareas** de Claude
+y, mientras trabaja, se ve qué hace y cuánto lleva; lo que **razona** sale
+plegado bajo «Razonamiento». La **última instrucción** queda fija arriba
+mientras se lee la respuesta (recortada si es larga, con «Mostrar más»; se
+cambia en Ajustes → Modelos de IA). Debajo de la caja se eligen el **modo** (Preguntar,
+Editar solo, Plan o Todo; también con `Shift+Tab`, sin pararle) y el
+**esfuerzo**, y se ve el **contexto usado**; en «···», **exportar la
+conversación** (Markdown o nota) y **revisar todos sus cambios juntos**. Con el
+teclado en la caja, **`Esc` le para**.
+
 ### Otros agentes (`agentes.json`)
 
 La barra no es solo de Claude: **pulsando el nombre del agente**, arriba a la
@@ -723,9 +768,14 @@ cinco páginas. El campo **Buscar en Ajustes** (arriba a la
 derecha, o `Ctrl+F` con Ajustes abierto) encuentra cualquier opción, en
 español o en inglés: un clic lleva a ella y la ilumina.
 
-- **Apariencia**: tema, tipografías, tamaños, redondez, idioma y lo que se ve
-  en el editor (minimapa, guías de sangría, cabecera fija, ruta y símbolos,
-  muestras de color, paréntesis de colores, tipos deducidos).
+- **Apariencia**, en secciones con una columna a la izquierda (como los
+  ajustes de GNOME): **Tema y colores** (el tema y los colores de las
+  pestañas), **Texto e idioma** (tipografías, tamaños, idioma), **Ventana y
+  barras** (redondez, botones de la ventana, estilo de los botones, logo,
+  pantalla completa y el **orden de los botones** de la barra de arriba y de
+  la de abajo, que se arrastran) y **Editor** (minimapa, guías de sangría,
+  cabecera fija, ruta y símbolos, muestras de color, paréntesis de colores,
+  tipos deducidos).
 - **Ajustes del editor**: ajuste de línea, margen, al escribir (cerrar
   paréntesis, Emmet, ortografía y su diccionario), al guardar (quitar espacios,
   dar formato, guardar solo), git (marcas, autor de la línea), recordar la
@@ -757,7 +807,9 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/snippets.rs` | Los esqueletos de código de cada lenguaje |
 | `src/gallery.rs` | Plantillas…: las de fichero y de código, por lenguaje |
 | `src/preview.rs` | La vista previa de Markdown y HTML |
-| `src/media.rs` | El visor de imágenes y de PDF |
+| `src/media.rs` | El visor de imágenes |
+| `src/pdfview.rs` | El lector de PDF: páginas, índice, miniaturas, buscar, enlaces, formularios y firmas |
+| `src/pdfdoc.rs` | Lo de dentro de un PDF (índice, enlaces, campos) y guardar lo rellenado y las firmas (con lopdf) |
 | `assets/dict/` | Los diccionarios del corrector (español de RLA-ES y inglés de SCOWL, con sus licencias) |
 | `src/sheet.rs` | Las hojas de cálculo y los CSV como tabla |
 | `src/office.rs` | Leer los documentos (Word, OpenDocument, RTF): en páginas (PDF en la caché) y en HTML para leerlos de corrido |
@@ -790,14 +842,17 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/spell.rs` | El corrector ortográfico |
 | `src/templates.rs` | Las plantillas de los ficheros nuevos |
 | `src/cliphist.rs` | El historial de lo copiado |
-| `src/print.rs` | Imprimir y exportar a HTML y PDF (y las notas, a Markdown) |
+| `src/print.rs` | Imprimir y exportar: el HTML con el tema de impresión, el PDF, `lp`, las páginas elegidas (y las notas, a Markdown) |
+| `src/printdlg.rs` | La ventana de imprimir y de exportar a PDF, con la vista de las hojas |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
 | `src/testrun.rs` | Las pruebas: encontrarlas (en el fichero y en el proyecto), ejecutarlas, leer qué salió y crear las de un fichero |
 | `src/testpanel.rs` | El panel Pruebas de la barra lateral |
 | `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |
+| `src/pdfexport.rs` | Exportar un PDF a Word, PowerPoint, texto, HTML e imágenes |
 | `src/agent.rs` | El panel de Claude |
+| `src/agentbox.rs` | La caja de escribir del panel: «/», «@», «!», tareas, modo y esfuerzo |
 | `src/agents.rs` | Los otros agentes del panel: `agentes.json` y las consultas por MCP |
 | `src/notes.rs`, `src/agenda.rs` | El panel de notas con sus carpetas; la agenda |
 | `src/rich/` | El editor de notas con formato: modelo, lectura y escritura en HTML, vista y cinta |

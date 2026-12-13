@@ -27,6 +27,7 @@ const DEBUG_TAB: usize = usize::MAX;
 impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.momentum_skip = None;
         { let _t = crate::prof::t("begin_frame"); self.begin_frame(&ctx); }
         self.clips_begin(&ctx);
         { let _t = crate::prof::t("apply_visuals"); self.apply_visuals(&ctx); }
@@ -160,6 +161,7 @@ impl App {
             SideTab::Outline if !self.has_outline() => SideTab::Explorer,
             SideTab::Snippets if !self.is_code() => SideTab::Explorer,
             SideTab::Notes if !self.settings.notes => SideTab::Explorer,
+            SideTab::Pdf if !self.doc().is_some_and(|d| d.pdf.is_some()) => SideTab::Explorer,
             other => other,
         }
     }
@@ -302,7 +304,6 @@ impl App {
     }
 
     pub fn logo_menu(&self, at: egui::Pos2) -> Menu {
-        let has = self.doc().is_some();
         let recent_files: Vec<MenuItem> = self
             .settings
             .recent_files
@@ -331,19 +332,18 @@ impl App {
                 MenuItem::new("Abrir archivo…", "Ctrl+O", Action::OpenFileDialog),
                 MenuItem::new("Abrir carpeta…", "Ctrl+Shift+O", Action::OpenFolderDialog),
                 MenuItem::sub("Recientes", recent),
-                MenuItem::new("Guardar", "Ctrl+S", Action::Save).sep().enabled(has),
-                MenuItem::new("Guardar como…", "Ctrl+Shift+S", Action::SaveAs).enabled(has),
-                MenuItem::new("Guardar todo", "", Action::SaveAll).enabled(has),
-                MenuItem::new("Recargar del disco", "", Action::Reload).enabled(self.doc().is_some_and(|d| d.path.is_some())),
+                MenuItem::new("Recargar del disco", "", Action::Reload).sep().enabled(self.doc().is_some_and(|d| d.path.is_some())),
                 MenuItem::new("Historial local…", "", Action::LocalHistory).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),
                 MenuItem::sub(
                     "Imprimir y exportar",
-                    if self.doc().is_some_and(|d| !d.is_media() || d.note.is_some()) {
+                    if self.doc().is_some_and(|d| d.diff.is_none()) {
                         let mut v = vec![
                             MenuItem::new("Imprimir…", "", Action::Export(crate::print::Export::Print)),
-                            MenuItem::new("Exportar a PDF", "", Action::Export(crate::print::Export::Pdf)),
-                            MenuItem::new("Exportar a HTML", "", Action::Export(crate::print::Export::Html)),
+                            MenuItem::new("Exportar a PDF…", "", Action::Export(crate::print::Export::Pdf)),
                         ];
+                        if self.doc().is_some_and(|d| !d.is_media() || d.note.is_some()) {
+                            v.push(MenuItem::new("Exportar a HTML", "", Action::Export(crate::print::Export::Html)));
+                        }
                         if self.doc().is_some_and(|d| d.note.is_some()) {
                             v.push(MenuItem::new("Exportar a Markdown", "", Action::Export(crate::print::Export::Markdown)));
                         }
@@ -421,7 +421,7 @@ impl App {
         let (has, dirty, can_undo, can_redo, previewable, previewing, text) = match self.doc() {
             Some(d) => (
                 true,
-                !d.is_media() && !d.temp && (d.buf.dirty() || d.path.is_none()),
+                (!d.is_media() && !d.temp && (d.buf.dirty() || d.path.is_none())) || d.dirty(),
                 d.buf.can_undo(),
                 d.buf.can_redo(),
                 d.can_preview(),
@@ -479,59 +479,116 @@ impl App {
             resp.on_hover_text(tr(tip));
             (clicked, r)
         };
-        let (edit, er) = tool(ui, &mut x, Icon::Edit, "Edición", "Edición: líneas, mayúsculas, sangría, plegar, macros…", true, false, true);
-        if edit {
-            self.menu = Some(self.edit_menu(pos2(er.left(), bar.bottom() + 2.0)));
-        }
-        x += 6.0;
-        if tool(ui, &mut x, Icon::Save, "Guardar", "Guardar (Ctrl+S)", dirty, false, false).0 {
-            self.actions.push(Action::Save);
-        }
-        if tool(ui, &mut x, Icon::Undo, "Deshacer", "Deshacer (Ctrl+Z)", can_undo && text, false, false).0 {
-            self.actions.push(Action::Undo);
-        }
-        if tool(ui, &mut x, Icon::Redo, "Rehacer", "Rehacer (Ctrl+Y)", can_redo && text, false, false).0 {
-            self.actions.push(Action::Redo);
-        }
-        x += 8.0;
-        if tool(ui, &mut x, Icon::Wrap, "Ajustar", "Ajustar las líneas largas (Alt+Z)", true, self.settings.wrap, false).0 {
-            self.actions.push(Action::ToggleWrap);
-        }
-        if previewable {
-            let (clicked, eye) = tool(ui, &mut x, Icon::Eye, "Vista previa", "Vista previa (Ctrl+Shift+V) · clic derecho: al lado", true, previewing, false);
-            if clicked {
-                self.actions.push(Action::TogglePreview);
-            }
-            // Solo el clic derecho (un widget encima del botón le robaría también el clic normal).
-            if eye.right() <= limit && ui.rect_contains_pointer(eye) && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
-                self.actions.push(Action::SplitPreview);
-            }
-        }
-        // Ejecutar (scripts) o compilar (C, Ada…), con su menú.
-        if self.settings.run_button {
-            if let Some(plan) = self.run_plan() {
-                let (icon, label, tip) = if plan.script {
-                    (Icon::Play, "Ejecutar", "Ejecutar o depurar este script (Ctrl+F5 · Ctrl+Shift+F5)")
-                } else {
-                    (Icon::Hammer, "Compilar", "Compilar, ejecutar o depurar (Ctrl+F5 · Ctrl+Shift+F5)")
-                };
-                let (c, rr) = tool(ui, &mut x, icon, label, tip, true, false, true);
-                if c {
-                    self.menu = self.run_menu(pos2(rr.left(), bar.bottom() + 2.0));
+        // En el orden elegido (Ajustes → Apariencia → Ventana y barras).
+        let order = bar_order(&self.settings.top_buttons, TOP_BUTTONS);
+        for key in order {
+            match key {
+                // Solo con un fichero que se edita como texto (no un PDF, una imagen, una nota…).
+                "edit" if self.doc().is_some_and(|d| !d.is_media() && !d.office) => {
+                    let (edit, er) = tool(ui, &mut x, Icon::Edit, "Edición", "Edición: líneas, mayúsculas, sangría, plegar, macros…", true, false, true);
+                    if edit {
+                        self.menu = Some(self.edit_menu(pos2(er.left(), bar.bottom() + 2.0)));
+                    }
                 }
+                "save" => {
+                    // Guardar, con la flecha para «Guardar como…» y «Guardar todo».
+                    let (c, sr) = tool(ui, &mut x, Icon::Save, "Guardar", "Guardar (Ctrl+S) · la flecha: guardar como, guardar todo", has, false, true);
+                    if c {
+                        let arrow = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.x >= sr.right() - 20.0);
+                        if arrow || !dirty {
+                            let any = self.docs.iter().any(|d| d.dirty());
+                            self.menu = Some(Menu::new(
+                                pos2(sr.left(), bar.bottom() + 2.0),
+                                vec![
+                                    MenuItem::new("Guardar", "Ctrl+S", Action::Save).enabled(dirty),
+                                    MenuItem::new("Guardar como…", "Ctrl+Shift+S", Action::SaveAs),
+                                    MenuItem::new("Guardar todo", "", Action::SaveAll).enabled(any),
+                                ],
+                            ));
+                        } else {
+                            self.actions.push(Action::Save);
+                        }
+                    }
+                }
+                "print" => {
+                    // Imprimir (también a PDF).
+                    let printable = self.doc().is_some_and(|d| d.diff.is_none());
+                    if tool(ui, &mut x, Icon::Print, "Imprimir", "Imprimir o guardar como PDF, con la vista de las hojas", printable, false, false).0 {
+                        self.actions.push(Action::Export(crate::print::Export::Print));
+                    }
+                }
+                "undo" => {
+                    if tool(ui, &mut x, Icon::Undo, "Deshacer", "Deshacer (Ctrl+Z)", can_undo && text, false, false).0 {
+                        self.actions.push(Action::Undo);
+                    }
+                }
+                "redo" => {
+                    if tool(ui, &mut x, Icon::Redo, "Rehacer", "Rehacer (Ctrl+Y)", can_redo && text, false, false).0 {
+                        self.actions.push(Action::Redo);
+                    }
+                }
+                "preview" if previewable => {
+                    let (clicked, eye) = tool(ui, &mut x, Icon::Eye, "Vista previa", "Vista previa (Ctrl+Shift+V) · clic derecho: al lado", true, previewing, false);
+                    if clicked {
+                        self.actions.push(Action::TogglePreview);
+                    }
+                    // Solo el clic derecho (un widget encima del botón le robaría también el clic normal).
+                    if eye.right() <= limit && ui.rect_contains_pointer(eye) && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
+                        self.actions.push(Action::SplitPreview);
+                    }
+                }
+                // Ejecutar (scripts) o compilar (C, Ada…), con su menú.
+                "run" if self.settings.run_button => {
+                    if let Some(plan) = self.run_plan() {
+                        let (icon, label, tip) = if plan.script {
+                            (Icon::Play, "Ejecutar", "Ejecutar o depurar este script (Ctrl+F5 · Ctrl+Shift+F5)")
+                        } else {
+                            (Icon::Hammer, "Compilar", "Compilar, ejecutar o depurar (Ctrl+F5 · Ctrl+Shift+F5)")
+                        };
+                        let (c, rr) = tool(ui, &mut x, icon, label, tip, true, false, true);
+                        if c {
+                            self.menu = self.run_menu(pos2(rr.left(), bar.bottom() + 2.0));
+                        }
+                    }
+                }
+                // En un PDF: firmar (con la imagen de siempre u otra).
+                "sign" if self.doc().is_some_and(|d| !d.office && d.pdf.as_ref().is_some_and(|p| p.editable)) => {
+                    let (c, fr) = tool(ui, &mut x, Icon::Edit, "Firmar", "Poner una firma (una imagen PNG o JPG) en el PDF", true, false, false);
+                    if c {
+                        match self.settings.pdf_signature.clone().filter(|p| std::path::Path::new(p).is_file()) {
+                            Some(img) => {
+                                let name = std::path::Path::new(&img).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                self.menu = Some(Menu::new(
+                                    pos2(fr.left(), bar.bottom() + 2.0),
+                                    vec![
+                                        MenuItem::new(&format!("{} ({name})", tr("Usar mi firma")), "", Action::PdfSignature(img.into())),
+                                        MenuItem::new("Elegir otra imagen…", "", Action::PdfPickSignature),
+                                    ],
+                                ));
+                            }
+                            None => self.actions.push(Action::PdfPickSignature),
+                        }
+                    }
+                }
+                // En un PDF: exportarlo a Word y a otros formatos.
+                "pdfexport" if self.doc().is_some_and(|d| !d.office && d.pdf.is_some()) => {
+                    let (c, er) = tool(ui, &mut x, Icon::Export, "Exportar", "Exportar el PDF a Word, PowerPoint, texto, página web o imágenes", true, false, true);
+                    if c {
+                        self.pdf_export_menu(pos2(er.left(), bar.bottom() + 2.0));
+                    }
+                }
+                // El «+» solo cuando no se ve la fila de pestañas ni las de la barra
+                // lateral (que ya llevan el suyo); con la fila llena (desplazándose),
+                // el suyo deja sitio a las flechas y sale aquí.
+                "new" => {
+                    let side_tabs = self.settings.sidebar && self.side_shown() == SideTab::Tabs;
+                    let tab_row = self.docs.len() > 1 && !side_tabs;
+                    if (!tab_row || self.tabs_overflow) && !side_tabs && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
+                        self.actions.push(Action::NewFile);
+                    }
+                }
+                _ => {}
             }
-        }
-        if tool(ui, &mut x, Icon::Split, "Partir", "Vista partida (Ctrl+\\)", has, self.split.view.is_some(), false).0 {
-            self.actions.push(Action::ToggleSplit);
-        }
-        x += 8.0;
-        // El «+» solo cuando no se ve la fila de pestañas ni las de la barra
-        // lateral (que ya llevan el suyo); con la fila llena (desplazándose),
-        // el suyo deja sitio a las flechas y sale aquí.
-        let side_tabs = self.settings.sidebar && self.side_shown() == SideTab::Tabs;
-        let tab_row = self.docs.len() > 1 && !side_tabs;
-        if (!tab_row || self.tabs_overflow) && !side_tabs && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
-            self.actions.push(Action::NewFile);
         }
         // El hueco se queda limpio (el fichero ya sale en su pestaña y abajo).
         let _ = limit;
@@ -596,7 +653,7 @@ impl App {
         let widths: Vec<f32> = self
             .docs
             .iter()
-            .map(|d| (text_w(ui.painter(), &d.name, bold.clone()) + 58.0 + if d.buf.dirty() { 14.0 } else { 0.0 }).clamp(96.0, 260.0))
+            .map(|d| (text_w(ui.painter(), &d.name, bold.clone()) + 58.0 + if d.dirty() { 14.0 } else { 0.0 }).clamp(96.0, 260.0))
             .collect();
         let total: f32 = widths.iter().sum::<f32>() + 5.0 * n as f32;
         let full_avail = (tabs_right - bar.left() - 8.0 - plus_w - 6.0).max(60.0);
@@ -680,7 +737,7 @@ impl App {
                 continue;
             }
             let active = i == self.active;
-            let dirty = self.docs[i].buf.dirty();
+            let dirty = self.docs[i].dirty();
             let resp = ui.interact(r.intersect(clip), Id::unique(("tab", self.docs[i].id)), Sense::click_and_drag());
             // Arrastrarla: cambia de sitio en la fila o, fuera de la ventana, de ventana.
             if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -810,6 +867,7 @@ impl App {
             (Icon::Folder, SideTab::Explorer, "Explorador (Ctrl+Shift+E)", true),
             (Icon::Tabs, SideTab::Tabs, "Pestañas (Ctrl+Shift+T)", true),
             (Icon::Outline, SideTab::Outline, "Navegar por el fichero (Ctrl+Shift+N)", self.has_outline()),
+            (Icon::FitPage, SideTab::Pdf, "Páginas y marcadores del PDF", self.doc().is_some_and(|d| d.pdf.is_some())),
             (Icon::Snippet, SideTab::Snippets, "Esqueletos de código", code),
             (Icon::Search, SideTab::Search, "Buscar (Ctrl+F)", true),
             (Icon::Git, SideTab::Git, "Git (Ctrl+Shift+G)", true),
@@ -846,6 +904,18 @@ impl App {
         self.panel_scroll[which]
     }
 
+    // ---- el panel del PDF: marcadores y miniaturas ----
+
+    fn pdf_panel(&mut self, ui: &mut Ui, rect: Rect, lk: &Look) {
+        let n = self.doc().and_then(|d| d.pdf.as_ref()).map(|p| p.pages).unwrap_or(0);
+        let what = if n == 1 { tr("1 página").into_owned() } else { tr(&format!("{n} páginas")).into_owned() };
+        let top = self.panel_header(ui, rect, lk, "PDF", &what);
+        let list = Rect::from_min_max(pos2(rect.left(), top), rect.max);
+        if let Some(pdf) = self.docs.get_mut(self.active).and_then(|d| d.pdf.as_mut()) {
+            pdf.side_ui(ui, list, lk);
+        }
+    }
+
     // ---- el panel de pestañas ----
 
     fn tabs_panel(&mut self, ui: &mut Ui, rect: Rect, lk: &Look) {
@@ -880,7 +950,7 @@ impl App {
             p.rect_filled(r, rad, if active { mix(t.bg, color, 0.30) } else if over { mix(t.bg, color, 0.16) } else { mix(t.bg, color, 0.07) });
             p.rect_filled(Rect::from_min_max(r.min + vec2(0.0, 3.0), pos2(r.left() + 4.0, r.bottom() - 3.0)), 2.0, color);
             let mut tx = r.left() + 14.0;
-            if self.docs[i].buf.dirty() {
+            if self.docs[i].dirty() {
                 p.circle_filled(pos2(tx + 4.0, r.center().y), 4.0, t.warn);
                 tx += 14.0;
             }
@@ -1483,7 +1553,18 @@ impl App {
                 // Sobre el panel de al lado, el pellizco es suyo: se le deja.
                 let over_side = other.is_some_and(|r| ui.rect_contains_pointer(r));
                 // A pasos, como los botones − y + de la barra de abajo.
+                // En un PDF, en cambio, continuo y con inercia, como en Vista Previa.
+                let pdf_here = doc.diff.is_none() && doc.image.is_none() && doc.sheet.is_none() && doc.pdf.is_some();
+                self.momentum_skip = pdf_here.then_some(ed);
+                let mut pinch_now = None;
                 let steps = match self.pinch.as_mut() {
+                    Some(p) if !over_side && pdf_here => {
+                        let n = p.take_now();
+                        if over || n.ended {
+                            pinch_now = Some(n);
+                        }
+                        0
+                    }
                     Some(p) if !over_side => {
                         let n = p.steps();
                         if over { n } else { 0 }
@@ -1493,6 +1574,9 @@ impl App {
                 let fs = self.settings.font_size;
                 // El menú del botón derecho del visor (copiar, seleccionar todo).
                 let mut vmenu = None;
+                // El PDF pide la imagen de la firma, o tiene el teclado en una caja suya.
+                let mut pdf_pick = false;
+                let mut pdf_focus = false;
                 // La coincidencia a la que ha ido la vista previa (para la lista de Buscar).
                 let mut picked = None;
                 if let Some(dv) = doc.diff.as_mut() {
@@ -1521,11 +1605,19 @@ impl App {
                     clicked = sh.ui(ui, ed, lk, !modal, editor_keys);
                     vmenu = sh.context.take();
                 } else if let Some(pdf) = doc.pdf.as_mut() {
-                    if steps != 0 {
-                        pdf.set_zoom(pdf.zoom * 1.15f32.powi(steps));
+                    if let Some(n) = pinch_now {
+                        pdf.pinch(n.factor, n.began, n.ended, n.active);
                     }
+                    if doc.office {
+                        pdf.editable = false;
+                    }
+                    pdf.sign_image = self.settings.pdf_signature.as_ref().map(std::path::PathBuf::from);
                     clicked = pdf.ui(ui, ed, lk, !modal, editor_keys);
                     vmenu = pdf.context.take();
+                    pdf_focus = pdf.holds_focus(&ctx);
+                    if pdf.ask.take() == Some(crate::pdfview::PdfAsk::PickSignature) {
+                        pdf_pick = true;
+                    }
                 } else if doc.office && doc.pages_rx.is_some() && !doc.reading {
                     // Mientras se reparte en páginas (la primera vez tarda un poco).
                     let p = ui.painter_at(ed);
@@ -1575,10 +1667,15 @@ impl App {
                 }
                 if clicked {
                     self.focus = Focus::Editor;
-                    release_focus(&ctx);
+                    if !pdf_focus {
+                        release_focus(&ctx);
+                    }
                 }
                 if let Some(url) = link {
                     self.actions.push(Action::OpenLink(url));
+                }
+                if pdf_pick {
+                    self.actions.push(Action::PdfPickSignature);
                 }
             } else {
             // El pellizco sobre el texto: la letra, punto a punto (como Ctrl++ / Ctrl+-).
@@ -2182,6 +2279,7 @@ impl App {
             SideTab::Search => self.search_panel(ui, side, lk),
             SideTab::Git => self.git_panel(ui, side, lk),
             SideTab::Tests => self.tests_panel(ui, side, lk),
+            SideTab::Pdf => self.pdf_panel(ui, side, lk),
         }
         // El borde: se arrastra para cambiar el ancho.
         let grip = Rect::from_min_max(pos2(side.right() - 3.0, side.top()), pos2(side.right() + 3.0, side.bottom()));
@@ -2206,36 +2304,62 @@ impl App {
         p.hline(bar.x_range(), bar.top(), Stroke::new(1.0, t.border));
         let y = bar.center().y;
         let mut right = String::new();
+        let mut pdf_at: Option<f32> = None;
         let mut lang: Option<String> = None;
         let mut problems = (0usize, 0usize);
-        // A la izquierda del todo, el botón de la barra lateral.
-        let sb = Rect::from_min_max(pos2(bar.left() + 4.0, bar.top() + 3.0), pos2(bar.left() + 4.0 + bar.height() * 1.25, bar.bottom() - 2.0));
-        let resp = icon_button(ui, sb, Id::unique("status-sidebar"), Icon::Sidebar, lk, if self.zen { self.zen_side } else { self.settings.sidebar }, true);
-        if resp.clicked() {
-            self.actions.push(Action::ToggleSidebar);
-        }
-        resp.on_hover_text(tr("Barra lateral (Ctrl+B)"));
-        // Y a su lado, el de la terminal.
-        let tb = sb.translate(vec2(sb.width() + 3.0, 0.0));
-        let resp = icon_button(ui, tb, Id::unique("status-term"), Icon::Terminal, lk, self.term_open, true);
-        if resp.clicked() {
-            if self.term_open {
-                self.term_open = false;
-                self.focus = Focus::Editor;
-            } else {
-                self.actions.push(Action::ToggleTerminal);
+        // A la izquierda, sus botones en el orden elegido.
+        let side = bar.height() * 1.25;
+        let mut bx = bar.left() + 4.0;
+        for key in bar_order(&self.settings.bottom_buttons, BOTTOM_BUTTONS) {
+            let r = Rect::from_min_max(pos2(bx, bar.top() + 3.0), pos2(bx + side, bar.bottom() - 2.0));
+            bx += side + 3.0;
+            match key {
+                "sidebar" => {
+                    let resp = icon_button(ui, r, Id::unique("status-sidebar"), Icon::Sidebar, lk, if self.zen { self.zen_side } else { self.settings.sidebar }, true);
+                    if resp.clicked() {
+                        self.actions.push(Action::ToggleSidebar);
+                    }
+                    resp.on_hover_text(tr("Barra lateral (Ctrl+B)"));
+                }
+                "terminal" => {
+                    let resp = icon_button(ui, r, Id::unique("status-term"), Icon::Terminal, lk, self.term_open, true);
+                    if resp.clicked() {
+                        if self.term_open {
+                            self.term_open = false;
+                            self.focus = Focus::Editor;
+                        } else {
+                            self.actions.push(Action::ToggleTerminal);
+                        }
+                    }
+                    resp.on_hover_text(tr("Terminal (Ctrl+J)"));
+                }
+                "fullscreen" => {
+                    let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    let resp = icon_button(ui, r, Id::unique("status-f11"), Icon::Fullscreen, lk, full, true);
+                    if resp.clicked() {
+                        self.actions.push(Action::ToggleFullscreen);
+                    }
+                    resp.on_hover_text(tr("Pantalla completa (F11)"));
+                }
+                "split" => {
+                    let has = self.doc().is_some();
+                    let resp = icon_button(ui, r, Id::unique("status-split"), Icon::Split, lk, self.split.view.is_some(), true);
+                    if resp.clicked() && has {
+                        self.actions.push(Action::ToggleSplit);
+                    }
+                    resp.on_hover_text(tr("Vista partida (Ctrl+\\)"));
+                }
+                "wrap" => {
+                    let resp = icon_button(ui, r, Id::unique("status-wrap"), Icon::Wrap, lk, self.settings.wrap, true);
+                    if resp.clicked() {
+                        self.actions.push(Action::ToggleWrap);
+                    }
+                    resp.on_hover_text(tr("Ajustar las líneas largas (Alt+Z)"));
+                }
+                _ => bx -= side + 3.0,
             }
         }
-        resp.on_hover_text(tr("Terminal (Ctrl+J)"));
-        // Y la pantalla completa.
-        let fb = tb.translate(vec2(tb.width() + 3.0, 0.0));
-        let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let resp = icon_button(ui, fb, Id::unique("status-f11"), Icon::Fullscreen, lk, full, true);
-        if resp.clicked() {
-            self.actions.push(Action::ToggleFullscreen);
-        }
-        resp.on_hover_text(tr("Pantalla completa (F11)"));
-        let mut x = fb.right() + 14.0;
+        let mut x = bx + 11.0;
         // Una tarea en marcha con su salida oculta: su nombre y el tiempo (clic: verla).
         if self.output.running && !(self.term_open && self.show_output) {
             let secs = self.output.started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
@@ -2254,7 +2378,7 @@ impl App {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
         if let Some(doc) = self.doc() {
-            let dirty = doc.buf.dirty() || doc.note.as_ref().is_some_and(|n| n.dirty);
+            let dirty = doc.dirty() || doc.note.as_ref().is_some_and(|n| n.dirty);
             p.circle_filled(pos2(x, y), 4.0, if dirty { t.warn } else { t.green });
             x += 14.0;
             let state = if let Some(nv) = &doc.note {
@@ -2265,6 +2389,12 @@ impl App {
                 }
             } else if doc.diff.is_some() {
                 "Comparación"
+            } else if doc.pdf.as_ref().is_some_and(|p| p.editable && !doc.office) {
+                if dirty {
+                    "Sin guardar"
+                } else {
+                    "PDF"
+                }
             } else if doc.is_media() || doc.temp || doc.office {
                 "Solo lectura"
             } else if doc.preview.is_some() {
@@ -2280,13 +2410,18 @@ impl App {
             let state: &str = &state;
             p.text(pos2(x, y), Align2::LEFT_CENTER, state, ui_bold(s), t.fg);
             x += text_w(&p, state, ui_bold(s)) + 18.0;
+            // En un PDF, sus botones (página, buscar…) justo al lado.
+            if let Some(pdf) = doc.pdf.as_ref() {
+                pdf_at = Some(x - 6.0);
+                x += pdf.status_width(bar.height() - 4.0, lk, &p);
+            }
             let syntax = self.syn.set.syntaxes()[doc.syn.syntax].name.clone();
             if let Some(dv) = &doc.diff {
                 right = if dv.same() { tr("Son iguales").into_owned() } else { tr(&format!("{} añadidas · {} borradas · {} cambiadas", dv.added, dv.deleted, dv.changed)).into_owned() };
             } else if let Some(img) = &doc.image {
                 right = img.info().to_string();
-            } else if let Some(pdf) = &doc.pdf {
-                right = pdf.info();
+            } else if doc.pdf.is_some() {
+                // La página va a la izquierda, con sus botones.
             } else if let Some(nv) = &doc.note {
                 right = nv.stats();
             } else {
@@ -2311,6 +2446,11 @@ impl App {
                 }
                 lang = Some(self.syn.name(doc.syn.syntax).to_string());
                 problems = crate::code::count(self.diags_of(doc));
+            }
+        }
+        if let Some(px) = pdf_at {
+            if let Some(pdf) = self.docs.get_mut(self.active).and_then(|d| d.pdf.as_mut()) {
+                pdf.status_ui(ui, px, bar, lk);
             }
         }
         // A la derecha del todo, el botón del agente (si está activado): el
@@ -2476,8 +2616,36 @@ impl App {
         p.text(pos2(right_edge, y), Align2::RIGHT_CENTER, &right, ui_font(s), t.muted);
         let avail = (right_edge - rw - 20.0 - x).max(0.0);
         // Un aviso se queda unos segundos y deja su sitio a la ruta.
+        // Un trabajo largo (exportar, imprimir): qué es y su barra de progreso.
+        if let Some((label, frac, more)) = self.print.working() {
+            let label = if more > 0 { format!("{label}  (+{more})") } else { label.to_string() };
+            let bar_w = 130.0f32.min(avail * 0.4);
+            let pct = frac.map(|f| format!("{} %", (f * 100.0).round() as u32)).unwrap_or_default();
+            let pw = if pct.is_empty() { 0.0 } else { text_w(&p, "100 %", ui_font(s)) + 8.0 };
+            let label = elide(&p, &label, ui_font(s), (avail - bar_w - pw - 14.0).max(0.0));
+            let lw = text_w(&p, &label, ui_font(s));
+            p.text(pos2(x, y), Align2::LEFT_CENTER, &label, ui_font(s), t.fg);
+            let track = Rect::from_min_size(pos2(x + lw + 10.0, y - 3.0), vec2(bar_w, 6.0));
+            p.rect_filled(track, 3.0, t.raised);
+            let fill = match frac {
+                Some(f) => Rect::from_min_size(track.min, vec2(bar_w * f.clamp(0.0, 1.0), 6.0)),
+                // Sin saber por dónde va: un trozo que va y viene.
+                None => {
+                    let k = (ui.input(|i| i.time) * 0.8).rem_euclid(2.0) as f32;
+                    let k = if k > 1.0 { 2.0 - k } else { k };
+                    Rect::from_min_size(pos2(track.left() + (bar_w * 0.7) * k, track.top()), vec2(bar_w * 0.3, 6.0))
+                }
+            };
+            p.rect_filled(fill, 3.0, t.accent);
+            if !pct.is_empty() {
+                p.text(pos2(track.right() + 8.0, y), Align2::LEFT_CENTER, pct, ui_font(s), t.muted);
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(if frac.is_some() { 200 } else { 33 }));
+            return;
+        }
         if let Some(at) = self.note_at {
-            if at.elapsed().as_secs_f32() > 6.0 {
+            // El de un trabajo acabado se queda más rato.
+            if at.elapsed().as_secs_f32() > if self.note_done { 15.0 } else { 6.0 } {
                 self.note.clear();
                 self.note_at = None;
             } else {
@@ -2485,7 +2653,7 @@ impl App {
             }
         }
         let (text, color) = if !self.note.is_empty() {
-            (self.note.clone(), if self.note_bad { t.red } else { t.muted })
+            (self.note.clone(), if self.note_bad { t.red } else if self.note_done { t.green } else { t.muted })
         } else {
             let path = self.doc().and_then(|d| d.path.as_ref()).map(|p| short_path(&p.to_string_lossy())).unwrap_or_else(|| short_path(&self.root.to_string_lossy()));
             (path, t.muted)
@@ -2510,4 +2678,40 @@ pub fn short_path(path: &str) -> String {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
         _ => path.to_string(),
     }
+}
+
+/// Los botones de la barra de arriba que se pueden ordenar: (clave, nombre, icono).
+pub const TOP_BUTTONS: &[(&str, &str, Icon)] = &[
+    ("edit", "Edición", Icon::Edit),
+    ("save", "Guardar", Icon::Save),
+    ("print", "Imprimir", Icon::Print),
+    ("undo", "Deshacer", Icon::Undo),
+    ("redo", "Rehacer", Icon::Redo),
+    ("preview", "Vista previa", Icon::Eye),
+    ("run", "Ejecutar o compilar", Icon::Play),
+    ("sign", "Firmar (en un PDF)", Icon::Edit),
+    ("pdfexport", "Exportar (un PDF)", Icon::Export),
+    ("new", "Nuevo", Icon::Plus),
+];
+
+/// Los de la izquierda de la barra de abajo.
+pub const BOTTOM_BUTTONS: &[(&str, &str, Icon)] = &[
+    ("sidebar", "Barra lateral", Icon::Sidebar),
+    ("terminal", "Terminal", Icon::Terminal),
+    ("fullscreen", "Pantalla completa", Icon::Fullscreen),
+    ("split", "Vista partida", Icon::Split),
+    ("wrap", "Ajustar las líneas", Icon::Wrap),
+];
+
+/// El orden guardado (sin las claves que ya no existen), y detrás los
+/// botones que falten (los nuevos de otra versión).
+pub fn bar_order(saved: &[String], all: &[(&'static str, &'static str, Icon)]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = saved.iter().filter_map(|k| all.iter().find(|(a, _, _)| a == k).map(|(a, _, _)| *a)).collect();
+    out.dedup();
+    for (k, _, _) in all {
+        if !out.contains(k) {
+            out.push(k);
+        }
+    }
+    out
 }

@@ -1709,6 +1709,87 @@ pub fn repeat_steps(n: i32, mut f: impl FnMut(i32)) {
 }
 
 
+// ---- Para imprimir --------------------------------------------------------------
+
+fn html_esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn runs_html(runs: &[Run], out: &mut String) {
+    for r in runs {
+        let mut open = String::new();
+        let mut close = String::new();
+        if let Some(url) = &r.style.link {
+            open.push_str(&format!("<a href=\"{}\">", html_esc(url)));
+            close.insert_str(0, "</a>");
+        }
+        for (on, tag) in [(r.style.bold, "strong"), (r.style.italic, "em"), (r.style.strike, "del"), (r.style.code, "code")] {
+            if on {
+                open.push_str(&format!("<{tag}>"));
+                close.insert_str(0, &format!("</{tag}>"));
+            }
+        }
+        out.push_str(&open);
+        out.push_str(&html_esc(&r.text));
+        out.push_str(&close);
+    }
+}
+
+/// Los bloques de la vista previa, en HTML (para imprimirlos como se ven,
+/// con los colores que ponga la hoja de estilo). Las imágenes con su ruta
+/// entera, desde `base`.
+pub fn blocks_html(blocks: &[Block], base: &Path) -> String {
+    let mut out = String::new();
+    for b in blocks {
+        match b {
+            Block::Anchor(id) => out.push_str(&format!("<a id=\"{}\"></a>", html_esc(id))),
+            Block::Heading(level, runs) => {
+                let l = (*level).clamp(1, 6);
+                out.push_str(&format!("<h{l}>"));
+                runs_html(runs, &mut out);
+                out.push_str(&format!("</h{l}>\n"));
+            }
+            Block::Para(runs) => {
+                out.push_str("<p>");
+                runs_html(runs, &mut out);
+                out.push_str("</p>\n");
+            }
+            Block::Code(code, _) => out.push_str(&format!("<pre>{}</pre>\n", html_esc(code.trim_end_matches('\n')))),
+            Block::List { ordered, start, items } => {
+                out.push_str(&if *ordered { format!("<ol start=\"{start}\">") } else { "<ul>".into() });
+                for it in items {
+                    out.push_str("<li>");
+                    out.push_str(&blocks_html(it, base));
+                    out.push_str("</li>");
+                }
+                out.push_str(if *ordered { "</ol>\n" } else { "</ul>\n" });
+            }
+            Block::Quote(inner) => out.push_str(&format!("<blockquote>{}</blockquote>\n", blocks_html(inner, base))),
+            Block::Rule => out.push_str("<hr>\n"),
+            Block::Image { src, alt } => {
+                let url = if src.contains("://") || src.starts_with("data:") { src.clone() } else { crate::sys::file_url(&base.join(src)) };
+                out.push_str(&format!("<p><img src=\"{}\" alt=\"{}\"></p>\n", html_esc(&url), html_esc(alt)));
+            }
+            Block::Table { rows, header } => {
+                out.push_str("<table>");
+                for (i, row) in rows.iter().enumerate() {
+                    out.push_str("<tr>");
+                    let tag = if *header && i == 0 { "th" } else { "td" };
+                    for cell in row {
+                        out.push_str(&format!("<{tag}>"));
+                        runs_html(cell, &mut out);
+                        out.push_str(&format!("</{tag}>"));
+                    }
+                    out.push_str("</tr>");
+                }
+                out.push_str("</table>\n");
+            }
+        }
+    }
+    out
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

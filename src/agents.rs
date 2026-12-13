@@ -424,6 +424,7 @@ fn role_name(r: Role) -> &'static str {
         Role::Tool => "tool",
         Role::Info => "info",
         Role::Error => "error",
+        Role::Thinking => "thinking",
     }
 }
 
@@ -433,6 +434,7 @@ fn role_of(s: &str) -> Role {
         "assistant" => Role::Assistant,
         "tool" => Role::Tool,
         "error" => Role::Error,
+        "thinking" => Role::Thinking,
         _ => Role::Info,
     }
 }

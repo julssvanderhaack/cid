@@ -3,6 +3,128 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## 0.8 · 13 de diciembre de 2026
+
+### Novedades
+- **Zoom suave en los PDF**, como en Vista Previa del Mac: el pellizco y
+  `Ctrl+rueda` acercan **hacia donde está el ratón** (lo que hay debajo se
+  queda debajo), y los botones y `Ctrl++` / `Ctrl+-` llegan a su tamaño poco
+  a poco, sin saltos. El pellizco del touchpad es **continuo** (ya no va a
+  saltos) y responde al momento; al soltarlo sigue un poco, frenando. Al
+  desplazar con dos dedos, el PDF **sigue deslizándose** tras soltarlos y
+  frena poco a poco (un clic lo para), y al pasarse del principio o del
+  final, o del zoom mínimo o máximo, **cede como una goma y vuelve**. Mientras cambia se ve la página estirada y, al quedarse
+  quieta, se vuelve a dibujar nítida. Si la página no cabe a lo ancho, se
+  mueve también de lado (arrastrando, con el touchpad o con su barra).
+- **Emojis en color** en la vista previa de Markdown (y en el resto de Cid),
+  con la tipografía de emojis del sistema (Noto Color Emoji, Twemoji…).
+- **La última instrucción a Claude, fija arriba** mientras se lee la
+  respuesta, como en el complemento de VS Code: si es larga, recortada con
+  «Mostrar más», que la abre un momento. Se quita o se cambia cuántas líneas
+  se ven en Ajustes → Modelos de IA.
+- **Inercia al desplazar con dos dedos en todo Cid** (el editor, las vistas
+  previas, el explorador, las notas, el panel de Claude…): al levantar los
+  dedos del touchpad sigue deslizándose y frena poco a poco, como en el Mac.
+  Un clic, una tecla o volver a tocar el touchpad la paran.
+- **Atajos de teclado en dos columnas** en Ajustes; el «De fábrica» de cada
+  uno es ahora un botón pequeño, y si dos comparten atajo se marca.
+- En el panel de Claude, el modo dice **«Permisos: …»** y el menú de
+  exportar la conversación y revisar sus cambios lleva su icono.
+- El botón **Edición** de la barra de arriba sale solo con ficheros que se
+  editan como texto (no en PDF, imágenes, notas…).
+- **Ajustes del editor por apartados**: Escritura, Ficheros y guardado, y Git
+  y herramientas, en una columna a la izquierda como los de Apariencia.
+- **Cid se abre en la carpeta de la última vez**, salvo si se lanza desde la
+  terminal: entonces, en la carpeta donde se esté.
+- **Barra de progreso en la barra de abajo** para lo que tarda (exportar un
+  PDF a otro formato, hacer un PDF, imprimir): qué se está haciendo y por
+  dónde va (con su %, o moviéndose de lado a lado si no se sabe). Al acabar
+  lo dice en verde, un rato más que los demás avisos, y con un **aviso del
+  escritorio** si Cid no está delante o ha tardado más de 10 s (el mismo
+  ajuste que el de las tareas largas).
+- **Exportar un PDF a otros formatos** (como en ilovepdf, pero sin subirlo a
+  ninguna web): en las pestañas de PDF, el botón **«Exportar»** de la barra
+  de arriba lo pasa a **Word** (`.docx`, con el diseño de la página o solo
+  el texto, corrido en párrafos y títulos), **OpenDocument** (`.odt`),
+  **PowerPoint** (`.pptx`, una diapositiva por página), **texto**, **página
+  web** o **imágenes** PNG o JPG (una por página). Lo que conserva el diseño
+  lo hace LibreOffice, si está instalado; lo demás, Cid solo. El documento
+  exportado se abre en una pestaña, y lo rellenado y firmado en el PDF va
+  también aunque no se haya guardado.
+- **El panel de Claude, con ideas de Claude Code**:
+  - **Órdenes con «/»**: al escribir `/` sale un menú con las de Cid
+    (`/clear`, `/compact`, `/context`, `/model`, `/effort`, `/plan`, `/btw`,
+    `/export`, `/diff`) y las del proyecto y sus habilidades, que dice la
+    propia CLI; se criba escribiendo y se elige con ↑/↓ y Enter o Tab.
+  - **Ficheros con «@»**: `@` busca entre los ficheros del proyecto (búsqueda
+    difusa); el elegido queda en el texto y adjunto al mensaje.
+  - **Lo escrito antes, con ↑/↓** en la caja vacía (también lo escrito en
+    Claude Code en esa carpeta).
+  - **«!orden»** lanza una orden en la carpeta del proyecto: su salida se ve
+    en la conversación y va con el próximo mensaje.
+  - **La lista de tareas de Claude**, fija encima de la caja, con lo hecho,
+    lo que está haciendo y lo que falta (se pliega pulsando su título).
+  - **Qué está haciendo y cuánto lleva** («Bash cargo test… · 12 s»), y el
+    **contexto usado** (en %, con aviso cuando queda poco para que resuma).
+  - **El razonamiento a la vista**: plegado bajo «Razonamiento», se abre
+    pulsándolo.
+  - **Modo y esfuerzo debajo de la caja**: Preguntar, Editar solo, Plan o
+    Todo (también con **Shift+Tab**; a Claude se le dice en marcha, sin
+    volver a lanzarlo) y cuánto piensa (de bajo a máximo).
+  - **Esc para a Claude** con el teclado en la caja.
+  - **Exportar la conversación** a Markdown (en una pestaña) o guardarla
+    como nota, y **revisar todos los cambios de la conversación juntos** en
+    una sola comparación (menú «···» y el de ficheros cambiados).
+- **Lector de PDF completo**: un botón nuevo en la barra lateral de Cid,
+  «Páginas y marcadores del PDF», con el **índice** (los marcadores del PDF,
+  plegables, con la sección por la que se va) y las **miniaturas** de las
+  páginas. En la barra de abajo, junto a «PDF»: volver, página anterior y
+  siguiente, la **página actual / total** (se escribe el número para ir, o
+  Ctrl+G) y **buscar** en todo el PDF (Ctrl+F, sin distinguir mayúsculas ni
+  tildes, con todo lo encontrado resaltado y F3 / Mayús+F3).
+- **Enlaces dentro del PDF**: los que llevan a otra parte del documento
+  (también los de los marcadores y los destinos con nombre) y los de
+  internet, que se abren en el navegador. Después de seguir uno, «Volver»
+  (o Alt+←) lleva a donde se estaba.
+- **Rellenar formularios PDF** (los de la Administración y cualquier otro):
+  campos de texto (también los de una letra por casilla, como el NIF),
+  casillas, opciones y listas, con Tab para pasar de uno a otro. Se guarda
+  en el propio PDF (Ctrl+S o «Guardar»), también en los protegidos, y se ve
+  igual en Acrobat y en los demás lectores.
+- **Firmar PDF con una imagen**: «Firmar», en la barra de arriba
+  cuando la pestaña es un PDF (o pulsar en el hueco de firma
+  del formulario) pone tu firma, una imagen PNG o JPG; se coloca con un
+  clic, se mueve arrastrándola y se cambia de tamaño por la esquina. Si es
+  una foto o un escaneo, el fondo blanco se vuelve transparente. Cid
+  recuerda la imagen para la próxima vez. Sin Adobe Acrobat.
+- **Imprimir, con vista de las hojas**: un botón con la impresora junto a
+  guardar abre una ventana con la impresora (o «Guardar como PDF»), copias,
+  páginas, papel (A4, A3, A5, Carta, Legal), orientación, doble cara, color
+  o blanco y negro y el tema de impresión, y a la derecha las hojas tal
+  como saldrán. Vale para los PDF (con lo rellenado y las firmas), los Word,
+  el código (con los números de línea y las líneas largas ajustadas) y todo
+  lo que tiene vista previa (Markdown, HTML, notas, CSV, hojas de cálculo),
+  que se imprime como en ella y, por defecto, con el tema White (fondo
+  blanco, para ahorrar tinta).
+- **Exportar a PDF** con la misma ventana (papel, orientación, tema y
+  páginas): un PDF con el texto, que se puede buscar y copiar.
+
+### Cambios
+
+- **Guardar** lleva una flecha con «Guardar», «Guardar como…» y «Guardar
+  todo»; ya no están en el menú Cid.
+- **Partir** (la vista partida) y **Ajustar** pasan a la barra de abajo,
+  junto a la pantalla completa.
+- **Ajustes → Apariencia** va en secciones, con una columna a la izquierda
+  como en los ajustes de GNOME: Tema y colores, Texto e idioma, Ventana y
+  barras, y Editor.
+- **El orden de los botones** de la barra de arriba y de la de abajo se
+  cambia arrastrándolos (Ajustes → Apariencia → Ventana y barras), con
+  «Por defecto» para volver al de siempre.
+- **Acerca de**: «Cid, un editor de texto IDE completo, ligero y libre», la
+  licencia GPL v3, el aviso de que no tiene ningún tipo de garantía y los
+  enlaces al código fuente y al texto de la licencia.
+
 ## 0.7.2 · 12 de diciembre de 2026
 
 ### Novedades

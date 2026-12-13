@@ -35,7 +35,7 @@ pub struct Notes {
     pub folder: Option<PathBuf>,
     /// Dónde van los ficheros que se están eligiendo para importar.
     pub import_to: Option<PathBuf>,
-    last_scan: Option<Instant>,
+    pub(crate) last_scan: Option<Instant>,
     pub filter: String,
     /// Por documento: (versión, desde cuándo) para guardarlas solas.
     idle: HashMap<u64, (u64, Instant)>,

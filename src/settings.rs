@@ -68,6 +68,8 @@ pub struct Settings {
     pub preview_zoom: f32,
     /// El tamaño con el que se ven las notas (1: el normal), para todas.
     pub note_zoom: f32,
+    /// La imagen con la que se firman los PDF (la última elegida).
+    pub pdf_signature: Option<String>,
     /// Cambiar a la vez la etiqueta de apertura y la de cierre.
     pub linked_tags: bool,
     pub emmet: bool,
@@ -86,6 +88,14 @@ pub struct Settings {
     // Claude: modelo («» el de la CLI), permisos, contexto, programa y ancho del panel.
     pub agent_model: String,
     pub agent_permission: String,
+    /// Cuánto piensa Claude: «» (lo de la CLI), «low», «medium», «high», «xhigh» o «max».
+    pub agent_effort: String,
+    /// La última instrucción dada a Claude queda fija arriba de la conversación
+    /// mientras se lee su respuesta, y cuántas líneas se ven de ella.
+    pub agent_pin_prompt: bool,
+    pub agent_pin_lines: u8,
+    /// La carpeta de la última vez: en ella se abre Cid si no se lanza desde una terminal.
+    pub last_root: String,
     /// El nivel de GNATcoverage: «stmt», «stmt+decision» o «stmt+mcdc».
     pub coverage_level: String,
     pub agent_context: bool,
@@ -102,6 +112,18 @@ pub struct Settings {
     pub spell_lang: String,
     /// La impresora de `lp` (vacío: la de por defecto).
     pub printer: String,
+    /// Lo último elegido al imprimir: el papel (A4, A3, A5, Carta, Legal),
+    /// apaisado, a doble cara (0 no, 1 borde largo, 2 borde corto), en color
+    /// y con qué tema se imprime lo que pinta Cid (el código, Markdown…).
+    pub print_paper: String,
+    pub print_landscape: bool,
+    pub print_duplex: u8,
+    pub print_color: bool,
+    pub print_theme: String,
+    /// El orden de los botones de la barra de arriba y de los de abajo a la
+    /// izquierda (vacío: el de siempre; ver `chrome::TOP_BUTTONS`).
+    pub top_buttons: Vec<String>,
+    pub bottom_buttons: Vec<String>,
     /// El adaptador DAP (vacío: gdb -i dap) y lo último depurado.
     pub debug_adapter: String,
     pub debug_last: String,
@@ -164,6 +186,7 @@ impl Default for Settings {
             preview_follow: true,
             preview_zoom: 1.0,
             note_zoom: 1.0,
+            pdf_signature: None,
             linked_tags: true,
             emmet: true,
             autosave: false,
@@ -175,6 +198,10 @@ impl Default for Settings {
             license: String::new(),
             agent_model: String::new(),
             agent_permission: "acceptEdits".into(),
+            agent_effort: String::new(),
+            agent_pin_prompt: true,
+            agent_pin_lines: 3,
+            last_root: String::new(),
             coverage_level: "stmt+decision".into(),
             agent_context: true,
             agent_cli: String::new(),
@@ -185,6 +212,13 @@ impl Default for Settings {
             spell_check: false,
             spell_lang: crate::spell::lang_default(),
             printer: String::new(),
+            print_paper: "A4".into(),
+            print_landscape: false,
+            print_duplex: 0,
+            print_color: true,
+            print_theme: "White".into(),
+            top_buttons: Vec::new(),
+            bottom_buttons: Vec::new(),
             debug_adapter: String::new(),
             debug_last: String::new(),
             notes: true,

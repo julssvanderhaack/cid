@@ -243,7 +243,8 @@ impl App {
             })
             .collect();
         if let Some(first) = self.agent.changes.iter().map(|c| c.turn).min() {
-            items.push(MenuItem::new("Deshacer todos los cambios de la conversación", "", crate::app::Action::AgentRewind(first)).sep().enabled(!self.agent.running));
+            items.push(MenuItem::new("Revisar todos los cambios juntos", "", crate::app::Action::AgentSessionDiff).sep());
+            items.push(MenuItem::new("Deshacer todos los cambios de la conversación", "", crate::app::Action::AgentRewind(first)).enabled(!self.agent.running));
         }
         self.menu = Some(Menu::new(at, items));
     }

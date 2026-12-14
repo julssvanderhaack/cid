@@ -175,6 +175,32 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   y listas; `Tab` pasa al siguiente) y **firma con una imagen** («Firmar», en la barra de arriba: PNG o JPG,
   que se pone, se mueve y se agranda con el ratón; si tiene fondo blanco se
   quita). Se guarda en el mismo PDF con `Ctrl+S`, sin Acrobat.
+  **«Anotar»** (arriba) saca una barra flotante: resaltar, subrayar y tachar
+  (sobre el texto elegido, o un recuadro en los escaneos), nota, texto,
+  dibujo a mano, rectángulo, elipse, línea y flecha, con cinco colores y el
+  grosor; también **tachar de verdad** (borra del PDF las letras, imágenes y
+  anotaciones de debajo), **editar texto** (pulsar en una línea o arrastrar
+  un recuadro y escribir lo nuevo) y **medir** (con la escala del plano).
+  Cada cambio es una versión: `Ctrl+Z` / `Ctrl+Y` (y los botones de la barra)
+  los deshacen y rehacen; se hacen en otro hilo y en orden, y `Ctrl+S` los
+  guarda. La barra lateral del PDF tiene **Páginas** (girar, borrar, en
+  blanco, insertar otros PDF, guardar las elegidas en otro PDF, elegir varias
+  con `Ctrl`/`Mayús` y arrastrarlas para ordenarlas), **Notas** (los
+  comentarios: ir, cambiar, quitar) y **Firmas** (comprobarlas: quién,
+  cuándo, si vale o si el PDF cambió después; RSA con SHA-1/256/384/512, sin
+  mirar si la entidad es de confianza). **«Herramientas»** (el engranaje):
+  partir en un PDF por página, insertar imágenes, marca de agua, encabezado,
+  pie, números de página y Bates (`{n}`, `{total}`, `{fecha}`, `{bates}`),
+  **OCR** con tesseract (capa de texto invisible), **firmar con certificado**
+  PAdES (`.p12`/`.pfx` o tarjeta PKCS#11 con OpenSC, visible donde se diga y
+  con la imagen de la firma; se guarda aparte, «-firmado»), **proteger** con
+  contraseña AES-256 y permisos (y quitarla; los PDF con contraseña la piden
+  al abrirse y se vuelven a cifrar al guardar), exportar e importar los datos
+  del formulario (XFDF y FDF), **comparar con otro PDF** (el texto, en el
+  comparador), **comprobar la accesibilidad** y **leer en voz alta**
+  (espeak-ng o speech-dispatcher; en Windows y macOS, la voz del sistema).
+  Los formularios **calculan** como en Acrobat (`AFSimple_Calculate`,
+  `AFNumber_Format`, `AFPercent_Format` y JavaScript sencillo).
   **«Exportar»**, también arriba, pasa el PDF a **Word** (con el diseño de la
   página o solo el texto, en párrafos y títulos), OpenDocument, PowerPoint,
   texto, página web o imágenes PNG/JPG, sin subirlo a ninguna web (conservar
@@ -783,6 +809,12 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/media.rs` | El visor de imágenes |
 | `src/pdfview.rs` | El lector de PDF: páginas, índice, miniaturas, buscar, enlaces, formularios y firmas |
 | `src/pdfdoc.rs` | Lo de dentro de un PDF (índice, enlaces, campos) y guardar lo rellenado y las firmas (con lopdf) |
+| `src/pdfedit.rs` | Cambiar el PDF desde el lector: versiones con deshacer, anotar, tachar, editar texto, medir, OCR, leer en voz alta y los paneles de notas y firmas |
+| `src/pdfops.rs` | Las operaciones sobre el PDF (con lopdf): páginas, anotaciones, marcas, capa de texto, cifrado, datos del formulario y accesibilidad |
+| `src/pdfredact.rs` | Tachar de verdad: quita del contenido de la página las letras e imágenes de una zona |
+| `src/pdfsign.rs` | Firmar con certificado (PAdES, CMS a mano) con un `.p12` o una tarjeta, y comprobar firmas |
+| `src/pdfjs.rs` | Los cálculos y formatos de los formularios (el JavaScript de Acrobat que se usa) |
+| `src/pdftools.rs` | El menú Herramientas de los PDF y sus diálogos |
 | `assets/dict/` | Los diccionarios del corrector (español de RLA-ES y inglés de SCOWL, con sus licencias) |
 | `src/sheet.rs` | Las hojas de cálculo y los CSV como tabla |
 | `src/office.rs` | Leer los documentos (Word, OpenDocument, RTF): en páginas (PDF en la caché) y en HTML para leerlos de corrido |

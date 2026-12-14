@@ -1,6 +1,6 @@
 [package]
 name = "cid"
-version = "0.8.1"
+version = "0.8.5"
 edition = "2021"
 description = "Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear"
 authors = ["Julio Albisua"]
@@ -29,6 +29,16 @@ similar = "2"
 hayro = "0.10"
 # Rellenar formularios y poner firmas: leer y volver a escribir el PDF.
 lopdf = { version = "0.48", default-features = false }
+# Firmar PDF con un certificado (.p12 / .pfx, como los de la FNMT) y
+# comprobar las firmas: leer el certificado, la huella y la firma RSA.
+p12-keystore = "0.4"
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+sha2 = "0.11"
+sha1 = "0.11"
+# Las claves al proteger un PDF con contraseña.
+getrandom = "0.3"
+# El DNIe y otras tarjetas (PKCS#11, con OpenSC).
+cryptoki = "0.12"
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
 spellbook = "0.4"

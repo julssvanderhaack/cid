@@ -1653,7 +1653,7 @@ impl PreviewState {
         self.scroll += out.scroll;
         let started = out.started;
         if let Some(at) = out.menu {
-            self.context = Some(crate::viewsel::ViewMenu { at, copy: out.chosen, link: over_link, image: None });
+            self.context = Some(crate::viewsel::ViewMenu { at, copy: out.chosen, link: over_link, image: None, pdf: false });
         }
         // La barra de desplazamiento.
         if max_scroll > 0.0 {

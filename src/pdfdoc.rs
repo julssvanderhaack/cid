@@ -63,6 +63,11 @@ pub struct Field {
     pub size: f32,
     /// 0 izquierda, 1 centro, 2 derecha.
     pub align: u8,
+    /// Sus guiones de JavaScript: el cálculo (/AA /C), el formato (/AA /F)
+    /// y lo que deja escribir (/AA /K). Los entiende `pdfjs.rs`.
+    pub calc: Option<String>,
+    pub format: Option<String>,
+    pub keystroke: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +92,12 @@ pub struct Structure {
     pub xfa: bool,
     /// El PDF sin los campos que dibuja Cid (para que no salgan dos veces).
     pub bare: Option<Vec<u8>>,
+    /// Las anotaciones de comentar (resaltados, notas, dibujos…).
+    pub annots: Vec<crate::pdfops::Annot>,
+    /// Está cifrado (con contraseña o con permisos).
+    pub encrypted: bool,
+    /// El orden en que se calculan los campos (/CO del formulario).
+    pub calc_order: Vec<ObjectId>,
 }
 
 /// Una imagen (la firma) puesta encima de una página.
@@ -101,26 +112,26 @@ pub struct Stamp {
     pub clear_white: bool,
 }
 
-fn load(path: &Path) -> Result<Document, String> {
+pub(crate) fn load(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     Document::load_mem(&bytes).map_err(|e| e.to_string())
 }
 
-fn deref<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
+pub(crate) fn deref<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
     doc.dereference(o).map(|(_, o)| o).unwrap_or(o)
 }
 
-fn dict<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
+pub(crate) fn dict<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
     deref(doc, d.get(key).ok()?).as_dict().ok()
 }
 
 /// Un nombre de PDF como texto, byte a byte (los hay en Latin-1, como «Sí»),
 /// para poder volver a escribirlo igual con [`name_bytes`].
-fn name_str(n: &[u8]) -> String {
+pub(crate) fn name_str(n: &[u8]) -> String {
     n.iter().map(|b| *b as char).collect()
 }
 
-fn name_bytes(s: &str) -> Vec<u8> {
+pub(crate) fn name_bytes(s: &str) -> Vec<u8> {
     if s.chars().all(|c| (c as u32) < 256) {
         s.chars().map(|c| c as u8).collect()
     } else {
@@ -128,7 +139,7 @@ fn name_bytes(s: &str) -> Vec<u8> {
     }
 }
 
-fn text(doc: &Document, o: &Object) -> Option<String> {
+pub(crate) fn text(doc: &Document, o: &Object) -> Option<String> {
     match deref(doc, o) {
         Object::Name(n) => Some(name_str(n)),
         s @ Object::String(..) => lopdf::decode_text_string(s).ok(),
@@ -136,11 +147,11 @@ fn text(doc: &Document, o: &Object) -> Option<String> {
     }
 }
 
-fn num(doc: &Document, o: &Object) -> Option<f64> {
+pub(crate) fn num(doc: &Document, o: &Object) -> Option<f64> {
     deref(doc, o).as_float_f64().ok()
 }
 
-fn rect(doc: &Document, d: &Dictionary) -> Option<[f64; 4]> {
+pub(crate) fn rect(doc: &Document, d: &Dictionary) -> Option<[f64; 4]> {
     let a = deref(doc, d.get(b"Rect").ok()?).as_array().ok()?;
     let v: Vec<f64> = a.iter().filter_map(|o| num(doc, o)).collect();
     (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
@@ -154,7 +165,7 @@ pub fn read(path: &Path) -> Result<Structure, String> {
     let mut doc = load(path)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     let index: HashMap<ObjectId, usize> = pages.iter().enumerate().map(|(i, id)| (*id, i + 1)).collect();
-    let mut s = Structure { outline: outline(&doc, &index), ..Default::default() };
+    let mut s = Structure { outline: outline(&doc, &index), annots: crate::pdfops::read_annots(&doc), encrypted: doc.encryption_state.is_some(), ..Default::default() };
     // Los enlaces y en qué página está cada anotación.
     let mut annot_page: HashMap<ObjectId, usize> = HashMap::new();
     for (i, pid) in pages.iter().enumerate() {
@@ -177,6 +188,7 @@ pub fn read(path: &Path) -> Result<Structure, String> {
         s.xfa = form.has(b"XFA");
         let da = form.get(b"DA").ok().and_then(|o| text(&doc, o)).unwrap_or_default();
         let q = form.get(b"Q").ok().and_then(|o| num(&doc, o)).unwrap_or(0.0) as u8;
+        s.calc_order = form.get(b"CO").ok().map(|c| deref(&doc, c)).and_then(|c| c.as_array().ok()).map(|a| a.iter().filter_map(|o| o.as_reference().ok()).collect()).unwrap_or_default();
         let roots: Vec<Object> = form.get(b"Fields").ok().map(|f| deref(&doc, f)).and_then(|a| a.as_array().ok()).cloned().unwrap_or_default();
         let mut seen = HashSet::new();
         for r in &roots {
@@ -309,6 +321,9 @@ fn collect(doc: &Document, o: &Object, up: &Inherit, annot_page: &HashMap<Object
         readonly: ff & 1 != 0,
         size,
         align: me.q.min(2),
+        calc: js_action(doc, d, b"C"),
+        format: js_action(doc, d, b"F"),
+        keystroke: js_action(doc, d, b"K"),
     });
     // Sus huecos: él mismo (si es también la anotación) o sus hijos.
     let widgets: Vec<ObjectId> = if kids.is_empty() { vec![id] } else { kids.iter().filter_map(|k| k.as_reference().ok()).collect() };
@@ -324,6 +339,54 @@ fn collect(doc: &Document, o: &Object, up: &Inherit, annot_page: &HashMap<Object
         let on = dict(doc, w, b"AP").and_then(|ap| dict(doc, ap, b"N")).and_then(|n| n.iter().map(|(k, _)| k).find(|k| k.as_slice() != b"Off").map(|k| name_str(k))).unwrap_or_else(|| "Yes".into());
         s.widgets.push(Widget { field: fi, page, id: wid, rect: r, on });
     }
+}
+
+/// Los campos de firma que están firmados: su nombre, su hueco y el
+/// diccionario de la firma (/V).
+pub(crate) fn read_sig_fields(doc: &Document) -> Vec<(String, ObjectId, Dictionary)> {
+    fn walk(doc: &Document, o: &Object, prefix: &str, ft: Option<Vec<u8>>, out: &mut Vec<(String, ObjectId, Dictionary)>, depth: usize) {
+        let Ok(id) = o.as_reference() else { return };
+        let Ok(d) = doc.get_dictionary(id) else { return };
+        if depth > 30 {
+            return;
+        }
+        let name = match d.get(b"T").ok().and_then(|t| text(doc, t)) {
+            Some(t) if prefix.is_empty() => t,
+            Some(t) => format!("{prefix}.{t}"),
+            None => prefix.to_string(),
+        };
+        let ft = d.get(b"FT").and_then(Object::as_name).ok().map(|f| f.to_vec()).or(ft);
+        let kids: Vec<Object> = d.get(b"Kids").ok().map(|k| deref(doc, k)).and_then(|k| k.as_array().ok()).cloned().unwrap_or_default();
+        if ft.as_deref() == Some(b"Sig") {
+            if let Some(v) = d.get(b"V").ok().map(|v| deref(doc, v)).and_then(|v| v.as_dict().ok()) {
+                let wid = kids.first().and_then(|k| k.as_reference().ok()).unwrap_or(id);
+                out.push((name, wid, v.clone()));
+                return;
+            }
+        }
+        for k in &kids {
+            walk(doc, k, &name, ft.clone(), out, depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    let Ok(cat) = doc.catalog() else { return out };
+    let Some(form) = dict(doc, cat, b"AcroForm") else { return out };
+    let fields = form.get(b"Fields").ok().map(|f| deref(doc, f)).and_then(|f| f.as_array().ok()).cloned().unwrap_or_default();
+    for f in &fields {
+        walk(doc, f, "", None, &mut out, 0);
+    }
+    out
+}
+
+/// El JavaScript de una acción de /AA (texto o stream).
+fn js_action(doc: &Document, d: &Dictionary, key: &[u8]) -> Option<String> {
+    let act = dict(doc, d, b"AA").and_then(|aa| dict(doc, aa, key))?;
+    let js = act.get(b"JS").ok()?;
+    let s = match deref(doc, js) {
+        Object::Stream(st) => String::from_utf8_lossy(&st.decompressed_content().unwrap_or_else(|_| st.content.clone())).into_owned(),
+        o => text(doc, o)?,
+    };
+    (!s.trim().is_empty()).then_some(s)
 }
 
 /// El tamaño de letra de un «/Helv 10 Tf 0 g».
@@ -488,7 +551,7 @@ pub fn save(from: &Path, to: &Path, fields: &[Field], widgets: &[Widget], change
                     let shown = match &f.kind {
                         Kind::Choice { options, .. } => options.iter().find(|(e, _)| *e == f.value).map(|(_, s)| s.clone()).unwrap_or_else(|| f.value.clone()),
                         Kind::Text { password: true, .. } => "*".repeat(f.value.chars().count()),
-                        _ => f.value.clone(),
+                        _ => crate::pdfjs::shown(f),
                     };
                     let content = appearance(&f.kind, &shown, f.size, f.align, bw, bh);
                     let mut font = Dictionary::new();
@@ -554,7 +617,7 @@ pub fn save(from: &Path, to: &Path, fields: &[Field], widgets: &[Widget], change
     crate::fsutil::write_atomic(to, &out).map_err(|e| e.to_string())
 }
 
-fn f(x: f64) -> String {
+pub(crate) fn f(x: f64) -> String {
     let s = format!("{x:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
@@ -616,7 +679,7 @@ fn appearance(kind: &Kind, value: &str, size: f32, align: u8, w: f64, h: f64) ->
 }
 
 /// Partir el texto en líneas que quepan en `w` puntos.
-fn wrap(text: &str, w: f64, fs: f64) -> Vec<String> {
+pub(crate) fn wrap(text: &str, w: f64, fs: f64) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
@@ -639,7 +702,7 @@ pub fn width(s: &str) -> f64 {
 }
 
 /// La letra en WinAnsi (la codificación de Helvetica que se usa aquí).
-fn win_ansi(c: char) -> Option<u8> {
+pub(crate) fn win_ansi(c: char) -> Option<u8> {
     let u = c as u32;
     if (32..127).contains(&u) || (160..256).contains(&u) {
         return Some(u as u8);
@@ -676,7 +739,7 @@ fn win_ansi(c: char) -> Option<u8> {
     })
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         let b = win_ansi(c).unwrap_or(b'?');
@@ -698,7 +761,7 @@ const HELV: [u16; 224] = [
 ];
 
 /// La imagen como XObject (con su transparencia aparte, en /SMask).
-fn image_xobject(doc: &mut Document, path: &Path, clear_white: bool) -> Result<ObjectId, String> {
+pub(crate) fn image_xobject(doc: &mut Document, path: &Path, clear_white: bool) -> Result<ObjectId, String> {
     let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Una firma no necesita más: así el PDF no crece de más.
     let img = if img.width() > 1600 || img.height() > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Lanczos3) } else { img };
@@ -748,7 +811,7 @@ pub fn clear_background(img: &mut image::RgbaImage) {
 }
 
 /// Pone el XObject en los recursos de la página (sin tocar los de otras).
-fn add_xobject(doc: &mut Document, pid: ObjectId, name: &str, img: ObjectId) -> Result<(), String> {
+pub(crate) fn add_xobject(doc: &mut Document, pid: ObjectId, name: &str, img: ObjectId) -> Result<(), String> {
     // Los recursos de la página: suyos, en otro objeto o heredados del padre.
     let own = doc.get_dictionary(pid).map_err(|e| e.to_string())?.get(b"Resources").ok().cloned();
     let mut res = match own {
@@ -781,7 +844,7 @@ fn add_xobject(doc: &mut Document, pid: ObjectId, name: &str, img: ObjectId) -> 
 
 /// Añade `ops` al final de lo que se dibuja en la página, con lo de antes
 /// entre q y Q para que no le cambie nada.
-fn wrap_contents(doc: &mut Document, pid: ObjectId, ops: Vec<u8>) -> Result<(), String> {
+pub(crate) fn wrap_contents(doc: &mut Document, pid: ObjectId, ops: Vec<u8>) -> Result<(), String> {
     let old = doc.get_dictionary(pid).map_err(|e| e.to_string())?.get(b"Contents").ok().cloned();
     let mut list: Vec<Object> = match old {
         Some(Object::Reference(id)) => match doc.get_object(id) {

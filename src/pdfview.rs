@@ -14,6 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+#[path = "pdfedit.rs"]
+mod edit;
+pub use edit::{Mode, Need};
+
 /// Una palabra de una página, con su sitio en puntos de la página.
 #[derive(Clone, Debug, PartialEq)]
 struct Word {
@@ -202,12 +206,20 @@ enum Grab {
 pub enum PdfAsk {
     /// Elegir la imagen de la firma.
     PickSignature,
+    /// Elegir los PDF cuyas páginas se meten detrás de la elegida.
+    InsertPdf,
+    /// Dónde guardar esas páginas (en otro PDF).
+    Extract(Vec<usize>),
+    /// La escala de las medidas.
+    Scale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideTab {
     Outline,
     Pages,
+    Comments,
+    Signatures,
 }
 
 /// El tamaño de las miniaturas, en píxeles (no es múltiplo de 64, como los de las páginas).
@@ -320,6 +332,65 @@ pub struct PdfView {
     /// El hueco de firma en el que poner la imagen que se va a elegir.
     sign_target: Option<usize>,
     pub ask: Option<PdfAsk>,
+    // ---- cambiar el PDF (ver pdfedit.rs) ----
+    /// El fichero de verdad (`path` es lo que se dibuja: él o una copia de trabajo).
+    pub file: PathBuf,
+    /// De dónde se parte: el fichero o, si tiene contraseña, una copia sin cifrar.
+    base: PathBuf,
+    /// Las versiones hechas (la última es la de ahora) y las deshechas.
+    versions: Vec<PathBuf>,
+    redo: Vec<PathBuf>,
+    work: PathBuf,
+    serial: usize,
+    queue: edit::Queue,
+    job: Option<edit::Job>,
+    /// La contraseña con la que se abrió y el cifrado que tenía.
+    password: Option<String>,
+    enc: Option<lopdf::EncryptionState>,
+    /// Cambiar la protección al guardar: poner una (Some(Some)) o quitarla (Some(None)).
+    pub protect: Option<Option<crate::pdfops::Protect>>,
+    /// Está cifrado (se dice en el panel de herramientas).
+    pub encrypted: bool,
+    /// Hace falta la contraseña para verlo.
+    locked: bool,
+    pw_text: String,
+    pw_error: Option<String>,
+    pw_tried: bool,
+    /// Lo que hace el ratón: elegir, anotar, tachar, medir…
+    pub mode: Mode,
+    pub color: [f32; 3],
+    pub stroke: f32,
+    pub text_size: f32,
+    /// Se ve la barra de anotar.
+    pub tools_bar: bool,
+    pub author: String,
+    drawing: Option<edit::Drawing>,
+    /// Los trazos ya soltados que aún se están guardando.
+    ghosts: Vec<edit::Drawing>,
+    typing_box: Option<edit::TextBox>,
+    redactions: Vec<(usize, Rect)>,
+    measures: Vec<(usize, Pos2, Pos2)>,
+    measure_from: Option<(usize, Pos2)>,
+    /// La escala del plano (1: la de la página).
+    pub scale: f32,
+    need_scale: bool,
+    annots: Vec<crate::pdfops::Annot>,
+    annot_sel: Option<usize>,
+    annot_text: String,
+    page_sel: edit::PageSel,
+    /// Arrastrando miniaturas: cuáles y desde qué página.
+    thumb_drag: Option<(Vec<usize>, usize)>,
+    sigs: Option<Vec<crate::pdfsign::SigInfo>>,
+    sig_rx: Option<Receiver<Result<Vec<crate::pdfsign::SigInfo>, String>>>,
+    calc_order: Vec<lopdf::ObjectId>,
+    /// Lo que se dice al acabar algo (y si es un error): la ventana lo enseña.
+    pub notice: Option<(String, bool)>,
+    /// Lo que se pide a la ventana (firmar con certificado…).
+    pub need: Option<Need>,
+    speech: edit::Speech,
+    /// Dónde estaba la barra de abajo (para no dibujar al pulsarla).
+    hint_r: Option<Rect>,
+    delete_annot_later: Option<usize>,
 }
 
 /// Lee lo de dentro del PDF y deja preparado cómo dibujarlo sin los campos.
@@ -416,7 +487,56 @@ impl PdfView {
             sign_image: None,
             sign_target: None,
             ask: None,
+            file: path.to_path_buf(),
+            base: path.to_path_buf(),
+            versions: Vec::new(),
+            redo: Vec::new(),
+            work: edit::new_work_dir(),
+            serial: 0,
+            queue: Default::default(),
+            job: None,
+            password: None,
+            enc: None,
+            protect: None,
+            encrypted: false,
+            locked: false,
+            pw_text: String::new(),
+            pw_error: None,
+            pw_tried: false,
+            mode: Mode::Select,
+            color: edit::COLORS[0],
+            stroke: 2.0,
+            text_size: 12.0,
+            tools_bar: false,
+            author: String::new(),
+            drawing: None,
+            ghosts: Vec::new(),
+            typing_box: None,
+            redactions: Vec::new(),
+            measures: Vec::new(),
+            measure_from: None,
+            scale: 1.0,
+            need_scale: false,
+            annots: Vec::new(),
+            annot_sel: None,
+            annot_text: String::new(),
+            page_sel: Default::default(),
+            thumb_drag: None,
+            sigs: None,
+            sig_rx: None,
+            calc_order: Vec::new(),
+            notice: None,
+            need: None,
+            speech: Default::default(),
+            hint_r: None,
+            delete_annot_later: None,
         };
+        if crate::pdfops::needs_password(path) {
+            v.locked = true;
+            v.pages = 1;
+            return v;
+        }
+        v.remember_encryption();
         match crate::pdf::info(path) {
             Ok((pages, ratio)) => {
                 v.pages = pages;
@@ -445,7 +565,7 @@ impl PdfView {
     /// o lo va a tener: no se le debe quitar al pulsar.
     pub fn holds_focus(&self, ctx: &egui::Context) -> bool {
         let (a, b, c) = self.ids();
-        self.focus_new || self.page_edit_new || self.find.as_ref().is_some_and(|f| f.focus) || ctx.memory(|m| m.focused().is_some_and(|f| f == a || f == b || f == c))
+        self.focus_new || self.page_edit_new || self.locked || self.find.as_ref().is_some_and(|f| f.focus) || self.typing_box.is_some() || ctx.memory(|m| m.focused().is_some_and(|f| f == a || f == b || f == c))
     }
 
     /// Vuelve a dibujar las páginas desde cero. Con un canal nuevo: lo que
@@ -468,7 +588,7 @@ impl PdfView {
     }
 
     pub fn dirty(&self) -> bool {
-        !self.changed.is_empty() || !self.stamps.is_empty()
+        !self.changed.is_empty() || !self.stamps.is_empty() || !self.versions.is_empty() || self.protect.is_some()
     }
 
     /// Cambia el tamaño sin perder la página por la que se va.
@@ -600,27 +720,44 @@ impl PdfView {
                 }
             }
         }
-        let mut stamps = Vec::new();
-        for s in &self.stamps {
-            let Some(inv) = self.geom.get(s.page.wrapping_sub(1)).map(|g| invert(&g.2)) else { continue };
-            let at = |p: Pos2| apply(&inv, p.x as f64, p.y as f64);
-            stamps.push(Stamp { page: s.page, corners: [at(s.r.left_bottom()), at(s.r.right_bottom()), at(s.r.left_top())], image: s.image.clone(), clear_white: s.clear_white });
+        if self.job.is_some() || !self.queue.is_empty() {
+            return Err(tr("Aún se está cambiando el PDF; espera a que acabe").into_owned());
         }
-        crate::pdfdoc::save(&self.path, to, &self.fields, &self.widgets, &self.changed, &stamps)?;
-        if to == self.path {
-            // Se vuelve a leer tal como ha quedado (ahora, para que no parpadee), en el mismo sitio.
-            self.stamps.clear();
-            self.stamp_sel = None;
-            self.texts.clear();
-            match read_inside(&self.path) {
-                Ok(inside) => self.apply_inside(inside),
-                Err(_) => {
-                    self.orig = self.fields.iter().map(|f| f.value.clone()).collect();
-                    self.changed.clear();
-                }
+        let stamps = self.stamp_list();
+        // De una copia (de trabajo o sin cifrar): se escribe aparte y se cambia al final.
+        let from_work = self.path != self.file;
+        let tmp = to.with_extension("cid-tmp.pdf");
+        let out = if from_work || self.protect.is_some() { tmp.as_path() } else { to };
+        crate::pdfdoc::save(&self.path, out, &self.fields, &self.widgets, &self.changed, &stamps)?;
+        if out != to {
+            if let Err(e) = self.secure(out, from_work).and_then(|_| std::fs::rename(out, to).map_err(|e| e.to_string())) {
+                let _ = std::fs::remove_file(out);
+                return Err(e);
             }
-            // Las páginas, otra vez: ahora con las firmas dentro.
-            self.redraw();
+        }
+        // Se sigue con lo guardado, tal como ha quedado.
+        self.stamps.clear();
+        self.stamp_sel = None;
+        self.texts.clear();
+        self.file = to.to_path_buf();
+        self.saved();
+        if let Some(pw) = self.password.clone() {
+            // Con contraseña: se vuelve a abrir en una copia sin cifrar.
+            self.unlock(&pw)?;
+        } else {
+            self.base = self.file.clone();
+            self.enc = None;
+            self.remember_encryption();
+            self.switch_to(self.file.clone());
+        }
+        // Ahora, para que no parpadee.
+        self.srx = None;
+        match read_inside(&self.path) {
+            Ok(inside) => self.apply_inside(inside),
+            Err(_) => {
+                self.orig = self.fields.iter().map(|f| f.value.clone()).collect();
+                self.changed.clear();
+            }
         }
         Ok(())
     }
@@ -756,12 +893,14 @@ impl PdfView {
     }
 
     fn set_value(&mut self, fi: usize, v: String) {
+        let v = crate::pdfjs::filter_keys(&self.fields[fi], v);
         self.fields[fi].value = v;
         if self.orig.get(fi) == Some(&self.fields[fi].value) {
             self.changed.remove(&fi);
         } else {
             self.changed.insert(fi);
         }
+        self.recalc();
     }
 }
 
@@ -794,7 +933,7 @@ const FIELD_HOVER: Color32 = Color32::from_rgba_premultiplied(55, 100, 210, 80);
 
 impl PdfView {
     fn ids(&self) -> (Id, Id, Id) {
-        (Id::unique(("pdf-edit", &self.path)), Id::unique(("pdf-find", &self.path)), Id::unique(("pdf-page", &self.path)))
+        (Id::unique(("pdf-edit", &self.file)), Id::unique(("pdf-find", &self.file)), Id::unique(("pdf-page", &self.file)))
     }
 
     /// Recoge lo que han hecho los otros hilos.
@@ -882,6 +1021,10 @@ impl PdfView {
         self.widgets = s.widgets;
         self.changed.clear();
         self.focus = None;
+        self.annots = s.annots;
+        self.annot_sel = None;
+        self.encrypted |= s.encrypted;
+        self.calc_order = s.calc_order;
     }
 
     /// Vuelve a buscar (en otro hilo, página a página).
@@ -915,11 +1058,20 @@ impl PdfView {
     pub fn ui(&mut self, ui: &mut Ui, rect: Rect, lk: &Look, interactive: bool, keys: bool) -> bool {
         let t = &lk.t;
         let ctx = ui.ctx().clone();
+        if self.locked {
+            self.locked_ui(ui, rect, lk);
+            return false;
+        }
         self.receive(&ctx);
+        self.tick_jobs(&ctx);
+        self.tick_sigs();
+        if std::mem::take(&mut self.need_scale) {
+            self.ask = Some(PdfAsk::Scale);
+        }
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.bg);
         if self.pages == 0 {
-            let resp = ui.interact(rect, ui.scope_id().with(("pdf", &self.path)), Sense::click());
+            let resp = ui.interact(rect, ui.scope_id().with(("pdf", &self.file)), Sense::click());
             let msg = self.error.clone().unwrap_or_else(|| "PDF vacío".into());
             p.text(rect.center(), Align2::CENTER_CENTER, tr(&format!("No se pudo abrir el PDF: {msg}")), ui_font(lk.size), t.red);
             return resp.clicked();
@@ -930,7 +1082,7 @@ impl PdfView {
     /// Se está escribiendo en una caja suya (un campo, buscar, la página).
     fn typing(&self, ctx: &egui::Context) -> bool {
         let (edit_id, find_id, page_id) = self.ids();
-        ctx.memory(|m| m.focused().is_some_and(|f| f == edit_id || f == find_id || f == page_id))
+        self.box_has_focus(ctx) || ctx.memory(|m| m.focused().is_some_and(|f| f == edit_id || f == find_id || f == page_id))
     }
 
     /// Las páginas, una debajo de otra (o de dos en dos), con lo que va encima.
@@ -938,7 +1090,7 @@ impl PdfView {
         let t = &lk.t;
         let ctx = ui.ctx().clone();
         let p = ui.painter_at(rect);
-        let resp = ui.interact(rect, ui.scope_id().with(("pdf", &self.path)), Sense::click_and_drag());
+        let resp = ui.interact(rect, ui.scope_id().with(("pdf", &self.file)), Sense::click_and_drag());
         let sb = 10.0;
         let gap = 14.0;
         // Una página por fila, o dos (la 1 y la 2, la 3 y la 4…).
@@ -1074,7 +1226,7 @@ impl PdfView {
             }
             // Arrastrar mueve la página, salvo que se esté eligiendo texto o
             // moviendo una firma (con el botón del medio, siempre).
-            if resp.dragged_by(PointerButton::Middle) || (resp.dragged_by(PointerButton::Primary) && !self.selecting && !grabbing) {
+            if resp.dragged_by(PointerButton::Middle) || (resp.dragged_by(PointerButton::Primary) && !self.selecting && !grabbing && (self.mode == Mode::Select || !self.editable)) {
                 self.scroll -= resp.drag_delta().y;
                 self.scroll_x -= resp.drag_delta().x;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -1140,9 +1292,16 @@ impl PdfView {
         let first = first_row * per;
         let last = ((last_row + 1) * per).min(self.pages) - 1;
         let (pressed, down, shift, mouse) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.latest_pos()));
-        let inside = mouse.filter(|m| interactive && rect.contains(*m) && m.x < rect.right() - sb && resp.contains_pointer());
-        let hot = inside.and_then(|m| self.hit(m, &geo, first, last));
+        let bar = self.bar_rect(rect, lk);
+        let inside = mouse.filter(|m| interactive && rect.contains(*m) && m.x < rect.right() - sb && resp.contains_pointer() && !bar.is_some_and(|b| b.contains(*m)) && !self.hint_r.is_some_and(|b| b.contains(*m)));
         let mut started = false;
+        // Con una herramienta (anotar, tachar, medir…), el ratón es suyo.
+        let tooled = interactive && self.placing.is_none() && self.grab.is_none() && self.editable && self.tool_input(ui, &geo, inside);
+        if tooled {
+            grabbing = true;
+            started |= pressed && inside.is_some();
+        }
+        let hot = inside.filter(|_| !tooled).and_then(|m| self.hit(m, &geo, first, last));
         // Mover o agrandar una firma puesta.
         if pressed {
             if let Some(Hit::Stamp(i, g)) = hot.filter(|_| self.placing.is_none()) {
@@ -1230,6 +1389,10 @@ impl PdfView {
             }
         }
         if !down {
+            // Resaltar (o subrayar, o tachar) con lo elegido al soltar.
+            if let (true, Mode::Annot(tool @ (crate::pdfops::Tool::Highlight | crate::pdfops::Tool::Underline | crate::pdfops::Tool::Strike))) = (self.selecting && self.sel.is_some(), self.mode) {
+                self.mark_selection(tool);
+            }
             self.selecting = false;
         }
         // Lo que hay debajo del ratón: la mano en enlaces y casillas, y su ayuda.
@@ -1286,7 +1449,16 @@ impl PdfView {
                             self.stamp_sel = None;
                         }
                         Some(Hit::Stamp(..)) => {}
-                        None => self.stamp_sel = None,
+                        None => {
+                            self.stamp_sel = None;
+                            // Una anotación: se elige (y se ve su comentario).
+                            if self.mode == Mode::Select && !tooled {
+                                self.annot_sel = self.annot_at(m, &geo, first, last);
+                                if let Some(i) = self.annot_sel {
+                                    self.annot_text = self.annots[i].text.clone();
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1321,10 +1493,20 @@ impl PdfView {
                             Key::Home => self.scroll = 0.0,
                             Key::End => self.scroll = f32::MAX,
                             Key::Escape if self.placing.is_some() => self.placing = None,
-                            Key::Escape => self.stamp_sel = None,
+                            Key::Escape if self.drawing.is_some() || self.measure_from.is_some() => {
+                                self.drawing = None;
+                                self.measure_from = None;
+                            }
+                            Key::Escape if self.mode != Mode::Select => self.mode = Mode::Select,
+                            Key::Escape => {
+                                self.stamp_sel = None;
+                                self.annot_sel = None;
+                            }
                             Key::Delete | Key::Backspace => {
                                 if let Some(k) = self.stamp_sel.take().filter(|k| *k < self.stamps.len()) {
                                     self.stamps.remove(k);
+                                } else if let Some(a) = self.annot_sel.take() {
+                                    self.delete_annot_later = Some(a);
                                 }
                             }
                             _ => {}
@@ -1344,7 +1526,7 @@ impl PdfView {
         if interactive && resp.secondary_clicked() {
             started = true;
             let at = resp.interact_pointer_pos().or(mouse).unwrap_or(rect.center());
-            self.context = Some(ViewMenu { at, copy: self.selected_text(), ..Default::default() });
+            self.context = Some(ViewMenu { at, copy: self.selected_text(), pdf: self.editable, ..Default::default() });
         }
         // Las teclas no estiran el borde.
         if self.scroll != banded {
@@ -1433,8 +1615,17 @@ impl PdfView {
             p.rect_filled(r, lk.radius, t.raised);
             p.text(r.center(), Align2::CENTER_CENTER, msg, ui_font(lk.size), t.fg);
         }
+        self.overlays(ui, &p, &geo, first, last, lk);
+        if let Some(a) = self.delete_annot_later.take() {
+            self.delete_annot(a);
+        }
         self.edit_ui(ui, &geo, first, last, lk);
         self.choice_ui(ui, &geo, first, last);
+        self.box_ui(ui, &geo, first, last, lk);
+        if let Some(b) = bar {
+            self.bar_ui(ui, b, lk);
+        }
+        self.hint_ui(ui, rect, lk);
         // Las de al lado, por adelantado; las lejanas se sueltan.
         for page in [last + 2, first.max(1)] {
             if page >= 1 && page <= self.pages && !self.textures.contains_key(&page) {
@@ -1449,7 +1640,7 @@ impl PdfView {
             let track = Rect::from_min_max(pos2(rect.right() - sb, rect.top()), rect.max);
             let th = (view_h * view_h / total).max(28.0);
             let span = (view_h - th).max(1.0);
-            let r = ui.interact(track, ui.scope_id().with(("pdf-sb", &self.path)), Sense::click_and_drag());
+            let r = ui.interact(track, ui.scope_id().with(("pdf-sb", &self.file)), Sense::click_and_drag());
             if r.dragged() {
                 self.scroll = (self.scroll + r.drag_delta().y * max_scroll / span).clamp(0.0, max_scroll);
             } else if r.clicked() {
@@ -1466,7 +1657,7 @@ impl PdfView {
             let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - sb), pos2(rect.right() - sb, rect.bottom()));
             let tw = (view_w * view_w / (view_w + max_sx)).max(28.0);
             let span = (view_w - tw).max(1.0);
-            let r = ui.interact(track, ui.scope_id().with(("pdf-sbx", &self.path)), Sense::click_and_drag());
+            let r = ui.interact(track, ui.scope_id().with(("pdf-sbx", &self.file)), Sense::click_and_drag());
             if r.dragged() {
                 self.scroll_x = (self.scroll_x + r.drag_delta().x * max_sx / span).clamp(0.0, max_sx);
             } else if r.clicked() {
@@ -1552,8 +1743,13 @@ impl PdfView {
                 continue;
             }
             let f = &self.fields[w.field];
-            if f.readonly {
-                continue; // lo dibuja el PDF
+            // Lo de solo leer lo dibuja el PDF, salvo lo que se ha calculado ahora.
+            let calc = f.readonly && self.changed.contains(&w.field);
+            if f.readonly && !calc {
+                continue;
+            }
+            if calc {
+                p.rect_filled(sr, 0.0, Color32::WHITE);
             }
             let k = sr.height() / pr.height().max(0.1);
             if !f.readonly && self.editable {
@@ -1569,7 +1765,7 @@ impl PdfView {
                     if f.value.is_empty() {
                         continue;
                     }
-                    let value = if *password { "•".repeat(f.value.chars().count()) } else { f.value.clone() };
+                    let value = if *password { "•".repeat(f.value.chars().count()) } else { crate::pdfjs::shown(f) };
                     let pad = 2.0 * k;
                     if *comb && max.is_some() {
                         let n = max.unwrap_or(1).max(1);
@@ -1720,7 +1916,7 @@ impl PdfView {
         let Kind::Choice { options, .. } = self.fields[w.field].kind.clone() else { return };
         let value = self.fields[w.field].value.clone();
         let mut picked = None;
-        let area = egui::Area::new(Id::unique(("pdf-choice", &self.path))).order(egui::Order::Foreground).fixed_pos(sr.left_bottom()).show(&ctx, |ui| {
+        let area = egui::Area::new(Id::unique(("pdf-choice", &self.file))).order(egui::Order::Foreground).fixed_pos(sr.left_bottom()).show(&ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(sr.width().max(140.0));
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -1749,25 +1945,50 @@ impl PdfView {
         let tabs = Rect::from_min_max(r.min, pos2(r.right(), r.top() + th));
         let mut clicked = false;
         let has_outline = !self.outline.is_empty();
-        if !has_outline {
+        if !has_outline && self.side == SideTab::Outline {
             self.side = SideTab::Pages;
         }
-        let labels: Vec<(SideTab, &str)> = if has_outline { vec![(SideTab::Outline, "Índice"), (SideTab::Pages, "Páginas")] } else { vec![(SideTab::Pages, "Páginas")] };
+        let mut labels: Vec<(SideTab, &str)> = if has_outline { vec![(SideTab::Outline, "Índice"), (SideTab::Pages, "Páginas")] } else { vec![(SideTab::Pages, "Páginas")] };
+        if self.chrome {
+            labels.push((SideTab::Comments, "Notas"));
+            labels.push((SideTab::Signatures, "Firmas"));
+        }
+        if !labels.iter().any(|(tab, _)| *tab == self.side) {
+            self.side = SideTab::Pages;
+        }
         let tw = (tabs.width() - 8.0) / labels.len() as f32;
         for (k, (tab, label)) in labels.iter().enumerate() {
             let br = Rect::from_min_size(pos2(tabs.left() + 4.0 + tw * k as f32, tabs.top() + 4.0), vec2(tw - 4.0, th - 8.0));
             let on = self.side == *tab;
-            let resp = ui.interact(br, Id::unique(("pdf-side-tab", &self.path, k)), Sense::click());
+            let resp = ui.interact(br, Id::unique(("pdf-side-tab", &self.file, k)), Sense::click());
             if on || resp.hovered() {
                 p.rect_filled(br, lk.radius.min(br.height() * 0.5), if on { t.raised } else { mix(t.surface, t.raised, 0.5) });
             }
-            p.text(br.center(), Align2::CENTER_CENTER, tr(label), if on { ui_bold(lk.size * 0.95) } else { ui_font(lk.size * 0.95) }, if on { t.fg } else { t.muted });
+            let font = if on { ui_bold(lk.size * 0.9) } else { ui_font(lk.size * 0.9) };
+            let text = crate::widgets::elide(&p, &tr(label), font.clone(), br.width() - 4.0);
+            p.text(br.center(), Align2::CENTER_CENTER, text, font, if on { t.fg } else { t.muted });
             if resp.clicked() {
                 self.side = *tab;
                 clicked = true;
             }
+            resp.on_hover_text(tr(match tab {
+                SideTab::Outline => "Los marcadores del PDF",
+                SideTab::Pages => "Las páginas: pulsa para ir, Ctrl+clic o Mayús+clic para elegir varias y arrástralas para cambiarlas de sitio",
+                SideTab::Comments => "Los comentarios y anotaciones",
+                SideTab::Signatures => "Las firmas electrónicas: si valen y quién firmó",
+            }));
         }
-        let list = Rect::from_min_max(pos2(r.left(), tabs.bottom()), pos2(r.right() - 1.0, r.bottom()));
+        let mut list = Rect::from_min_max(pos2(r.left(), tabs.bottom()), pos2(r.right() - 1.0, r.bottom()));
+        match self.side {
+            SideTab::Comments => return self.comments_ui(ui, list, lk) || clicked,
+            SideTab::Signatures => return self.sigs_ui(ui, list, lk) || clicked,
+            SideTab::Pages if self.editable && self.chrome => {
+                let row = Rect::from_min_size(list.min + vec2(4.0, 2.0), vec2(list.width() - 8.0, (lk.size * 2.0).round()));
+                clicked |= self.organize_bar(ui, row, lk);
+                list.min.y = row.bottom() + 4.0;
+            }
+            _ => {}
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(4.0, 2.0))).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(list);
         let current = self.current;
@@ -1779,7 +2000,7 @@ impl PdfView {
             SideTab::Outline => {
                 // La sección por la que se va: la última que empieza antes.
                 let here = self.outline.iter().rposition(|m| matches!(m.to, Some(Target::Page(p, _)) if p <= current));
-                egui::ScrollArea::vertical().id_salt(("pdf-outline", &self.path)).auto_shrink([false, false]).show(&mut child, |ui| {
+                egui::ScrollArea::vertical().id_salt(("pdf-outline", &self.file)).auto_shrink([false, false]).show(&mut child, |ui| {
                     let row_h = (lk.size * 1.9).round();
                     let mut hide_below: Option<usize> = None;
                     let small = self.outline.len() <= 40;
@@ -1824,15 +2045,37 @@ impl PdfView {
                 });
             }
             _ => {
-                egui::ScrollArea::vertical().id_salt(("pdf-thumbs", &self.path)).auto_shrink([false, false]).show(&mut child, |ui| {
+                let mods = ui.input(|i| i.modifiers);
+                let (released, mouse) = ui.input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
+                let mut drop_before: Option<usize> = None;
+                let mut pick: Option<usize> = None;
+                let organize = self.editable && self.chrome;
+                egui::ScrollArea::vertical().id_salt(("pdf-thumbs", &self.file)).auto_shrink([false, false]).show(&mut child, |ui| {
                     let w = (ui.available_width() - 40.0).clamp(60.0, 180.0);
                     for page in 1..=self.pages {
                         let (pw, ph) = self.page_size(page);
                         let h = w * ph / pw;
-                        let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h + lk.size * 1.8 + 8.0), Sense::click());
+                        let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h + lk.size * 1.8 + 8.0), if organize { Sense::click_and_drag() } else { Sense::click() });
                         let pr = Rect::from_min_size(pos2(rr.center().x - w * 0.5, rr.top() + 6.0), vec2(w, h));
                         let pp = ui.painter();
                         let on = page == current || (self.two && page == current + 1);
+                        let chosen = self.page_sel.contains(&page);
+                        if chosen {
+                            pp.rect_filled(rr.shrink(1.0), lk.radius, alpha(t.accent, 0.16));
+                        }
+                        if organize && resp.drag_started() {
+                            let which: Vec<usize> = if chosen { self.page_sel.iter().copied().collect() } else { vec![page] };
+                            self.thumb_drag = Some((which, page));
+                        }
+                        // Dónde caerían las arrastradas: encima o debajo de esta.
+                        if let (Some(_), Some(m)) = (&self.thumb_drag, mouse) {
+                            if rr.contains(m) {
+                                let before = if m.y < rr.center().y { page } else { page + 1 };
+                                let y = if before == page { rr.top() } else { rr.bottom() };
+                                pp.hline(rr.left() + 6.0..=rr.right() - 6.0, y, Stroke::new(3.0, t.accent));
+                                drop_before = Some(before);
+                            }
+                        }
                         if ui.is_rect_visible(rr) {
                             pp.rect_filled(pr, 0.0, Color32::WHITE);
                             match self.thumbs.get(&page) {
@@ -1859,10 +2102,38 @@ impl PdfView {
                             resp.scroll_to_me(Some(egui::Align::Center));
                         }
                         if resp.clicked() {
-                            go = Some(Target::Page(page, None));
+                            pick = Some(page);
                         }
                     }
                 });
+                if let Some(page) = pick {
+                    if organize && (mods.command || mods.shift) {
+                        if mods.shift {
+                            let from = self.page_sel.iter().next_back().copied().unwrap_or(current);
+                            for q in from.min(page)..=from.max(page) {
+                                self.page_sel.insert(q);
+                            }
+                        } else if !self.page_sel.remove(&page) {
+                            self.page_sel.insert(page);
+                        }
+                    } else {
+                        self.page_sel.clear();
+                        go = Some(Target::Page(page, None));
+                    }
+                }
+                if self.thumb_drag.is_some() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    ctx.request_repaint();
+                }
+                if released {
+                    if let (Some((which, from)), Some(before)) = (self.thumb_drag.take(), drop_before) {
+                        if before != from && !(which.len() == 1 && before == from + 1) {
+                            self.move_pages(which, before);
+                            clicked = true;
+                        }
+                    }
+                    self.thumb_drag = None;
+                }
             }
         }
         if let Some(i) = toggle {
@@ -1912,7 +2183,7 @@ impl PdfView {
         let button = |ui: &mut Ui, x: &mut f32, icon: Icon, id: &str, tip: &str| {
             let r = Rect::from_min_size(pos2(*x, y), vec2(h, h));
             *x += h + 2.0;
-            let resp = icon_button(ui, r, Id::unique((id, &self.path)), icon, lk, false, true);
+            let resp = icon_button(ui, r, Id::unique((id, &self.file)), icon, lk, false, true);
             let c = resp.clicked();
             resp.on_hover_text(tr(tip));
             c
@@ -1965,7 +2236,7 @@ impl PdfView {
         match self.find.as_mut() {
             None => {
                 let r = Rect::from_min_size(pos2(x, y), vec2(h, h));
-                let resp = icon_button(ui, r, Id::unique(("pdf-find-open", &self.path)), Icon::Search, lk, false, true);
+                let resp = icon_button(ui, r, Id::unique(("pdf-find-open", &self.file)), Icon::Search, lk, false, true);
                 if resp.clicked() {
                     self.open_find();
                 }
@@ -1996,9 +2267,9 @@ impl PdfView {
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let shift = ui.input(|i| i.modifiers.shift);
                 let esc = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
-                let ru = icon_button(ui, up, Id::unique(("pdf-find-up", &self.path)), Icon::Up, lk, false, true);
-                let rd = icon_button(ui, down, Id::unique(("pdf-find-down", &self.path)), Icon::Down, lk, false, true);
-                let rc = icon_button(ui, close, Id::unique(("pdf-find-close", &self.path)), Icon::Close, lk, false, true);
+                let ru = icon_button(ui, up, Id::unique(("pdf-find-up", &self.file)), Icon::Up, lk, false, true);
+                let rd = icon_button(ui, down, Id::unique(("pdf-find-down", &self.file)), Icon::Down, lk, false, true);
+                let rc = icon_button(ui, close, Id::unique(("pdf-find-close", &self.file)), Icon::Close, lk, false, true);
                 let (prev, next, closed) = (ru.clicked(), rd.clicked(), rc.clicked());
                 ru.on_hover_text(tr("Anterior (Mayús+F3)"));
                 rd.on_hover_text(tr("Siguiente (F3)"));
@@ -2353,6 +2624,95 @@ adiós"));
         v.save_to(&out).unwrap();
         let again = crate::pdfdoc::read(&out).unwrap();
         assert_eq!(again.fields.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), ["Ñandú", "Sí", "dos"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anotar_girar_deshacer_y_proteger() {
+        use egui::{Event, Modifiers};
+        let dir = std::env::temp_dir().join(format!("cid-pdfedit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("form.pdf");
+        std::fs::write(&src, crate::pdfdoc::tests::sample()).unwrap();
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut v = PdfView::open(&src);
+        v.chrome = false;
+        let mut t = 0.0;
+        let mut step = |v: &mut PdfView, events: Vec<Event>| {
+            t += 0.3;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(t), events, ..Default::default() }, |ui| {
+                v.ui(ui, rect, &lk, true, true);
+            });
+            out.textures_delta.clear();
+        };
+        let wait = |v: &mut PdfView, step: &mut dyn FnMut(&mut PdfView, Vec<Event>)| {
+            for _ in 0..200 {
+                step(v, vec![]);
+                if v.srx.is_none() && v.job.is_none() && v.queue.is_empty() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("no acaba");
+        };
+        wait(&mut v, &mut step);
+        let pages = v.pages;
+        // Rellenar y, con eso sin guardar, dibujar un rectángulo arrastrando.
+        v.set_value(0, "Hola".into());
+        v.mode = Mode::Annot(crate::pdfops::Tool::Rect);
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        step(&mut v, vec![Event::PointerMoved(pos2(300.0, 300.0))]);
+        step(&mut v, vec![press(pos2(300.0, 300.0), true)]);
+        step(&mut v, vec![Event::PointerMoved(pos2(400.0, 380.0))]);
+        step(&mut v, vec![press(pos2(400.0, 380.0), false)]);
+        wait(&mut v, &mut step);
+        assert_eq!(v.annots.len(), 1, "{:?}", v.notice);
+        assert_eq!(v.annots[0].kind, "Square");
+        // Lo rellenado sigue (se ha metido en el PDF antes de anotar).
+        assert_eq!(v.fields[0].value, "Hola");
+        // Girar la página 1 y deshacerlo.
+        v.page_sel.insert(1);
+        v.rotate_pages(90);
+        wait(&mut v, &mut step);
+        assert_eq!(v.versions.len(), 3);
+        assert!(v.undo_op());
+        wait(&mut v, &mut step);
+        assert_eq!(v.versions.len(), 2);
+        assert!(v.redo_op());
+        assert!(v.undo_op());
+        wait(&mut v, &mut step);
+        // Borrar la anotación desde el panel, y deshacerlo.
+        v.delete_annot(0);
+        wait(&mut v, &mut step);
+        assert!(v.annots.is_empty());
+        v.undo_op();
+        wait(&mut v, &mut step);
+        assert_eq!(v.annots.len(), 1);
+        // Guardar con contraseña en otro fichero.
+        v.protect = Some(Some(crate::pdfops::Protect { user: "clave".into(), owner: String::new(), print: true, copy: false, edit: false, annotate: true }));
+        let out = dir.join("out.pdf");
+        v.save_to(&out).unwrap();
+        assert!(!v.dirty());
+        assert_eq!(v.file, out);
+        assert!(crate::pdfops::needs_password(&out));
+        // Se sigue viendo (en la copia sin cifrar), con todo dentro.
+        wait(&mut v, &mut step);
+        assert_eq!(v.pages, pages);
+        assert_eq!(v.annots.len(), 1);
+        assert_eq!(v.fields[0].value, "Hola");
+        // Al abrirlo otra vez, pide la contraseña.
+        let mut w = PdfView::open(&out);
+        assert!(w.locked);
+        assert!(w.unlock("mala").is_err());
+        w.unlock("clave").unwrap();
+        assert!(!w.locked);
+        let d = crate::pdfops::load(&out, Some("clave")).unwrap();
+        assert_eq!(crate::pdfops::read_annots(&d).len(), 1);
+        drop(w);
+        drop(v);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

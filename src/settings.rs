@@ -74,6 +74,8 @@ pub struct Settings {
     pub note_zoom: f32,
     /// La imagen con la que se firman los PDF (la última elegida).
     pub pdf_signature: Option<String>,
+    /// El nombre que se pone en los comentarios de los PDF.
+    pub pdf_author: String,
     /// Cambiar a la vez la etiqueta de apertura y la de cierre.
     pub linked_tags: bool,
     pub emmet: bool,
@@ -195,6 +197,7 @@ impl Default for Settings {
             preview_zoom: 1.0,
             note_zoom: 1.0,
             pdf_signature: None,
+            pdf_author: String::new(),
             linked_tags: true,
             emmet: true,
             autosave: false,

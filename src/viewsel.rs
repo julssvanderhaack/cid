@@ -29,6 +29,8 @@ pub struct ViewMenu {
     pub copy: Option<String>,
     pub link: Option<String>,
     pub image: Option<PathBuf>,
+    /// En un PDF que se puede cambiar: resaltar, comentar, tachar, leer.
+    pub pdf: bool,
 }
 
 /// Las letras [s, e) de un texto.
@@ -259,6 +261,16 @@ impl App {
             copy.sep = !items.is_empty();
             items.push(copy);
             items.push(MenuItem::new("Seleccionar todo", "Ctrl+A", Action::ViewSelectAll(target)));
+            if m.pdf {
+                use crate::pdftools::PdfCmd;
+                use crate::pdfops::Tool;
+                items.push(MenuItem::new("Resaltar", "", Action::Pdf(PdfCmd::Mark(Tool::Highlight))).enabled(has).sep());
+                items.push(MenuItem::new("Subrayar", "", Action::Pdf(PdfCmd::Mark(Tool::Underline))).enabled(has));
+                items.push(MenuItem::new("Tachar (una raya)", "", Action::Pdf(PdfCmd::Mark(Tool::Strike))).enabled(has));
+                items.push(MenuItem::new("Comentar…", "", Action::Pdf(PdfCmd::Note)).enabled(has));
+                items.push(MenuItem::new("Tachar de verdad (borrarlo del PDF)", "", Action::Pdf(PdfCmd::RedactSel)).enabled(has));
+                items.push(MenuItem::new(if has { "Leer en voz alta lo elegido" } else { "Leer en voz alta desde aquí" }, "", Action::Pdf(PdfCmd::Speak)).sep());
+            }
         }
         self.menu = Some(Menu::new(m.at, items));
     }

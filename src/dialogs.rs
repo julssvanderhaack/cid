@@ -61,12 +61,16 @@ pub enum FileMode {
     ImportNotes,
     /// Dónde y con qué nombre exportar (PDF o HTML).
     Export(crate::print::Export),
+    /// Ficheros para el PDF (páginas, una imagen, datos, el certificado…).
+    PdfPick(crate::pdftools::PdfPick),
+    /// Dónde guardar algo del PDF (unas páginas, los datos del formulario).
+    PdfSave(crate::pdftools::PdfSave),
 }
 
 impl FileMode {
     /// Se elige un nombre nuevo (guardar o exportar), no un fichero que ya está.
     pub fn saves(self) -> bool {
-        matches!(self, FileMode::SaveAs | FileMode::Export(_))
+        matches!(self, FileMode::SaveAs | FileMode::Export(_) | FileMode::PdfSave(_))
     }
 }
 
@@ -87,6 +91,10 @@ pub enum PromptKind {
     RenameNoteFolder(PathBuf),
     /// El nombre de una disposición de los paneles.
     Layout,
+    /// Tu nombre en los comentarios de los PDF.
+    PdfAuthor,
+    /// La escala de las medidas de un PDF.
+    PdfScale,
 }
 
 pub use crate::filedialog::FileDialog;
@@ -107,6 +115,8 @@ pub enum Dialog {
     Procs(Box<crate::procview::ProcView>),
     /// Fusionar a tres bandas los conflictos de un fichero.
     Merge(Box<crate::merge::MergeView>),
+    /// Las herramientas de PDF: marcas, proteger, firmar, accesibilidad.
+    Pdf(Box<crate::pdftools::PdfDlg>),
     Picker {
         title: String,
         filter: String,
@@ -1259,6 +1269,17 @@ impl App {
                         return;
                     }
                     close = true;
+                }
+            }
+            Dialog::Pdf(pd) => {
+                if self.pdf_dlg_ui(ui, full, pd, &lk, id, enter, bh) {
+                    if self.dialog.is_some() {
+                        return;
+                    }
+                    close = true;
+                } else if self.dialog.is_some() {
+                    // Ha abierto otro (elegir el certificado).
+                    return;
                 }
             }
             Dialog::Merge(mv) => {

@@ -425,11 +425,11 @@ impl App {
             Some(d) => (
                 true,
                 (!d.is_media() && !d.temp && (d.buf.dirty() || d.path.is_none())) || d.dirty(),
-                d.buf.can_undo(),
-                d.buf.can_redo(),
+                d.buf.can_undo() || d.pdf.as_ref().is_some_and(|p| p.can_undo()),
+                d.buf.can_redo() || d.pdf.as_ref().is_some_and(|p| p.can_redo()),
                 d.can_preview(),
                 if d.office { !d.reading } else { d.preview.is_some() || d.sheet.is_some() } || (d.is_tex() && self.split.view == Some(crate::split::Split::Preview)),
-                !d.is_media(),
+                !d.is_media() || d.pdf.as_ref().is_some_and(|p| p.can_undo() || p.can_redo()),
             ),
             None => (false, false, false, false, false, false, false),
         };
@@ -571,6 +571,19 @@ impl App {
                             }
                             None => self.actions.push(Action::PdfPickSignature),
                         }
+                    }
+                }
+                // En un PDF: anotar (la barra de herramientas) y el resto de herramientas.
+                "annotate" if self.doc().is_some_and(|d| !d.office && d.pdf.as_ref().is_some_and(|p| p.editable)) => {
+                    let on = self.doc().and_then(|d| d.pdf.as_ref()).is_some_and(|p| p.tools_bar);
+                    if tool(ui, &mut x, Icon::Note, "Anotar", "Resaltar, comentar, dibujar, tachar, editar texto y medir", true, on, false).0 {
+                        self.actions.push(Action::Pdf(crate::pdftools::PdfCmd::Tools));
+                    }
+                }
+                "pdftools" if self.doc().is_some_and(|d| !d.office && d.pdf.as_ref().is_some_and(|p| p.editable)) => {
+                    let (c, hr) = tool(ui, &mut x, Icon::Gear, "Herramientas", "Páginas, editar, reconocer texto, firmar con certificado, proteger, comparar…", true, false, true);
+                    if c {
+                        self.pdf_tools_menu(pos2(hr.left(), bar.bottom() + 2.0));
                     }
                 }
                 // En un PDF: exportarlo a Word y a otros formatos.
@@ -1615,10 +1628,11 @@ impl App {
                         pdf.editable = false;
                     }
                     pdf.sign_image = self.settings.pdf_signature.as_ref().map(std::path::PathBuf::from);
+                    pdf.author = self.settings.pdf_author.clone();
                     clicked = pdf.ui(ui, ed, lk, !modal, editor_keys);
                     vmenu = pdf.context.take();
                     pdf_focus = pdf.holds_focus(&ctx);
-                    if pdf.ask.take() == Some(crate::pdfview::PdfAsk::PickSignature) {
+                    if pdf.ask.take_if(|a| *a == crate::pdfview::PdfAsk::PickSignature).is_some() {
                         pdf_pick = true;
                     }
                 } else if doc.office && doc.pages_rx.is_some() && !doc.reading {
@@ -2721,6 +2735,8 @@ pub const TOP_BUTTONS: &[(&str, &str, Icon)] = &[
     ("redo", "Rehacer", Icon::Redo),
     ("preview", "Vista previa", Icon::Eye),
     ("run", "Ejecutar o compilar", Icon::Play),
+    ("annotate", "Anotar (en un PDF)", Icon::Note),
+    ("pdftools", "Herramientas (de un PDF)", Icon::Gear),
     ("sign", "Firmar (en un PDF)", Icon::Edit),
     ("pdfexport", "Exportar (un PDF)", Icon::Export),
     ("new", "Nuevo", Icon::Plus),

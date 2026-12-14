@@ -62,6 +62,7 @@ impl App {
     /// Mira cada poco si los ficheros abiertos han cambiado en el disco, y
     /// guarda solos los que lo piden.
     pub fn files_tick(&mut self, ctx: &egui::Context) {
+        self.pdf_tick();
         // Los documentos que se estaban repartiendo en páginas.
         let mut failed = Vec::new();
         for d in self.docs.iter_mut() {

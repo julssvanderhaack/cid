@@ -5,6 +5,51 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.8.5 · 14 de diciembre de 2026
+
+### Novedades
+- **`instalar.sh`**: instala las dependencias (pacman, apt, dnf o zypper) y
+  los extras de los PDF (OCR, voz, DNIe), compila, instala y deja Cid por
+  defecto. Ahora también abre por defecto los PDF.
+- **Anotar los PDF**: el botón «Anotar» de arriba saca una barra con resaltar,
+  subrayar y tachar (eligiendo el texto), notas, texto en la página, dibujo a
+  mano, rectángulos, elipses, líneas y flechas, en cinco colores y con su
+  grosor. Lo hecho queda como anotaciones de verdad (las ve Acrobat), se
+  deshace con `Ctrl+Z` y se guarda con `Ctrl+S`. Con el botón derecho sobre
+  lo elegido: resaltar, subrayar, comentar, tachar y leer en voz alta.
+- **Panel de comentarios** (barra lateral del PDF, «Notas»): todas las
+  anotaciones por página, con quién y cuándo; se va a ellas, se cambia el
+  comentario o se quitan. Tu nombre se pone en «Herramientas → Tu nombre en
+  los comentarios».
+- **Ordenar las páginas** en las miniaturas: girar, borrar, insertar una en
+  blanco o las de otros PDF (juntar), guardar las elegidas en otro PDF y
+  partirlo en un PDF por página; `Ctrl+clic` y `Mayús+clic` eligen varias y
+  se arrastran para cambiarlas de sitio.
+- **Firmar con certificado** (PAdES, como Autofirma): con un `.p12`/`.pfx` o
+  una tarjeta (DNIe, con OpenSC), visible en el recuadro que se elija y con la
+  imagen de tu firma si quieres. Se guarda aparte («-firmado») y Acrobat y
+  `pdfsig` la dan por buena.
+- **Panel de firmas**: quién firmó, cuándo, por qué y si la firma vale o el
+  PDF ha cambiado después.
+- **Tachar de verdad**: lo que hay debajo (letras, imágenes, anotaciones) se
+  borra del PDF, no solo se tapa.
+- **Editar texto**: se pulsa en una línea (o se arrastra un recuadro), se
+  escribe lo nuevo y lo de antes desaparece del PDF.
+- **Marca de agua, encabezado, pie, números de página y Bates**, en las
+  páginas que se diga; **insertar imágenes** que se mueven y agrandan.
+- **Reconocer texto (OCR)** de los escaneos con tesseract: queda una capa de
+  texto invisible para buscar, elegir y copiar.
+- **Proteger con contraseña** (AES de 256 bits) y permisos (imprimir, copiar,
+  cambiar, comentar), o quitar la protección; los PDF con contraseña la piden
+  al abrirlos.
+- **Formularios con cálculos**: los totales, sumas, porcentajes y formatos de
+  número de Acrobat se calculan al escribir; los datos se exportan e importan
+  en XFDF y FDF.
+- **Comparar con otro PDF** (el texto, en el comparador), **comprobar la
+  accesibilidad** (etiquetas, idioma, título, texto alternativo…), **medir**
+  distancias con escala y **leer en voz alta** (espeak-ng o
+  speech-dispatcher; en Windows y macOS, la voz del sistema).
+
 ## 0.8.1 · 13 de diciembre de 2026
 
 ### Novedades

@@ -89,6 +89,10 @@ pub enum Action {
     PdfSignature(PathBuf),
     /// Elegir la imagen de la firma (el diálogo de ficheros).
     PdfPickSignature,
+    /// Las herramientas de PDF (anotar, páginas, firmar con certificado…).
+    Pdf(crate::pdftools::PdfCmd),
+    PdfFiles(crate::pdftools::PdfPick, Vec<PathBuf>),
+    PdfSaveTo(crate::pdftools::PdfSave, PathBuf),
     Complete,
     Undo,
     Redo,
@@ -363,6 +367,8 @@ pub struct App {
     quitting: bool,
     pub page: usize,
     pub ctx: egui::Context,
+    /// Las herramientas de PDF: lo que se hace en otro hilo y lo pendiente.
+    pub pdft: crate::pdftools::PdfTools,
     /// Lo que define el fichero (panel Navegar), y de qué estado del fichero sale.
     pub symbols: Vec<crate::syntax::Symbol>,
     pub symbols_key: (u64, u64, usize),
@@ -536,6 +542,7 @@ impl App {
             quitting: false,
             page: 20,
             ctx: ctx.clone(),
+            pdft: Default::default(),
             symbols: vec![],
             symbols_key: (0, 0, 0),
             settings_page: 0,
@@ -835,21 +842,13 @@ impl App {
         // Un PDF: lo rellenado y las firmas (en el mismo fichero, o en otro con «Guardar como»).
         let office = doc.office;
         if let (Some(pdf), Some(to)) = (doc.pdf.as_mut().filter(|p| p.editable && !office), doc.path.clone()) {
-            let same = to == pdf.path;
+            let same = to == pdf.file;
             if same && !pdf.dirty() {
                 return true;
             }
+            // Se sigue con el nuevo (el viejo queda como estaba).
             let res = pdf.save_to(&to);
             if res.is_ok() {
-                if !same {
-                    // Se sigue con el nuevo (el viejo queda como estaba).
-                    let mut v = crate::media::PdfView::open(&to);
-                    v.scroll = pdf.scroll;
-                    v.zoom = pdf.zoom;
-                    v.two = pdf.two;
-                    v.side = pdf.side;
-                    **pdf = v;
-                }
                 doc.mtime = std::fs::metadata(&to).and_then(|m| m.modified()).ok();
             }
             return match res {
@@ -1450,12 +1449,26 @@ impl App {
                     .unwrap_or_else(|| self.root.clone());
                 self.dialog = Some(Dialog::file(FileMode::Signature, dir, String::new()));
             }
+            Action::Pdf(cmd) => self.pdf_cmd(cmd),
+            Action::PdfFiles(what, files) => self.pdf_picked(what, files),
+            Action::PdfSaveTo(what, to) => self.pdf_save_to(what, to),
             Action::PdfFitPage => {
                 if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
                     pdf.fit = true;
                 }
             }
             Action::Complete => self.update_completion(ctx, true),
+            // En un PDF: los cambios hechos al PDF (anotar, páginas…).
+            Action::Undo if self.doc().is_some_and(|d| d.pdf.as_ref().is_some_and(|p| p.can_undo())) => {
+                if let Some(p) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    p.undo_op();
+                }
+            }
+            Action::Redo if self.doc().is_some_and(|d| d.pdf.as_ref().is_some_and(|p| p.can_redo())) => {
+                if let Some(p) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    p.redo_op();
+                }
+            }
             Action::Undo => self.edit(|d| d.undo()),
             Action::Redo => self.edit(|d| d.redo()),
             Action::Cut => {
@@ -2113,6 +2126,16 @@ impl App {
         match kind {
             PromptKind::RenameSymbol => self.rename_to(&value),
             PromptKind::Layout => self.save_layout(value),
+            PromptKind::PdfAuthor => {
+                self.settings.pdf_author = value;
+                self.settings_dirty = true;
+            }
+            PromptKind::PdfScale => {
+                let n = value.trim_start_matches("1:").replace(',', ".").parse::<f32>().unwrap_or(1.0).max(0.0001);
+                if let Some(p) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    p.scale = n;
+                }
+            }
             PromptKind::Git(ask) => self.git_ask_done(ask, value),
             PromptKind::NoteLink => self.note_cmd(crate::rich::Cmd::SetLink(value)),
             PromptKind::NoteFolder(parent) => self.make_note_folder(parent, value),

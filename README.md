@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.8.1-linux-x86_64.tar.gz
-cd cid-0.8.1-linux-x86_64
+tar xf cid-0.8.5-linux-x86_64.tar.gz
+cd cid-0.8.5-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -35,8 +35,14 @@ cargo build --release
 ./packaging/install.sh  # instala target/release/cid
 ```
 
-`install.sh --default` lo deja además como editor de texto por defecto
-(`xdg-mime`). Para usarlo:
+O todo de una vez: `./instalar.sh` instala lo que hace falta para compilar
+(con pacman, apt, dnf o zypper, pidiendo sudo) y los extras de los PDF
+(tesseract para el OCR, espeak-ng para leer en voz alta, opensc y pcscd para
+el DNIe), compila, instala y deja Cid por defecto. `--sin-extras` se salta
+lo opcional y `--no-defecto` no toca los programas por defecto.
+
+`install.sh --default` lo deja además como programa por defecto para el
+texto, el código y los PDF (`xdg-mime`). Para usarlo:
 
 ```sh
 cid [carpetas y ficheros…]
@@ -416,6 +422,25 @@ Cid lee los PDF él mismo, sin instalar nada: índice y miniaturas en la barra l
 ![Un PDF abierto en Cid](docs/capturas/manual-pdf.png)
 
 El botón **Exportar** de la barra de arriba pasa el PDF a Word, OpenDocument, PowerPoint, texto, HTML o imágenes, sin subirlo a ninguna web.
+
+### Anotar y cambiar un PDF
+
+El botón **Anotar** (arriba) saca una barra encima de las páginas: resaltar, subrayar y tachar (elige el texto arrastrando), nota, texto, dibujo a mano, rectángulo, elipse, línea y flecha; luego los colores, el grosor y deshacer/rehacer. Con el botón derecho sobre un texto elegido también se resalta, se comenta o se lee en voz alta. Todo se deshace con Ctrl+Z y se guarda con Ctrl+S, como anotaciones que ven Acrobat y los demás lectores.
+
+En la barra lateral del PDF hay tres pestañas:
+
+- **Páginas**: las miniaturas y, encima, girar, borrar, insertar una página en blanco o las de otro PDF y guardar las elegidas en otro PDF. Ctrl+clic y Mayús+clic eligen varias; se arrastran para cambiarlas de sitio.
+- **Notas**: los comentarios del PDF. Al pulsar uno se va a él, y se puede cambiar o quitar.
+- **Firmas**: quién ha firmado, cuándo y si la firma vale. Desde aquí también se firma.
+
+El botón **Herramientas** (el engranaje) tiene el resto:
+
+- **Editar**: editar texto (pulsa en una línea y escribe lo nuevo), insertar una imagen, marca de agua, encabezado, pie, números de página y Bates, y **tachar de verdad**, que borra del PDF lo que hay debajo.
+- **Reconocer texto (OCR)** en los escaneos (hace falta tesseract): luego se puede buscar y copiar.
+- **Firmar con certificado**: con un `.p12`/`.pfx` o con el DNIe (hace falta OpenSC). Eliges dónde se ve la firma y se guarda como otro PDF, «-firmado».
+- **Proteger con contraseña** (y los permisos: imprimir, copiar, cambiar, comentar), o quitar la protección.
+- **Formulario**: exportar e importar los datos en XFDF o FDF. Los totales y los formatos de número se calculan solos al escribir.
+- **Comparar con otro PDF**, **comprobar la accesibilidad**, **medir** y **leer en voz alta**.
 
 ![Las opciones de Exportar un PDF](docs/capturas/manual-pdf-exportar.png)
 

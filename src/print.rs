@@ -858,6 +858,7 @@ impl App {
         }
         // Código: con su coloreado.
         let mut syn = crate::syntax::DocSyntax::new(d.syn.syntax);
+        syn.fp = d.syn.fp;
         let last = d.buf.len_lines().saturating_sub(1);
         syn.ensure(&self.syn, &d.buf, last, std::time::Duration::from_secs(8));
         let spans = (0..=last).map(|l| syn.spans(l).map(<[Span]>::to_vec).unwrap_or_default()).collect();

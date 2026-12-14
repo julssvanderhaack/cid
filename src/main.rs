@@ -44,6 +44,7 @@ mod filedrop;
 mod files;
 mod fileicons;
 mod fold;
+mod fpdump;
 mod gallery;
 mod fonts;
 mod fsutil;

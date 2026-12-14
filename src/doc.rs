@@ -163,7 +163,7 @@ impl Doc {
 
     pub(crate) fn from_text(id: u64, text: &str, path: Option<PathBuf>, name: String, syn: &Syntaxes) -> Self {
         let first = text.lines().next().unwrap_or("");
-        let syntax = syn.detect(&name, first);
+        let syntax = DocSyntax::for_file(syn, &name, first);
         Self {
             id,
             buf: Buffer::new(text),
@@ -181,7 +181,7 @@ impl Doc {
             top: 0.0,
             left: 0.0,
             max_w: 0.0,
-            syn: DocSyntax::new(syntax),
+            syn: syntax,
             reveal: false,
             blink: 0.0,
             mtime: None,
@@ -234,7 +234,8 @@ impl Doc {
             return 1;
         }
         let ext = self.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if self.pdf.is_some() || self.note.is_some() || self.office || self.sheet.is_some() || matches!(ext.as_str(), "pdf" | "html" | "htm" | "xhtml" | "md" | "markdown" | "mdown" | "mkd") {
+        // Un volcado de p_show_fp (.fp) tampoco es código.
+        if self.pdf.is_some() || self.note.is_some() || self.office || self.sheet.is_some() || self.syn.fp || matches!(ext.as_str(), "pdf" | "html" | "htm" | "xhtml" | "md" | "markdown" | "mdown" | "mkd") {
             2
         } else {
             0
@@ -310,7 +311,12 @@ impl Doc {
         if meta.len() > MAX_BYTES {
             return Err("el fichero es demasiado grande (más de 64 MB)".into());
         }
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let fp = crate::fpdump::is_fp(&name);
+        if fp {
+            crate::fpdump::clean(&mut bytes);
+        }
         if bytes.contains(&0) {
             return Err("no es un fichero de texto (tiene bytes nulos)".into());
         }
@@ -326,12 +332,15 @@ impl Doc {
         if text.contains('\r') {
             text = text.replace("\r\n", "\n").replace('\r', "\n");
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut doc = Self::from_text(id, &text, Some(path.to_path_buf()), name, syn);
         doc.crlf = crlf;
         doc.bom = bom;
         doc.latin1 = latin1;
         doc.mtime = meta.modified().ok();
+        // Los marcadores de un volcado son sus secciones, las que reconoce fpview.
+        if fp {
+            doc.folds.marks = crate::fpdump::sections(&doc.buf).into_iter().map(|s| s.line).collect();
+        }
         Ok(doc)
     }
 
@@ -365,7 +374,12 @@ impl Doc {
         self.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let first = self.buf.line_text(0);
         let s = syn.detect(&self.name, &first);
-        if s != self.syn.syntax {
+        let fp = crate::fpdump::is_fp(&self.name);
+        if fp {
+            if !self.syn.fp {
+                self.syn.set_fp(syn.plain);
+            }
+        } else if s != self.syn.syntax || self.syn.fp {
             self.syn.set_syntax(s);
         }
         self.path = Some(path);

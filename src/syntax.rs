@@ -8,7 +8,7 @@
 //! analizar poco a poco (con un tope de tiempo por fotograma).
 
 use crate::buffer::Buffer;
-use crate::theme::Theme;
+use crate::theme::{mix, Theme};
 use egui::Color32;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -37,6 +37,23 @@ pub enum Class {
     Added,
     Removed,
     Operator,
+    // Las de los volcados de p_show_fp (.fp, ver fpdump.rs), con los colores de fpview.
+    /// Adornos: asteriscos, rayas y los guiones de lo que no tiene valor.
+    Dim,
+    /// El título de un apartado, entre signos de igual.
+    Subhead,
+    /// Los títulos de las columnas de una tabla.
+    Header,
+    /// La clave de «clave : valor» y el nombre de un campo ADEXP.
+    Key,
+    /// Su valor.
+    Value,
+    /// Una fecha y hora.
+    Stamp,
+    /// Una posición.
+    Geo,
+    /// Lo que dice que algo ha ido mal.
+    Alert,
 }
 
 const CLASSES: [Class; 16] = [
@@ -75,10 +92,18 @@ impl Class {
             Class::Heading => t.accent,
             Class::Added => t.green,
             Class::Removed => t.red,
+            Class::Dim => mix(t.bg, t.muted, 0.8),
+            Class::Subhead => t.blue,
+            Class::Header => mix(t.fg, crate::fpdump::strong(t), 0.55),
+            Class::Key => mix(t.blue, t.fg, 0.3),
+            Class::Value => mix(t.fg, crate::fpdump::strong(t), 0.7),
+            Class::Stamp => t.ansi[5],
+            Class::Geo => mix(t.fg, t.ansi[2], 0.6),
+            Class::Alert => t.ansi[9],
         }
     }
     pub fn bold(self) -> bool {
-        matches!(self, Class::Keyword | Class::Heading)
+        matches!(self, Class::Keyword | Class::Heading | Class::Subhead | Class::Header | Class::Alert)
     }
     pub fn italic(self) -> bool {
         matches!(self, Class::Comment)
@@ -190,6 +215,10 @@ impl Syntaxes {
 
     /// Por el nombre del fichero, su extensión o su primera línea (#!, <?xml).
     pub fn detect(&self, file_name: &str, first_line: &str) -> usize {
+        // Un volcado de p_show_fp no es de ninguna gramática: va aparte (DocSyntax::fp).
+        if crate::fpdump::is_fp(file_name) {
+            return self.plain;
+        }
         let ext = file_name.rsplit('.').next().unwrap_or("");
         // Un .h es casi siempre de C (o de C++), no de Objective-C como dice la sintaxis.
         if ext.eq_ignore_ascii_case("h") && file_name.contains('.') {
@@ -262,6 +291,10 @@ const LINE_MAX: usize = 3000; // una línea más larga no se colorea
 
 pub struct DocSyntax {
     pub syntax: usize,
+    /// Un volcado de p_show_fp (.fp): se colorea como en fpview y no con una
+    /// gramática (`syntax` es la del texto plano). No sale en la lista de
+    /// lenguajes; elegir uno de ella lo quita.
+    pub fp: bool,
     states: Vec<(ParseState, HighlightState)>, // states[i]: cómo empieza la línea i
     spans: Vec<Vec<Span>>,
     depths: Vec<u32>, // depths[i]: cuántos paréntesis abiertos hay al empezar la línea i
@@ -290,18 +323,34 @@ pub fn brackets(text: &str, spans: &[Span], mut depth: u32) -> (Vec<(usize, u32)
 
 impl DocSyntax {
     pub fn new(syntax: usize) -> Self {
-        Self { syntax, states: vec![], spans: vec![], depths: vec![] }
+        Self { syntax, fp: false, states: vec![], spans: vec![], depths: vec![] }
+    }
+
+    /// La de un fichero, por su nombre o su primera línea.
+    pub fn for_file(syn: &Syntaxes, name: &str, first_line: &str) -> Self {
+        let mut ds = Self::new(syn.detect(name, first_line));
+        ds.fp = crate::fpdump::is_fp(name);
+        ds
     }
 
     pub fn set_syntax(&mut self, syntax: usize) {
         self.syntax = syntax;
+        self.fp = false;
         // Todo de nuevo: el estado de la primera línea era de la gramática anterior.
         self.states.clear();
         self.spans.clear();
         self.depths.clear();
     }
 
+    /// Pasa a colorearse como un volcado de p_show_fp.
+    pub fn set_fp(&mut self, plain: usize) {
+        self.set_syntax(plain);
+        self.fp = true;
+    }
+
     pub fn invalidate(&mut self, line: usize) {
+        // En un volcado, una línea cambiada puede hacer (o deshacer) títulos de tabla las de encima.
+        let line = if self.fp { line.saturating_sub(crate::fpdump::HEADER_REACH) } else { line };
         if line < self.spans.len() {
             self.spans.truncate(line);
             self.states.truncate(line + 1);
@@ -311,6 +360,10 @@ impl DocSyntax {
 
     /// Los paréntesis abiertos al empezar la línea (si ya se ha coloreado hasta ahí).
     pub fn depth(&self, line: usize) -> Option<u32> {
+        // Los paréntesis de un volcado no se colorean por parejas.
+        if self.fp {
+            return None;
+        }
         if line < self.spans.len() {
             self.depths.get(line).copied()
         } else {
@@ -330,6 +383,10 @@ impl DocSyntax {
     /// Lo que definen las líneas ya analizadas: funciones, tipos, títulos...
     /// `indent`: cuántas columnas es una sangría, para saber qué va dentro de qué.
     pub fn symbols(&self, buf: &Buffer, indent: usize) -> Vec<Symbol> {
+        // Un volcado: sus secciones, como las llama p_show_fp.
+        if self.fp {
+            return crate::fpdump::sections(buf);
+        }
         let mut out: Vec<Symbol> = Vec::new();
         for (line, spans) in self.spans.iter().enumerate() {
             if line >= buf.len_lines() {
@@ -385,6 +442,27 @@ impl DocSyntax {
         let upto = upto.min(buf.len_lines().saturating_sub(1));
         if self.spans.len() > upto {
             return true;
+        }
+        if self.fp {
+            let n = buf.len_lines();
+            let start = Instant::now();
+            let mut k = 0;
+            while self.spans.len() <= upto {
+                let i = self.spans.len();
+                let text = buf.line_text(i);
+                let spans = if text.len() <= LINE_MAX {
+                    let next: Vec<String> = (i + 1..n.min(i + 1 + crate::fpdump::HEADER_REACH)).map(|j| buf.line_text(j)).collect();
+                    crate::fpdump::spans(&text, &next)
+                } else {
+                    Vec::new()
+                };
+                self.spans.push(spans);
+                k += 1;
+                if k % 64 == 0 && start.elapsed() > budget {
+                    break;
+                }
+            }
+            return self.spans.len() > upto;
         }
         if self.syntax == syn.plain {
             return true; // nada que colorear: spans() da None y se dibuja liso

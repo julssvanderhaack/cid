@@ -149,9 +149,10 @@ impl App {
         self.doc().is_some_and(|d| !d.is_media() && d.syn.syntax != self.syn.plain)
     }
 
-    /// Lo que se ve tiene por dónde navegar: código, o una nota (sus títulos).
+    /// Lo que se ve tiene por dónde navegar: código, una nota (sus títulos) o
+    /// un volcado de p_show_fp (sus secciones).
     pub fn has_outline(&self) -> bool {
-        self.is_code() || self.doc().is_some_and(|d| d.note.is_some())
+        self.is_code() || self.doc().is_some_and(|d| d.note.is_some() || (d.syn.fp && !d.is_media()))
     }
 
     /// El panel de la barra lateral que se ve: Navegar solo existe con un
@@ -1046,7 +1047,11 @@ impl App {
             ui.ctx().request_repaint();
         }
         let filter = self.outline_filter.to_lowercase();
-        let shown: Vec<usize> = (0..self.symbols.len()).filter(|i| filter.is_empty() || self.symbols[*i].name.to_lowercase().contains(&filter)).collect();
+        let mut shown: Vec<usize> = (0..self.symbols.len()).filter(|i| filter.is_empty() || self.symbols[*i].name.to_lowercase().contains(&filter)).collect();
+        // Las secciones de un volcado de p_show_fp, en el orden de su menú.
+        if !note && self.docs.get(self.active).is_some_and(|d| d.syn.fp) {
+            shown.sort_by_key(|&i| crate::fpdump::menu_key(&self.symbols[i]));
+        }
         // Dónde está el cursor: lo último definido antes de él.
         let here = self.symbols.iter().rposition(|sy| sy.line <= caret_line);
         let list = Rect::from_min_max(pos2(rect.left(), y), rect.max);
@@ -1913,7 +1918,7 @@ impl App {
                         MenuItem::new("Ir a la línea…", "Ctrl+G", Action::GotoLine),
                     ];
                 // En texto plano no hay definiciones ni símbolos que buscar.
-                let plain = matches!(self.syntax_name(d).as_str(), "Plain Text" | "Texto plano");
+                let plain = d.syn.fp || matches!(self.syntax_name(d).as_str(), "Plain Text" | "Texto plano");
                 if !plain {
                     rest.extend([
                         MenuItem::new("Ir a la definición", "F12", Action::Goto(crate::code::Goto::Definition)).sep().enabled(on_word),
@@ -2486,7 +2491,7 @@ impl App {
                 if self.macro_rec.is_some() {
                     right = format!("● {} · {right}", tr("Grabando macro"));
                 }
-                lang = Some(self.syn.name(doc.syn.syntax).to_string());
+                lang = Some(self.syntax_name(doc));
                 problems = crate::code::count(self.diags_of(doc));
             }
         }

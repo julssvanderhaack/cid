@@ -56,6 +56,10 @@ impl Doc {
         if line + 1 >= n {
             return None;
         }
+        // Un volcado de p_show_fp: cada sección, hasta la siguiente.
+        if self.syn.fp {
+            return crate::fpdump::section_end(&self.buf, line);
+        }
         let text = self.buf.line_text(line);
         // Los títulos de Markdown: hasta el siguiente del mismo nivel o mayor.
         if self.name.ends_with(".md") || self.name.ends_with(".markdown") {

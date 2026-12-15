@@ -662,7 +662,7 @@ impl App {
             }
         }
         // Los menús abren hacia arriba, encima de la fila.
-        let item = |label: String, action: Action| MenuItem { label, hint: String::new(), action: Some(action), enabled: true, sep: false, sub: vec![] };
+        let item = |label: String, action: Action| MenuItem { label, hint: String::new(), action: Some(action), enabled: true, sep: false, sub: vec![], check: None };
         let up = |at: egui::Pos2, n: usize| pos2(at.x, at.y - n as f32 * (s * 2.3).round() - 18.0);
         if let Some(at) = mode_at {
             let items: Vec<MenuItem> = MODES.iter().map(|m| item(format!("{}{}", if m.0 == mode.0 { "• " } else { "   " }, tr(m.2)), Action::SetAgentMode(m.0.to_string()))).collect();

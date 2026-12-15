@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.8.5-linux-x86_64.tar.gz
-cd cid-0.8.5-linux-x86_64
+tar xf cid-0.9.0-linux-x86_64.tar.gz
+cd cid-0.9.0-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -136,7 +136,7 @@ Cid no pregunta si quieres guardar. Al volver a abrir la carpeta están las mism
 De arriba abajo:
 
 - **La barra de arriba.** El botón **Cid**, con el menú principal; el lápiz, con el menú **Edición**; guardar, imprimir, deshacer y rehacer; el martillo, para compilar y ejecutar; y `+` para un fichero nuevo. A la derecha, minimizar, maximizar y cerrar. La barra se arrastra para mover la ventana.
-- **Las pestañas.** Cada fichero abierto, con un color según su tipo: código, cabeceras (`.h`) o documentos. Se arrastran para cambiarlas de sitio, y fuera de la ventana para llevarlas a otra.
+- **Las pestañas.** Cada fichero abierto, con un color según su tipo: código, cabeceras (`.h`) o documentos. Empiezan en la barra de arriba, a continuación de los botones; cuando ya no caben, las siguientes salen en una fila debajo. Con el panel «Pestañas» de la barra lateral abierto, van todas en él. Se arrastran para cambiarlas de sitio, y fuera de la ventana para llevarlas a otra.
 - **La barra lateral**, a la izquierda, con su columna de iconos: explorador, pestañas, navegar, esqueletos, buscar, git, pruebas y notas.
 - **El editor**, con la ruta y la función donde estás encima, el minimapa a la derecha y, a la izquierda de los números, las marcas de git.
 - **La terminal o la salida**, abajo, cuando están abiertas.
@@ -153,6 +153,27 @@ Aquí están los ficheros (nuevo, plantillas, abrir, recientes), el historial lo
 El lápiz de la barra de arriba abre las herramientas de edición, agrupadas: líneas, mayúsculas y minúsculas, sangría, plegar y marcadores, macros, tareas y depurar.
 
 ![El menú Edición con el submenú Líneas](docs/capturas/manual-menu-edicion.png)
+
+### El botón Mostrar
+
+El ojo de la barra de abajo, **Mostrar**, enciende y apaga lo que quieres tener a la vista: el minimapa, la cabecera fija, la ruta y los símbolos, las guías de sangría, los paréntesis de colores, las muestras de colores, los caracteres invisibles, los tipos deducidos, cuántas veces se usa cada función, las marcas y el autor de git, el ajuste de línea y las sugerencias (palabras, esqueletos e IA). El menú se abre hacia arriba y se queda abierto para cambiar varias cosas seguidas.
+
+Cada cosa tiene su atajo, que se ve en el menú y se cambia en **Ajustes → Atajos**:
+
+| Atajo | Qué |
+|---|---|
+| Ctrl+Alt+M | Minimapa |
+| Ctrl+Alt+H | Cabecera fija |
+| Ctrl+Alt+R | Ruta y símbolos |
+| Ctrl+Alt+G | Guías de sangría |
+| Ctrl+Alt+B | Paréntesis de colores |
+| Ctrl+Alt+U | Caracteres invisibles |
+| Ctrl+Alt+Y | Tipos deducidos |
+| Ctrl+Alt+A | Autor de cada línea (git) |
+| Alt+Z | Ajustar las líneas largas |
+| Ctrl+Alt+W | Sugerir palabras al escribir |
+| Ctrl+Alt+S | Sugerir esqueletos |
+| Ctrl+Alt+I | Sugerencias de la IA |
 
 ### La vista partida
 
@@ -238,6 +259,16 @@ Mientras escribes, Cid sugiere las palabras del fichero, las del lenguaje y lo q
 
 ![Sugerencias al escribir «valor_»](docs/capturas/manual-autocompletado.png)
 
+### Esqueletos al escribir
+
+Al empezar una estructura, la lista ofrece también su **esqueleto**: escribes `if` y sale `if` e `if / else`; `sw`, `switch / case`; `for`, el bucle. Al lado se ve cómo queda, y **Tab** lo pone con la sangría del fichero y el cursor donde hay que seguir escribiendo. Entran también tus esqueletos de `snippets.toml`. Se quitan en **Ajustes → Editor → Al escribir**.
+
+### Sugerencias de la IA
+
+Con un fichero de código abierto, el botón **IA** de la barra de abajo enciende las sugerencias de Claude: cuando paras de escribir al final de una línea, propone cómo sigue y lo ves en gris detrás del cursor. **Tab** lo pone; **Esc** o seguir escribiendo lo quita. Mientras está encendido, la IA ocupa el sitio de la lista de sugerencias (**Ctrl+Espacio** la sigue abriendo).
+
+Usa la CLI de Claude Code con tu cuenta, con un modelo rápido (haiku), sin herramientas y sin guardar nada. El modelo se cambia en **Ajustes → Modelos de IA → Sugerencias al escribir**. Cada sugerencia es una pregunta a Claude: si no la quieres, déjalo apagado.
+
 ### Varios cursores
 
 Con varios cursores, lo que escribes se escribe en todos los sitios a la vez.
@@ -252,6 +283,18 @@ Con varios cursores, lo que escribes se escribe en todos los sitios a la vez.
 La barra de estado dice cuántos hay:
 
 ![«4 cursores» en la barra de estado](docs/capturas/manual-cursores-estado.png)
+
+### Modo Vim
+
+En **Ajustes → Editor → Escritura → Teclado** se elige **Vim** en lugar de **Normal**. El cursor pasa a ser un bloque y abajo se ve el modo (NORMAL, INSERTAR, VISUAL, V-LÍNEA, REEMPLAZAR) y lo que vas tecleando.
+
+- Los movimientos de siempre: `h j k l`, `w b e`, `0 ^ $`, `gg G`, `f t ; ,`, `%`, `{ }`, `Ctrl+D / Ctrl+U`, con cuenta delante (`3w`).
+- Los operadores `d c y > < gu gU g~` con un movimiento o un objeto de texto (`ciw`, `di(`, `ya"`, `>ip`…), y `dd cc yy >>`.
+- `i a I A o O`, `x X s S D C Y p P r J u Ctrl+R ~ .`, y `Ctrl+A / Ctrl+X` para sumar o restar al número.
+- `v` y `V` para elegir; `/` y `?` para buscar, `n N * #` para seguir.
+- La línea de órdenes: `:w`, `:q`, `:wq`, `:x`, `:q!`, `:42`, `:s/a/b/g`, `:%s/a/b/g`, `:vs`, `:e fichero`.
+
+Lo que copias o borras va también al portapapeles. Los atajos de Cid con Ctrl (guardar, abrir, buscar…) siguen igual.
 
 ### Mover y seleccionar
 
@@ -620,6 +663,17 @@ Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, 
 ![Las órdenes de Claude](docs/capturas/manual-claude-ordenes.png)
 
 Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
+
+### El mapa de los agentes
+
+El botón de la lista, en la cabecera del panel, cambia la conversación por el **mapa de los agentes**; la caja de escribir sigue abajo.
+
+- **Agentes**: Claude y los subagentes que lanza para buscar, planear o hacer partes de la tarea, en árbol. Cada uno con lo que le encargaron (o lo que hace en ese momento), el tiempo que lleva y cuántos ficheros ha tocado. El punto late mientras trabaja, queda lleno al acabar y en rojo si falla.
+- **Ficheros**: los que han leído (punto hueco) o cambiado (punto lleno, en negrita), por carpetas, con el color del agente que los tocó. El que se está leyendo o cambiando ahora se ilumina.
+
+Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic en un fichero lo abre.
+
+Las **sugerencias de la IA** al escribir código están en el [capítulo del editor](#sugerencias-de-la-ia).
 
 ---
 

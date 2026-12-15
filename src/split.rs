@@ -280,6 +280,8 @@ impl App {
                         hints: &[],
                         rainbow: self.settings.rainbow,
                 unicode: self.settings.unicode_marks,
+                block_caret: false,
+                ghost: None,
                         tests: &[],
                         coverage: &[],
                         theme: &lk.t,

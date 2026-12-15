@@ -160,7 +160,7 @@ impl App {
             .into_iter()
             .map(|s| {
                 let file = index.path(s).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                Item { label: s.name.clone(), insert: s.name.clone(), detail: format!("{} · {file}", crate::i18n::tr(if s.kind == 2 { "tipo" } else { "función" })) }
+                Item { label: s.name.clone(), insert: s.name.clone(), detail: format!("{} · {file}", crate::i18n::tr(if s.kind == 2 { "tipo" } else { "función" })), snippet: None }
             })
             .collect()
     }

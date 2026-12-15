@@ -236,6 +236,9 @@ pub struct AgentState {
     pub queued: Vec<(String, String)>,
     pub btw: Option<Btw>,
     pub history_view: bool,
+    /// El mapa de los agentes y si se ve en lugar de la conversación.
+    pub map: crate::agentmap::AgentMap,
+    pub map_view: bool,
     pub msgs: Vec<Msg>,
     pub session: Option<String>,
     pub input: String,
@@ -874,6 +877,7 @@ impl AgentState {
     }
 
     fn handle(&mut self, v: &Value) {
+        self.map.on_event(v);
         match v["type"].as_str() {
             Some("system") if v["subtype"] == "init" => {
                 if let Some(s) = v["session_id"].as_str() {
@@ -1447,6 +1451,7 @@ impl App {
     pub fn new_conversation(&mut self) {
         self.stop_agent();
         let a = &mut self.agent;
+        a.map.reset();
         a.msgs.clear();
         a.changes.clear();
         a.todos.clear();
@@ -1465,6 +1470,7 @@ impl App {
 
     pub fn open_conversation(&mut self, id: String) {
         self.stop_agent();
+        self.agent.map.reset();
         let (msgs, turns, cost) = match self.agent.other() {
             Some(d) => {
                 let s = crate::agents::load_conv(&d.id, &id).unwrap_or_default();
@@ -1945,7 +1951,7 @@ impl App {
         let color = self.agent.color();
         // El nombre del agente: se pulsa para elegir otro. Los tres botones
         // de la derecha (y, con Claude, el del modelo) ocupan su sitio.
-        let buttons_x = head.right() - 8.0 - 3.0 * (bw + 4.0);
+        let buttons_x = head.right() - 8.0 - if claude { 4.0 } else { 3.0 } * (bw + 4.0);
         let name_room = (buttons_x - head.left() - 36.0 - 22.0 - if claude { 90.0 } else { 0.0 }).max(40.0);
         let name = crate::widgets::elide(&p, &self.agent.name(), ui_bold(s), name_room);
         let nr = Rect::from_min_max(pos2(head.left() + 6.0, head.center().y - s * 0.95), pos2(head.left() + 36.0 + text_w(&p, &name, ui_bold(s)) + 20.0, head.center().y + s * 0.95));
@@ -1998,6 +2004,17 @@ impl App {
             self.new_conversation();
         }
         nr.on_hover_text(tr("Conversación nueva"));
+        // El mapa de los agentes (con Claude): el árbol y los ficheros que tocan.
+        if claude {
+            x -= bw + 4.0;
+            let mb = Rect::from_min_size(pos2(x, head.center().y - bw * 0.5), vec2(bw, bw));
+            let mr = crate::widgets::icon_button(ui, mb, Id::unique("agent-map"), crate::widgets::Icon::Outline, lk, self.agent.map_view, true);
+            if mr.clicked() {
+                self.agent.map_view = !self.agent.map_view;
+                self.agent.history_view = false;
+            }
+            mr.on_hover_text(tr("Mapa de los agentes: subagentes y ficheros que tocan"));
+        }
         p.hline(rect.x_range(), head.bottom(), egui::Stroke::new(1.0, t.border));
         let body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom() + 1.0), rect.max);
 
@@ -2025,7 +2042,14 @@ impl App {
         let todos_h = if claude { self.todos_height(s).min((body.height() - foot - input_h - chips_h - 120.0).max(0.0)) } else { 0.0 };
         let todos = Rect::from_min_max(pos2(input.left(), chips.top() - if todos_h > 0.0 { todos_h + 6.0 } else { 0.0 }), pos2(input.right(), chips.top() - if todos_h > 0.0 { 6.0 } else { 0.0 }));
         let list = Rect::from_min_max(body.min, pos2(body.right(), todos.top() - 8.0));
-        self.agent_messages(ui, list, lk);
+        if self.agent.map_view && claude {
+            let root = self.root.clone();
+            if let Some(f) = crate::agentmap::map_ui(&mut self.agent.map, ui, list, &t, s, lk.radius, color, &root) {
+                self.actions.push(Action::OpenPath(f));
+            }
+        } else {
+            self.agent_messages(ui, list, lk);
+        }
         if todos_h > (s * 1.55).round() {
             self.agent_todos(ui, todos, lk);
         }
@@ -2876,6 +2900,20 @@ impl App {
             ui.painter().text(pos2(x + 6.0, *y + bh * 0.5), Align2::LEFT_CENTER, tr("si es más larga, «Mostrar más» la abre un momento"), ui_font(s * 0.9), t.muted);
             *y += row_h;
         }
+        label(ui, *y, "Sugerencias al escribir");
+        let mut on = self.settings.ai_suggest;
+        if crate::widgets::checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-sug"), "Que la IA sugiera mientras escribes código", &mut on, lk).0 {
+            self.settings.ai_suggest = on;
+            self.ai.clear();
+            *changed = true;
+        }
+        *y += row_h;
+        let fr = Rect::from_min_size(pos2(x_ctl + 28.0, *y), vec2(200.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-sug-model"), &mut self.settings.ai_suggest_model, "haiku", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("modelo (uno rápido: haiku)"), ui_font(s * 0.9), t.muted);
+        *y += row_h;
         label(ui, *y, "Programa");
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-cli"), &mut self.settings.agent_cli, "claude", lk, false).changed() {

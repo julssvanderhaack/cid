@@ -37,6 +37,16 @@ pub struct Settings {
     pub ask_trust: bool,
     /// Las carpetas de confianza (y todo lo que hay dentro).
     pub trusted_folders: Vec<String>,
+    /// El teclado del editor como en Vim (modos Normal, Insertar y Visual).
+    pub vim: bool,
+    /// Ofrecer los esqueletos (if, switch, for…) en las sugerencias al escribir.
+    pub suggest_snippets: bool,
+    /// Sacar solas las sugerencias de palabras al escribir (si no, con Ctrl+Espacio).
+    pub suggest_words: bool,
+    /// Las sugerencias de la IA al escribir código (el botón de la barra de abajo)
+    /// y el modelo con el que se piden («haiku» si está vacío).
+    pub ai_suggest: bool,
+    pub ai_suggest_model: String,
     /// Cerrar solos los paréntesis, corchetes, llaves y comillas.
     pub auto_pairs: bool,
     /// Quitar los espacios del final de las líneas al guardar.
@@ -235,6 +245,11 @@ impl Default for Settings {
             debug_last: String::new(),
             notes: true,
             toolbar_style: "icon".into(),
+            vim: false,
+            suggest_snippets: true,
+            suggest_words: true,
+            ai_suggest: false,
+            ai_suggest_model: "haiku".into(),
             logo_style: "both".into(),
             window_buttons: "gnome_caja".into(),
             win_buttons: String::new(),

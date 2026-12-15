@@ -59,6 +59,10 @@ pub struct EdCx<'a> {
     pub hints: &'a [(usize, String)],
     /// Marcar los caracteres invisibles o engañosos.
     pub unicode: bool,
+    /// El cursor como un bloque (el modo Normal de Vim).
+    pub block_caret: bool,
+    /// Lo que propone la IA detrás del cursor (en gris).
+    pub ghost: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -711,6 +715,8 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     }
     let pair = if cx.focused { doc.bracket_pair() } else { None };
     let cursors = doc.cursors();
+    // Dónde va lo que propone la IA: el cursor, el principio de su línea y el texto.
+    let mut ghost_at: Option<(Pos2, f32, &str)> = None;
     let multi = cursors.len() > 1;
     let any_sel = cursors.iter().any(|(c, a)| c != a);
     let sel_bg = alpha(t.accent, if t.light { 0.30 } else { 0.26 });
@@ -1027,8 +1033,15 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             let cy = y + k as f32 * lh;
             if i == 0 {
                 out.caret = Some(pos2(cx_, cy + lh));
+                if let Some(g) = cx.ghost.filter(|_| !multi) {
+                    ghost_at = Some((pos2(cx_, cy), ox, g));
+                }
             }
-            if cx.focused && blink_on {
+            if cx.focused && cx.block_caret && !multi {
+                // Un bloque del ancho de la letra que hay debajo, sin parpadear.
+                let w = if *c < le { (gx(&galley, dcol + 1) - gx(&galley, dcol)).max(cw * 0.5) } else { cw };
+                painter.rect_filled(Rect::from_min_size(pos2(cx_, cy + 1.0), vec2(w, lh - 2.0)), 1.0, alpha(t.accent, 0.55));
+            } else if cx.focused && blink_on {
                 painter.rect_filled(Rect::from_min_size(pos2(cx_ - 1.0, cy + 1.0), vec2(2.0, lh - 2.0)), 0.0, if multi && i > 0 { t.fg } else { t.accent });
             }
         }
@@ -1117,6 +1130,26 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     }
     if let Some(tip) = uni_tip {
         resp.clone().on_hover_text_at_pointer(tip);
+    }
+
+    // Lo que propone la IA: la primera línea detrás del cursor y las demás
+    // debajo, sobre un fondo que tapa lo que haya (Tab lo pone).
+    if let Some((at, ox, g)) = ghost_at {
+        let col = alpha(t.muted, 0.95);
+        let mut lines = g.split('\n');
+        if let Some(first) = lines.next() {
+            painter.text(pos2(at.x, at.y + lh * 0.5), Align2::LEFT_CENTER, first.replace('\t', "    "), fonts.italic.clone(), col);
+        }
+        let rest: Vec<String> = lines.map(|l| l.replace('\t', "    ")).collect();
+        if !rest.is_empty() {
+            let w = rest.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * cw + cw * 2.0;
+            let r = Rect::from_min_size(pos2(ox - cw * 0.5, at.y + lh), vec2(w.max(cw * 8.0), rest.len() as f32 * lh + 4.0));
+            painter.rect_filled(r, 4.0, alpha(t.surface, 0.94));
+            painter.rect_stroke(r, 4.0, egui::Stroke::new(1.0, alpha(t.border, 0.8)), egui::StrokeKind::Inside);
+            for (k, l) in rest.iter().enumerate() {
+                painter.text(pos2(ox, at.y + lh * (k as f32 + 1.5) + 2.0), Align2::LEFT_CENTER, l, fonts.italic.clone(), col);
+            }
+        }
     }
 
     drop(_t_hl);

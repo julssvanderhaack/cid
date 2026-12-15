@@ -16,15 +16,17 @@ pub struct MenuItem {
     pub enabled: bool,
     pub sep: bool, // una raya encima
     pub sub: Vec<MenuItem>,
+    /// Un interruptor: encendido (con su marca) o apagado.
+    pub check: Option<bool>,
 }
 
 impl MenuItem {
     pub fn new(label: &str, hint: &str, action: Action) -> Self {
         // El atajo que vale (el usuario puede haberlo cambiado).
-        Self { label: tr(label).into_owned(), hint: tr(&crate::keys::hint(label, hint)).into_owned(), action: Some(action), enabled: true, sep: false, sub: vec![] }
+        Self { label: tr(label).into_owned(), hint: tr(&crate::keys::hint(label, hint)).into_owned(), action: Some(action), enabled: true, sep: false, sub: vec![], check: None }
     }
     pub fn sub(label: &str, items: Vec<MenuItem>) -> Self {
-        Self { label: tr(label).into_owned(), hint: String::new(), action: None, enabled: !items.is_empty(), sep: false, sub: items }
+        Self { label: tr(label).into_owned(), hint: String::new(), action: None, enabled: !items.is_empty(), sep: false, sub: items, check: None }
     }
     pub fn sep(mut self) -> Self {
         self.sep = true;
@@ -32,6 +34,11 @@ impl MenuItem {
     }
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+    /// Un interruptor, con su marca si está encendido.
+    pub fn check(mut self, on: bool) -> Self {
+        self.check = Some(on);
         self
     }
 }
@@ -160,7 +167,7 @@ fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect,
     let mut h = pad * 2.0;
     for it in items {
         let hint = if it.hint.is_empty() { 0.0 } else { text_w(ui.painter(), &it.hint, font.clone()) + 34.0 };
-        w = w.max(text_w(ui.painter(), &it.label, font.clone()) + hint + 76.0);
+        w = w.max(text_w(ui.painter(), &it.label, font.clone()) + hint + 76.0 + if it.check.is_some() { 18.0 } else { 0.0 });
         h += row_h + if it.sep { 9.0 } else { 0.0 };
     }
     let w = w.min(560.0);
@@ -217,7 +224,17 @@ fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect,
         }
         let color = if it.enabled { t.fg } else { t.muted };
         let label = elide(&p, &it.label, font.clone(), w - 60.0);
-        p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
+        let lx = if it.check.is_some() { row.left() + 34.0 } else { row.left() + 16.0 };
+        if let Some(on) = it.check {
+            let b = Rect::from_center_size(pos2(row.left() + 19.0, row.center().y), vec2(14.0, 14.0));
+            if on {
+                p.rect_filled(b, 3.0, t.accent);
+                draw_icon(&p, b.shrink(2.0), Icon::Check, t.on_accent, t.on_accent);
+            } else {
+                p.rect_stroke(b, 3.0, Stroke::new(1.2, t.muted), StrokeKind::Inside);
+            }
+        }
+        p.text(pos2(lx, row.center().y), Align2::LEFT_CENTER, label, font.clone(), color);
         if !it.sub.is_empty() {
             draw_icon(&p, Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), vec2(10.0, 10.0)), Icon::ChevronRight, t.muted, t.muted);
         } else if !it.hint.is_empty() {
@@ -839,8 +856,23 @@ impl App {
                             changed = true;
                         }
                         y += row_h;
+                        label(ui, y, "Teclado");
+                        let mut x = x_ctl;
+                        for (vim, name) in [(false, "Normal"), (true, "Vim")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = self.settings.vim == vim;
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("keymode", vim)), name, &lk, true, on).clicked() && !on {
+                                self.settings.vim = vim;
+                                self.vim.reset();
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                        ui.painter().text(pos2(x + 4.0, y + bh * 0.5), Align2::LEFT_CENTER, tr("Vim: modos Normal, Insertar y Visual; :w, :q, /buscar…"), ui_font(s * 0.9), lk.t.muted);
+                        y += row_h;
                         let st = &mut self.settings;
                         label(ui, y, "Al escribir");
+                        changed |= check(ui, &mut y, "snipsug", "Sugerir los esqueletos (if, switch, for…) al escribir", &mut st.suggest_snippets);
                         changed |= check(ui, &mut y, "pairs", "Cerrar solos los paréntesis y las comillas", &mut st.auto_pairs);
                         changed |= check(ui, &mut y, "emmet", "Emmet con Tab en HTML y CSS", &mut st.emmet);
                         changed |= check(ui, &mut y, "linked", "Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)", &mut st.linked_tags);
@@ -1323,7 +1355,7 @@ const EDITOR_SECTIONS: [(&str, Icon); 3] = [("Escritura", Icon::Edit), ("Fichero
 /// En qué sección de «Ajustes del editor» está una opción (por su grupo).
 fn editor_section(group: &str) -> u8 {
     match group {
-        "Líneas largas" | "Margen derecho" | "Al escribir" | "Ortografía" => 0,
+        "Líneas largas" | "Margen derecho" | "Teclado" | "Al escribir" | "Ortografía" => 0,
         "Ficheros nuevos" | "Al guardar" | "Al salir" => 1,
         _ => 2,
     }
@@ -1373,7 +1405,10 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (1, "Líneas largas", "Líneas largas"),
     (1, "Líneas largas", "Ajustarlas al ancho de la ventana"),
     (1, "Margen derecho", "Margen derecho"),
+    (1, "Teclado", "Teclado"),
+    (1, "Teclado", "Vim"),
     (1, "Al escribir", "Al escribir"),
+    (1, "Al escribir", "Sugerir los esqueletos (if, switch, for…) al escribir"),
     (1, "Al escribir", "Cerrar solos los paréntesis y las comillas"),
     (1, "Al escribir", "Emmet con Tab en HTML y CSS"),
     (1, "Al escribir", "Cambiar a la vez la etiqueta de apertura y la de cierre (HTML, XML)"),
@@ -1409,6 +1444,8 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Última instrucción", "Última instrucción"),
     (2, "Última instrucción", "Dejarla fija arriba mientras se lee la respuesta"),
     (2, "Última instrucción", "Líneas que se ven de ella"),
+    (2, "Sugerencias al escribir", "Sugerencias al escribir"),
+    (2, "Sugerencias al escribir", "Que la IA sugiera mientras escribes código"),
     (2, "Programa", "Programa"),
     (2, "Otros agentes", "Otros agentes"),
     (3, "Sesiones remotas", "Sesiones remotas"),
@@ -1464,7 +1501,7 @@ mod settings_tests {
             assert!(SETTINGS_INDEX.iter().any(|e| e.2 == text), "falta en SETTINGS_INDEX: {text}");
         }
         assert!(n > 30);
-        assert_eq!(settings_search("parentesis color").len(), 1);
+        assert!(settings_search("parentesis color").iter().any(|e| e.2 == "Cada pareja de paréntesis de un color"));
         assert!(settings_search("TERMINAL").iter().any(|e| e.2 == "La terminal se abre"));
     }
 }

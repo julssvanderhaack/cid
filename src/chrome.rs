@@ -85,9 +85,11 @@ impl App {
         let status_h = (s * 2.0).round();
         let rail_w = (s * 3.3).round();
         let side_tab = self.side_shown();
-        // La fila de pestañas, a todo lo ancho; no está si las lleva la barra lateral.
-        // Tampoco con un solo fichero: su nombre va arriba.
-        let tabs_h = if self.docs.len() <= 1 || (self.settings.sidebar && side_tab == SideTab::Tabs) { 0.0 } else { (s * 2.7).round() };
+        // Las pestañas empiezan en el hueco de la barra de arriba; la fila de
+        // debajo, a todo lo ancho, sale solo con las que ya no caben ahí (lo
+        // que se midió el fotograma anterior). Con las de la barra lateral, ni una.
+        let side_tabs = self.settings.sidebar && side_tab == SideTab::Tabs;
+        let tabs_h = if side_tabs || self.top_tabs >= self.docs.len() { 0.0 } else { (s * 2.7).round() };
         let top = Rect::from_min_max(full.min, pos2(full.right(), full.top() + top_h));
         let tabs = Rect::from_min_max(pos2(full.left(), top.bottom()), pos2(full.right(), top.bottom() + tabs_h));
         let status = Rect::from_min_max(pos2(full.left(), full.bottom() - status_h), full.max);
@@ -102,9 +104,14 @@ impl App {
         main.max.x -= agent_w;
         self.agent_rect = (agent_w > 0.0).then_some(agent_rect);
 
+        self.tab_rects = vec![Rect::NOTHING; self.docs.len()];
         { let _t = crate::prof::t("top_bar"); self.top_bar(ui, top, &lk); }
         if tabs_h > 0.0 {
             { let _t = crate::prof::t("tab_bar"); self.tab_bar(ui, tabs, &lk); }
+        }
+        if !side_tabs {
+            let zones = [top, tabs];
+            self.tab_dragging(ui, &zones[..if tabs_h > 0.0 { 2 } else { 1 }], &lk);
         }
         { let _t = crate::prof::t("rail"); self.rail(ui, rail, &lk); }
         if self.settings.sidebar {
@@ -147,6 +154,20 @@ impl App {
     /// El fichero que se ve es código de un lenguaje reconocido.
     pub fn is_code(&self) -> bool {
         self.doc().is_some_and(|d| !d.is_media() && d.syn.syntax != self.syn.plain)
+    }
+
+    /// El fichero que se ve es código de verdad (no texto, Markdown ni una
+    /// nota): ahí van las sugerencias de la IA.
+    pub fn is_ai_code(&self) -> bool {
+        self.doc().is_some_and(|d| {
+            let name = self.syn.name(d.syn.syntax).to_lowercase();
+            !d.is_media() && d.note.is_none() && d.pdf.is_none() && d.diff.is_none() && d.syn.syntax != self.syn.plain && !name.contains("markdown") && !name.contains("latex") && name != "plain text"
+        })
+    }
+
+    /// Las sugerencias de la IA están encendidas para lo que se ve.
+    pub fn ai_on(&self) -> bool {
+        self.settings.ai_suggest && self.is_ai_code()
     }
 
     /// Lo que se ve tiene por dónde navegar: código, una nota (sus títulos) o
@@ -230,6 +251,23 @@ impl App {
     }
 
     /// El menú del botón «Edición» de la barra de arriba.
+    /// El menú «Mostrar»: lo que se enciende y se apaga, con su atajo.
+    pub fn show_menu(&self, at: egui::Pos2) -> Menu {
+        let mut items: Vec<MenuItem> = crate::show::ALL
+            .iter()
+            .map(|(sh, label, cmd, keys, sep)| {
+                let mut it = MenuItem::new(cmd, keys, Action::ToggleShow(*sh, true)).check(sh.get(&self.settings));
+                it.label = tr(label).into_owned();
+                if *sep {
+                    it = it.sep();
+                }
+                it
+            })
+            .collect();
+        items.push(MenuItem::new("Más en Ajustes…", "", Action::Settings).sep());
+        Menu::new(at, items)
+    }
+
     pub fn edit_menu(&self, at: egui::Pos2) -> Menu {
         use crate::tools::Tool as T;
         let text = self.doc().is_some_and(|d| !d.is_media());
@@ -594,21 +632,59 @@ impl App {
                         self.pdf_export_menu(pos2(er.left(), bar.bottom() + 2.0));
                     }
                 }
-                // El «+» solo cuando no se ve la fila de pestañas ni las de la barra
-                // lateral (que ya llevan el suyo); con la fila llena (desplazándose),
-                // el suyo deja sitio a las flechas y sale aquí.
+                // El «+» de las pestañas va tras la última (aquí arriba o en la
+                // fila); solo sale como botón con la fila llena (desplazándose),
+                // que deja su sitio a las flechas. Las de la barra lateral llevan el suyo.
                 "new" => {
                     let side_tabs = self.settings.sidebar && self.side_shown() == SideTab::Tabs;
-                    let tab_row = self.docs.len() > 1 && !side_tabs;
-                    if (!tab_row || self.tabs_overflow) && !side_tabs && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
+                    let tab_row = !side_tabs && self.top_tabs < self.docs.len();
+                    if tab_row && self.tabs_overflow && tool(ui, &mut x, Icon::Plus, "Nuevo", "Nuevo archivo (Ctrl+N)", true, false, false).0 {
                         self.actions.push(Action::NewFile);
                     }
                 }
                 _ => {}
             }
         }
-        // El hueco se queda limpio (el fichero ya sale en su pestaña y abajo).
-        let _ = limit;
+        // En el hueco que queda, las pestañas: las primeras que caben, por
+        // orden; las demás pasan a la fila de debajo. Con las pestañas en la
+        // barra lateral, el hueco se queda limpio.
+        let side_tabs = self.settings.sidebar && self.side_shown() == SideTab::Tabs;
+        let n = self.docs.len();
+        let k = if side_tabs {
+            n
+        } else {
+            let widths = self.tab_widths(ui.painter(), s);
+            let start = x + 6.0;
+            let avail = limit - start;
+            let total: f32 = widths.iter().sum::<f32>() + 5.0 * n as f32;
+            let k = if total + h <= avail {
+                n
+            } else {
+                let mut used = 0.0;
+                widths.iter().take_while(|w| {
+                    used += *w + 5.0;
+                    used - 5.0 <= avail
+                }).count()
+            };
+            let clip = Rect::from_min_max(pos2(start, bar.top()), pos2(limit.max(start), bar.bottom()));
+            let mut tx = start;
+            for (i, w) in widths.iter().enumerate().take(k) {
+                let r = Rect::from_min_size(pos2(tx, y), vec2(*w, h));
+                self.draw_tab(ui, i, r, clip, bar.bottom(), lk);
+                tx += w + 5.0;
+            }
+            if k == n && avail >= h {
+                let plus = Rect::from_min_size(pos2(tx + 2.0, y), vec2(h, h));
+                if icon_button(ui, plus, Id::unique("tab-new"), Icon::Plus, lk, false, true).on_hover_text(tr("Nuevo archivo (Ctrl+N)")).clicked() {
+                    self.actions.push(Action::NewFile);
+                }
+            }
+            k
+        };
+        if k != self.top_tabs {
+            self.top_tabs = k;
+            ctx.request_repaint();
+        }
     }
 
     // ---- la fila de pestañas ----
@@ -648,30 +724,108 @@ impl App {
         Menu::new(at, items)
     }
 
-    fn tab_bar(&mut self, ui: &mut Ui, bar: Rect, lk: &Look) {
+    /// El ancho de cada pestaña: lo que pide su nombre, entre un mínimo y un máximo.
+    fn tab_widths(&self, painter: &egui::Painter, s: f32) -> Vec<f32> {
+        let bold = ui_bold(s);
+        self.docs
+            .iter()
+            .map(|d| (text_w(painter, &d.name, bold.clone()) + 58.0 + if d.dirty() { 14.0 } else { 0.0 }).clamp(96.0, 260.0))
+            .collect()
+    }
+
+    /// Una pestaña (en la barra de arriba o en la fila): del color de su tipo,
+    /// el punto si tiene cambios, el nombre y el ×. Clic la abre, el central
+    /// la cierra, el derecho da su menú y arrastrarla la cambia de sitio.
+    fn draw_tab(&mut self, ui: &mut Ui, i: usize, r: Rect, clip: Rect, menu_y: f32, lk: &Look) {
         let t = &lk.t;
         let s = lk.size;
         let ctx = ui.ctx().clone();
+        let h = r.height();
+        let w = r.width();
+        if let Some(slot) = self.tab_rects.get_mut(i) {
+            *slot = r;
+        }
+        if !r.intersects(clip) {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(clip);
+        let tab_colors = t.tab_colors_with(&self.settings.tab_colors);
+        let theme_ink = if t.light { egui::Color32::WHITE } else { crate::theme::rgb(0x14181a) };
+        let font = ui_font(s);
+        let bold = ui_bold(s);
+        let active = i == self.active;
+        let dirty = self.docs[i].dirty();
+        let resp = ui.interact(r.intersect(clip), Id::unique(("tab", self.docs[i].id)), Sense::click_and_drag());
+        // Arrastrarla: cambia de sitio entre las pestañas o, fuera de la ventana, de ventana.
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.tab_drag = Some(self.docs[i].id);
+            self.active = i;
+            self.focus = Focus::Editor;
+            self.popup = None;
+        }
+        let kind = self.docs[i].tab_kind();
+        let color = tab_colors[kind];
+        let ink = if self.settings.tab_colors[kind].is_empty() { theme_ink } else { crate::theme::ink_on(color) };
+        // `contains_pointer` y no `hovered`: encima del × la pestaña ya no
+        // está «hovered» (el × la tapa), y el × desaparecería al ir a pulsarlo.
+        let over = resp.contains_pointer();
+        let (bg, fg) = if active {
+            (color, ink)
+        } else if over {
+            (mix(t.bg, color, 0.45), t.fg)
+        } else {
+            (mix(t.bg, color, 0.24), mix(t.fg, t.bg, 0.15))
+        };
+        painter.rect_filled(r, lk.radius.min(h * 0.5), bg);
+        let mut tx = r.left() + 12.0;
+        if dirty {
+            painter.circle_filled(pos2(tx + 4.0, r.center().y), 4.0, if active { ink } else { t.warn });
+            tx += 14.0;
+        }
+        let close_w = if active || over { 26.0 } else { 8.0 };
+        let f = if active { bold } else { font };
+        let label = elide(&painter, &self.docs[i].name, f.clone(), (r.right() - close_w - tx).max(8.0));
+        painter.text(pos2(tx, r.center().y), Align2::LEFT_CENTER, label, f, fg);
+        if resp.clicked() {
+            self.active = i;
+            self.focus = Focus::Editor;
+            self.popup = None;
+            release_focus(&ctx);
+        }
+        if resp.middle_clicked() {
+            self.actions.push(Action::CloseTab(i));
+        }
+        if resp.secondary_clicked() {
+            self.menu = Some(self.tab_menu(i, pos2(r.left(), menu_y + 2.0)));
+        }
+        let cr = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(20.0, 20.0));
+        if (active || over) && w > 60.0 && clip.contains_rect(cr) {
+            let c = ui.interact(cr, Id::unique(("tab-x", self.docs[i].id)), Sense::click());
+            if c.hovered() {
+                painter.rect_filled(cr, 4.0, alpha(fg, 0.22));
+            }
+            draw_icon(&painter, Rect::from_center_size(cr.center(), vec2(9.0, 9.0)), Icon::Close, fg, fg);
+            if c.clicked() {
+                self.actions.push(Action::CloseTab(i));
+            }
+        }
+    }
+
+    /// La fila de debajo, con las pestañas que no caben en la barra de arriba.
+    fn tab_bar(&mut self, ui: &mut Ui, bar: Rect, lk: &Look) {
+        let t = &lk.t;
         ui.painter().rect_filled(bar, 0.0, t.bg);
         let h = (bar.height() - 8.0).round();
         let y = bar.top() + 4.0;
-        let tab_colors = t.tab_colors_with(&self.settings.tab_colors);
-        let custom = self.settings.tab_colors.clone();
-        let theme_ink = if t.light { egui::Color32::WHITE } else { crate::theme::rgb(0x14181a) };
         let tabs_right = bar.right() - 8.0;
 
-        // Las pestañas, una por fichero, con el color de su tipo (los del tema).
         // Si no caben, no se encogen: la fila se desplaza (las flechas de los
         // lados, la rueda o el touchpad).
         let plus_w = h;
-        let n = self.docs.len();
-        let font = ui_font(s);
-        let bold = ui_bold(s);
-        let widths: Vec<f32> = self
-            .docs
-            .iter()
-            .map(|d| (text_w(ui.painter(), &d.name, bold.clone()) + 58.0 + if d.dirty() { 14.0 } else { 0.0 }).clamp(96.0, 260.0))
-            .collect();
+        let first = self.top_tabs.min(self.docs.len());
+        let all = self.tab_widths(ui.painter(), lk.size);
+        let widths = &all[first..];
+        let n = widths.len();
         let total: f32 = widths.iter().sum::<f32>() + 5.0 * n as f32;
         let full_avail = (tabs_right - bar.left() - 8.0 - plus_w - 6.0).max(60.0);
         let overflow = total > full_avail && n > 0;
@@ -710,18 +864,18 @@ impl App {
                 if resp.clicked() {
                     // Hasta el principio de la pestaña siguiente (o la anterior) que no se ve entera.
                     let target = if dir > 0.0 {
-                        starts.iter().zip(&widths).map(|(a, w)| a + w - clip.width()).find(|&e| e > self.tab_scroll + 1.0).unwrap_or(self.tab_scroll + step)
+                        starts.iter().zip(widths).map(|(a, w)| a + w - clip.width()).find(|&e| e > self.tab_scroll + 1.0).unwrap_or(self.tab_scroll + step)
                     } else {
                         starts.iter().rev().copied().find(|&a| a < self.tab_scroll - 1.0).unwrap_or(0.0)
                     };
                     self.tab_scroll = target;
                 }
             }
-            // La que se acaba de elegir (o abrir), a la vista.
+            // La que se acaba de elegir (o abrir), a la vista, si está en esta fila.
             let shown = self.docs.get(self.active).map(|d| d.id);
             if shown != self.tab_revealed && self.tab_drag.is_none() {
                 self.tab_revealed = shown;
-                if let Some(i) = shown.and(Some(self.active)) {
+                if let Some(i) = self.active.checked_sub(first).filter(|i| *i < n) {
                     let (a, b) = (starts[i], starts[i] + widths[i]);
                     if a < self.tab_scroll {
                         self.tab_scroll = a;
@@ -744,86 +898,24 @@ impl App {
             self.tab_revealed = self.docs.get(self.active).map(|d| d.id);
         }
         self.tab_scroll = self.tab_scroll.clamp(0.0, max_scroll);
-        let painter = ui.painter().with_clip_rect(clip);
-        let mut rects: Vec<Rect> = Vec::with_capacity(n);
-        for i in 0..n {
-            let w = widths[i];
-            let r = Rect::from_min_size(pos2(clip.left() + starts[i] - self.tab_scroll, y), vec2(w, h));
-            rects.push(r);
-            if !r.intersects(clip) {
-                continue;
-            }
-            let active = i == self.active;
-            let dirty = self.docs[i].dirty();
-            let resp = ui.interact(r.intersect(clip), Id::unique(("tab", self.docs[i].id)), Sense::click_and_drag());
-            // Arrastrarla: cambia de sitio en la fila o, fuera de la ventana, de ventana.
-            if resp.drag_started_by(egui::PointerButton::Primary) {
-                self.tab_drag = Some(self.docs[i].id);
-                self.active = i;
-                self.focus = Focus::Editor;
-                self.popup = None;
-            }
-            let kind = self.docs[i].tab_kind();
-            let color = tab_colors[kind];
-            let ink = if custom[kind].is_empty() { theme_ink } else { crate::theme::ink_on(color) };
-            // `contains_pointer` y no `hovered`: encima del × la pestaña ya no
-            // está «hovered» (el × la tapa), y el × desaparecería al ir a pulsarlo.
-            let over = resp.contains_pointer();
-            let (bg, fg) = if active {
-                (color, ink)
-            } else if over {
-                (mix(t.bg, color, 0.45), t.fg)
-            } else {
-                (mix(t.bg, color, 0.24), mix(t.fg, t.bg, 0.15))
-            };
-            painter.rect_filled(r, lk.radius.min(h * 0.5), bg);
-            let mut tx = r.left() + 12.0;
-            if dirty {
-                painter.circle_filled(pos2(tx + 4.0, r.center().y), 4.0, if active { ink } else { t.warn });
-                tx += 14.0;
-            }
-            let close_w = if active || over { 26.0 } else { 8.0 };
-            let label = elide(&painter, &self.docs[i].name, if active { bold.clone() } else { font.clone() }, (r.right() - close_w - tx).max(8.0));
-            painter.text(pos2(tx, r.center().y), Align2::LEFT_CENTER, label, if active { bold.clone() } else { font.clone() }, fg);
-            if resp.clicked() {
-                self.active = i;
-                self.focus = Focus::Editor;
-                self.popup = None;
-                release_focus(&ctx);
-            }
-            if resp.middle_clicked() {
-                self.actions.push(Action::CloseTab(i));
-            }
-            if resp.secondary_clicked() {
-                self.menu = Some(self.tab_menu(i, pos2(r.left(), bar.bottom() + 2.0)));
-            }
-            let cr = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(20.0, 20.0));
-            if (active || over) && w > 60.0 && clip.contains_rect(cr) {
-                let c = ui.interact(cr, Id::unique(("tab-x", self.docs[i].id)), Sense::click());
-                if c.hovered() {
-                    painter.rect_filled(cr, 4.0, alpha(fg, 0.22));
-                }
-                draw_icon(&painter, Rect::from_center_size(cr.center(), vec2(9.0, 9.0)), Icon::Close, fg, fg);
-                if c.clicked() {
-                    self.actions.push(Action::CloseTab(i));
-                }
-            }
+        for (j, w) in widths.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(clip.left() + starts[j] - self.tab_scroll, y), vec2(*w, h));
+            self.draw_tab(ui, first + j, r, clip, bar.bottom(), lk);
         }
         let x = match next {
             Some(nr) => nr.right() + 4.0,
             None => clip.left() + total,
         };
         let plus = Rect::from_min_size(pos2(x + 2.0, y), vec2(plus_w, h));
-        if !overflow && icon_button(ui, plus, Id::unique("tab-new"), Icon::Plus, lk, false, true).clicked() {
+        if !overflow && icon_button(ui, plus, Id::unique("tab-new"), Icon::Plus, lk, false, true).on_hover_text(tr("Nuevo archivo (Ctrl+N)")).clicked() {
             self.actions.push(Action::NewFile);
         }
-        self.tab_dragging(ui, bar, &rects, lk);
     }
 
     /// La pestaña que se está arrastrando: sobre la fila cambia de sitio; al
     /// soltarla fuera de la ventana se va a la ventana de Cid que haya debajo
     /// o, si no hay ninguna, a una nueva.
-    fn tab_dragging(&mut self, ui: &mut Ui, bar: Rect, rects: &[Rect], lk: &Look) {
+    fn tab_dragging(&mut self, ui: &mut Ui, zones: &[Rect], lk: &Look) {
         let Some(id) = self.tab_drag else { return };
         let ctx = ui.ctx().clone();
         let Some(cur) = self.docs.iter().position(|d| d.id == id) else {
@@ -842,9 +934,10 @@ impl App {
         }
         ctx.set_cursor_icon(CursorIcon::Grabbing);
         let Some(p) = pos else { return };
-        if bar.expand2(vec2(0.0, 14.0)).contains(p) {
-            // Sobre otra pestaña, pasada su mitad: se cambian de sitio.
-            let over = rects.iter().position(|r| p.x >= r.left() && p.x < r.right());
+        if zones.iter().any(|z| z.expand2(vec2(0.0, 14.0)).contains(p)) {
+            // Sobre otra pestaña (arriba o en la fila), pasada su mitad: se cambian de sitio.
+            let rects = &self.tab_rects;
+            let over = rects.iter().position(|r| r.y_range().expand(14.0).contains(p.y) && p.x >= r.left() && p.x < r.right());
             if let Some(j) = over.filter(|j| *j != cur && *j < self.docs.len()) {
                 let c = rects[j].center().x;
                 if (j > cur && p.x > c) || (j < cur && p.x < c) {
@@ -1746,7 +1839,10 @@ impl App {
                                 }
                                 Key::Escape => {
                                     self.popup = None;
-                                    continue;
+                                    // En Vim, Esc además vuelve al modo Normal.
+                                    if !self.settings.vim {
+                                        continue;
+                                    }
                                 }
                                 _ => {}
                             }
@@ -1771,6 +1867,27 @@ impl App {
                             continue;
                         }
                     }
+                    if matches!(ev, egui::Event::Key { key: Key::Escape, pressed: true, .. }) {
+                        self.ai.ghost = None;
+                    }
+                    // El modo Vim: lo que no deja pasar son órdenes suyas.
+                    if self.settings.vim {
+                        let doc = &mut self.docs[self.active];
+                        let o = self.vim.handle(doc, ev, &ctx, page, self.active);
+                        if let Some(c) = o.copy {
+                            ctx.copy_text(c);
+                        }
+                        self.actions.extend(o.actions);
+                        if !o.pass {
+                            if o.typed {
+                                // Cambiado desde una orden: sin sugerencias.
+                                other = true;
+                            } else if is_key {
+                                other = true;
+                            }
+                            continue;
+                        }
+                    }
                     let doc = &mut self.docs[self.active];
                     let _te = crate::prof::t("handle_event");
                     // Pegar en un documento nuevo sin lenguaje: se adivina por lo pegado.
@@ -1784,7 +1901,17 @@ impl App {
                         self.guess_language();
                     }
                 }
+                let vim_cmd = self.settings.vim && !matches!(self.vim.mode, crate::vim::Mode::Insert | crate::vim::Mode::Replace);
                 for m in std::mem::take(&mut self.tabs) {
+                    if vim_cmd {
+                        continue;
+                    }
+                    // Lo que propone la IA, con Tab.
+                    if !m.shift && self.ai.accept(&mut self.docs[self.active]) {
+                        self.popup = None;
+                        other = true;
+                        continue;
+                    }
                     if let Some(rec) = self.macro_rec.as_mut() {
                         rec.push(egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: m });
                     }
@@ -1807,7 +1934,11 @@ impl App {
                 }
                 if typed {
                     { let _t = crate::prof::t("signature_tick"); self.signature_tick(); }
-                    if !dismissed {
+                    if self.ai_on() {
+                        // Con la IA, ella sugiere (la lista sigue con Ctrl+Espacio).
+                        self.popup = None;
+                        self.ai.typed(&self.docs[self.active]);
+                    } else if !dismissed {
                         let _t = crate::prof::t("update_completion");
                         self.update_completion(&ctx, false);
                     }
@@ -1817,6 +1948,12 @@ impl App {
             } else {
                 self.popup = None;
             }
+            if self.ai_on() {
+                let syntax = self.syn.name(self.docs[self.active].syn.syntax).to_string();
+                let (cli, model) = (self.settings.agent_cli.clone(), self.settings.ai_suggest_model.clone());
+                self.ai.tick(Some(&self.docs[self.active]), &cli, &model, &self.root, &syntax, &ctx);
+            }
+            let ghost = if self.ai_on() && editor_keys { self.ai.shown(&self.docs[self.active]).map(|g| g.text.clone()) } else { None };
             { let _t = crate::prof::t("refresh_search"); self.refresh_search(); }
             let show_matches = self.search_active();
             let hints = self.eol_hints();
@@ -1855,6 +1992,8 @@ impl App {
                 hints: &hints,
                 rainbow: self.settings.rainbow,
                 unicode: self.settings.unicode_marks,
+                block_caret: self.settings.vim && self.vim.block_caret(),
+                ghost: ghost.as_deref(),
                 tests: &test_marks,
                 coverage: &cov_marks,
             };
@@ -2304,6 +2443,20 @@ impl App {
                 pick = Some(i);
             }
         }
+        // El esqueleto elegido, a la vista al lado de la lista.
+        if let Some(body) = popup.items.get(sel).and_then(|it| it.snippet.as_ref()) {
+            let text = body.replace('\t', "    ").replacen("$0", "", 1);
+            let galley = p.layout_no_wrap(text, mono(fs * 0.92), t.fg);
+            let size = galley.size() + vec2(24.0, 18.0);
+            let mut r = Rect::from_min_size(pos2(rect.right() + 6.0, rect.top()), size);
+            if r.right() > full.right() - 4.0 {
+                r = Rect::from_min_size(pos2(rect.left() - 6.0 - size.x, rect.top()), size);
+            }
+            p.rect_filled(r.translate(vec2(0.0, 3.0)).expand(2.0), lk.radius + 2.0, alpha(egui::Color32::BLACK, if t.light { 0.10 } else { 0.25 }));
+            p.rect_filled(r, lk.radius, t.raised);
+            p.rect_stroke(r, lk.radius, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+            p.galley(r.min + vec2(12.0, 9.0), galley, t.fg);
+        }
         if let Some(i) = pick {
             if let Some(pp) = self.popup.as_mut() {
                 pp.sel = i;
@@ -2354,6 +2507,7 @@ impl App {
         let mut pdf_at: Option<f32> = None;
         let mut lang: Option<String> = None;
         let mut problems = (0usize, 0usize);
+        let mut ai_at: Option<f32> = None;
         // A la izquierda, sus botones en el orden elegido.
         let side = bar.height() * 1.25;
         let mut bx = bar.left() + 4.0;
@@ -2402,6 +2556,21 @@ impl App {
                         self.actions.push(Action::ToggleWrap);
                     }
                     resp.on_hover_text(tr("Ajustar las líneas largas (Alt+Z)"));
+                }
+                // Mostrar: encender y apagar lo que se ve y las sugerencias (el
+                // menú se abre hacia arriba, encima de la barra).
+                "show" => {
+                    let open = self.menu.is_some() && self.show_at.is_some_and(|a| (a.x - r.left()).abs() < 1.0);
+                    let resp = icon_button(ui, r, Id::unique("status-show"), Icon::Eye, lk, open, true);
+                    if resp.clicked() {
+                        let row_h = (lk.size * 2.25).round();
+                        let seps = crate::show::ALL.iter().filter(|a| a.4).count() + 1;
+                        let h = (crate::show::ALL.len() + 1) as f32 * row_h + seps as f32 * 9.0 + 12.0;
+                        let at = pos2(r.left(), bar.top() - h - 4.0);
+                        self.show_at = Some(at);
+                        self.menu = Some(self.show_menu(at));
+                    }
+                    resp.on_hover_text(tr("Mostrar u ocultar: minimapa, cabecera fija, guías, sugerencias, IA…"));
                 }
                 _ => bx -= side + 3.0,
             }
@@ -2457,6 +2626,33 @@ impl App {
             let state: &str = &state;
             p.text(pos2(x, y), Align2::LEFT_CENTER, state, ui_bold(s), t.fg);
             x += text_w(&p, state, ui_bold(s)) + 18.0;
+            // Las sugerencias de la IA (solo con código): el botón va aquí.
+            if self.is_ai_code() {
+                ai_at = Some(x - 4.0);
+                x += text_w(&p, &tr("IA"), ui_bold(s * 0.9)) + s * 1.2 + 30.0;
+            }
+            // El modo Vim: el modo en una ficha y, al lado, lo que se está tecleando.
+            if self.settings.vim && doc.pdf.is_none() && doc.note.is_none() && doc.diff.is_none() && !doc.is_media() {
+                let v = &self.vim;
+                let name = tr(v.mode.name());
+                let w = text_w(&p, &name, ui_bold(s * 0.9)) + 14.0;
+                let r = Rect::from_min_size(pos2(x - 4.0, bar.top() + 4.0), vec2(w, bar.height() - 7.0));
+                let col = match v.mode {
+                    crate::vim::Mode::Normal => t.accent,
+                    crate::vim::Mode::Insert => t.green,
+                    crate::vim::Mode::Replace => t.red,
+                    _ => t.warn,
+                };
+                p.rect_filled(r, 4.0, alpha(col, 0.22));
+                p.text(r.center(), Align2::CENTER_CENTER, &name, ui_bold(s * 0.9), col);
+                x = r.right() + 10.0;
+                let st = v.status();
+                if !st.is_empty() {
+                    let font = crate::widgets::mono(s);
+                    p.text(pos2(x, y), Align2::LEFT_CENTER, &st, font.clone(), if v.msg.is_some() && v.cmd.is_none() { t.muted } else { t.fg });
+                    x += text_w(&p, &st, font) + 14.0;
+                }
+            }
             // En un PDF, sus botones (página, buscar…) justo al lado.
             if let Some(pdf) = doc.pdf.as_ref() {
                 pdf_at = Some(x - 6.0);
@@ -2499,6 +2695,35 @@ impl App {
             if let Some(pdf) = self.docs.get_mut(self.active).and_then(|d| d.pdf.as_mut()) {
                 pdf.status_ui(ui, px, bar, lk);
             }
+        }
+        if let Some(ax) = ai_at {
+            let on = self.settings.ai_suggest;
+            let label = tr("IA");
+            let isz = s * 1.2;
+            let w = text_w(&p, &label, ui_bold(s * 0.9)) + isz + 22.0;
+            let r = Rect::from_min_size(pos2(ax, bar.top() + 3.0), vec2(w, bar.height() - 5.0));
+            let resp = ui.interact(r, Id::unique("status-ai"), Sense::click());
+            let col = if self.ai.error.is_some() && on { t.red } else if on { t.accent } else { t.muted };
+            if on || resp.hovered() {
+                p.rect_filled(r, 4.0, alpha(col, if resp.hovered() { 0.28 } else { 0.18 }));
+            }
+            draw_icon(&p, Rect::from_center_size(pos2(r.left() + 7.0 + isz * 0.5, y), vec2(isz, isz)), Icon::Claude, col, col);
+            p.text(pos2(r.left() + 11.0 + isz, y), Align2::LEFT_CENTER, &label, ui_bold(s * 0.9), col);
+            if on && self.ai.busy() {
+                // Pensando: un punto que late.
+                let a = (ui.input(|i| i.time) * 4.0).sin() as f32 * 0.5 + 0.5;
+                p.circle_filled(pos2(r.right() - 4.0, r.top() + 4.0), 2.6, alpha(col, 0.3 + 0.7 * a));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            if resp.clicked() {
+                self.actions.push(Action::ToggleAiSuggest);
+            }
+            let tip = match (&self.ai.error, on) {
+                (Some(e), true) => format!("{} · {e}", tr("Sugerencias de la IA")),
+                (_, true) => tr("Sugerencias de la IA: encendidas (Tab pone lo propuesto)").into_owned(),
+                _ => tr("Sugerencias de la IA: apagadas").into_owned(),
+            };
+            resp.on_hover_text(tip);
         }
         // A la derecha del todo, el botón del agente (si está activado): el
         // que esté elegido, Claude u otro de agentes.json.
@@ -2754,6 +2979,7 @@ pub const BOTTOM_BUTTONS: &[(&str, &str, Icon)] = &[
     ("fullscreen", "Pantalla completa", Icon::Fullscreen),
     ("split", "Vista partida", Icon::Split),
     ("wrap", "Ajustar las líneas", Icon::Wrap),
+    ("show", "Mostrar", Icon::Eye),
 ];
 
 /// El orden guardado (sin las claves que ya no existen), y detrás los

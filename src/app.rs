@@ -123,6 +123,11 @@ pub enum Action {
     Activate(usize),
     TogglePreview,
     ToggleWrap,
+    /// Encender o apagar las sugerencias de la IA al escribir código.
+    ToggleAiSuggest,
+    /// Encender o apagar algo del menú «Mostrar» (y si viene del menú, que
+    /// vuelva a abrirse para seguir).
+    ToggleShow(crate::show::Show, bool),
     /// Fusionar a tres bandas los conflictos del fichero.
     Merge,
     /// Las disposiciones con nombre.
@@ -410,6 +415,12 @@ pub struct App {
     pub note_font_italic: std::collections::HashMap<String, bool>,
     /// La macro que se está grabando, y la última grabada.
     pub macro_rec: Option<Vec<egui::Event>>,
+    /// El modo Vim del editor (si está puesto en los ajustes).
+    pub vim: crate::vim::Vim,
+    /// Las sugerencias de la IA al escribir código.
+    pub ai: crate::aisuggest::AiSuggest,
+    /// Dónde se abrió el menú «Mostrar» (para volver a abrirlo al cambiar algo).
+    pub show_at: Option<egui::Pos2>,
     pub macro_last: Vec<egui::Event>,
     pub gitline: crate::gitline::GitLine,
     /// Las pestañas con resultados de búsqueda: a dónde lleva cada línea y qué se marca.
@@ -467,6 +478,12 @@ pub struct App {
     pub tabs_overflow: bool,
     /// La pestaña que se hizo ver la última vez (al cambiar, se la lleva a la vista).
     pub tab_revealed: Option<u64>,
+    /// Cuántas pestañas (las primeras) caben en el hueco de la barra de arriba;
+    /// las demás van en la fila de debajo.
+    pub top_tabs: usize,
+    /// Dónde se dibujó cada pestaña en este fotograma (por su índice), para
+    /// cambiarlas de sitio arrastrando.
+    pub tab_rects: Vec<Rect>,
     /// Dónde se dibujó la barra del agente (soltar ficheros en ella se los da).
     pub agent_rect: Option<Rect>,
     /// Dónde se ve un PDF (su desplazamiento lleva su propia inercia).
@@ -566,6 +583,9 @@ impl App {
             note_fonts: vec![],
             note_font_italic: Default::default(),
             macro_rec: None,
+            vim: Default::default(),
+            ai: Default::default(),
+            show_at: None,
             macro_last: Vec::new(),
             gitline: Default::default(),
             search_tabs: HashMap::new(),
@@ -606,6 +626,8 @@ impl App {
             tex: None,
             tabs_overflow: false,
             tab_revealed: None,
+            top_tabs: 0,
+            tab_rects: Vec::new(),
             agent_rect: None,
             momentum_skip: None,
             pending_drop: None,
@@ -1157,6 +1179,31 @@ impl App {
             Action::OpenFileDialog => self.open_file_dialog(FileMode::OpenFile),
             Action::OpenFolderDialog => self.open_file_dialog(FileMode::OpenFolder),
             Action::OpenPath(p) => self.open_path(&p),
+            Action::ToggleShow(sh, from_menu) => {
+                use crate::show::Show;
+                match sh {
+                    Show::Wrap => self.actions.push(Action::ToggleWrap),
+                    Show::Ai => self.actions.push(Action::ToggleAiSuggest),
+                    _ => {
+                        sh.flip(&mut self.settings);
+                        if matches!(sh, Show::Words | Show::Snippets) {
+                            self.popup = None;
+                        }
+                        self.settings.save();
+                    }
+                }
+                if from_menu {
+                    if let Some(at) = self.show_at {
+                        self.menu = Some(self.show_menu(at));
+                    }
+                }
+            }
+            Action::ToggleAiSuggest => {
+                self.settings.ai_suggest = !self.settings.ai_suggest;
+                self.ai.clear();
+                self.ai.error = None;
+                self.settings.save();
+            }
             Action::OpenFolder(p) => self.open_folder(&p),
             Action::Save => {
                 self.save_doc(self.active);
@@ -2583,17 +2630,22 @@ impl App {
         let syntax = self.syn.set.syntaxes()[doc.syn.syntax].name.clone();
         let before = start.checked_sub(1).and_then(|p| doc.buf.char_at(p));
         let trigger = matches!(before, Some('.' | ':' | '>')) && doc.caret == start;
-        if prefix.is_empty() && !manual && !trigger {
+        if (prefix.is_empty() && !manual && !trigger) || (!manual && !self.settings.suggest_words && !self.settings.suggest_snippets) {
             self.popup = None;
             return;
         }
         let has_path = doc.path.is_some() && doc.buf.len_chars() < 2_000_000;
-        let key = if has_path { self.lsp_key(&syntax, ctx) } else { None };
+        // Sin las palabras, solo los esqueletos (salvo con Ctrl+Espacio).
+        let words_on = manual || self.settings.suggest_words;
+        let key = if has_path && words_on { self.lsp_key(&syntax, ctx) } else { None };
         let doc = &self.docs[self.active];
-        let mut words = complete::word_items(doc, &prefix, &syntax);
-        words.extend(self.index_items(&prefix));
+        let mut words = if words_on { complete::word_items(doc, &prefix, &syntax) } else { vec![] };
+        if words_on {
+            words.extend(self.index_items(&prefix));
+        }
         let old = self.popup.take();
-        let mut popup = Popup { start, prefix, items: vec![], sel: 0, scroll: 0, lsp_req: None, lsp_items: vec![] };
+        let snippets = if self.settings.suggest_snippets { complete::snippet_items(&prefix, &syntax, &self.user_snippets.for_lang(&syntax)) } else { vec![] };
+        let mut popup = Popup { start, prefix, items: vec![], sel: 0, scroll: 0, lsp_req: None, lsp_items: vec![], snippets };
         if let Some(old) = old {
             if old.start == start {
                 popup.lsp_items = old.lsp_items; // mientras llega la respuesta nueva
@@ -2621,7 +2673,7 @@ impl App {
         popup.lsp_req = None;
         popup.lsp_items = items
             .into_iter()
-            .map(|c| Item { label: c.label, insert: c.insert, detail: if c.detail.is_empty() { kind_name(c.kind).to_string() } else { c.detail } })
+            .map(|c| Item { label: c.label, insert: c.insert, detail: if c.detail.is_empty() { kind_name(c.kind).to_string() } else { c.detail }, snippet: None })
             .collect();
         let syntax = self.syn.set.syntaxes()[doc.syn.syntax].name.clone();
         let mut words = complete::word_items(doc, &popup.prefix, &syntax);
@@ -2639,6 +2691,9 @@ impl App {
             if popup.start <= doc.caret {
                 doc.buf.break_group();
                 doc.replace_range(popup.start, doc.caret, &item.insert);
+                if let Some(body) = &item.snippet {
+                    doc.insert_snippet(body);
+                }
                 doc.buf.break_group();
             }
         }
@@ -2648,6 +2703,14 @@ impl App {
 
     fn shortcut(key: Key, m: Modifiers, term: bool, note: bool) -> Option<Action> {
         let ctrl = m.ctrl || m.command;
+        // Los interruptores del menú «Mostrar» (Ctrl+Alt+letra), de su lista.
+        if ctrl && m.alt && !term {
+            if let Some(c) = crate::keys::combo(key, m) {
+                if let Some(cmd) = crate::keys::COMMANDS.iter().find(|cmd| cmd.keys == c && matches!((cmd.action)(), Action::ToggleShow(..))) {
+                    return Some((cmd.action)());
+                }
+            }
+        }
         if m.alt && !ctrl && !m.shift && !term {
             match key {
                 Key::Z => return Some(Action::ToggleWrap),

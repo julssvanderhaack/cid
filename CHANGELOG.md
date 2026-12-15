@@ -5,6 +5,55 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.9.0 · 15 de diciembre de 2026
+
+### Novedades
+- **Modo Vim** (Ajustes → Editor → Escritura → Teclado: Normal o Vim): los
+  modos Normal, Insertar, Visual, Visual de líneas y Reemplazar, con el
+  cursor de bloque y el modo en la barra de abajo. Movimientos (h j k l, w b
+  e, 0 ^ $, gg G, f t ; ,, %, { }, Ctrl+D/U), operadores (d c y > < gu gU g~)
+  con cuentas y objetos de texto (iw, i", i(, a{…), p P x r J u Ctrl+R . ~
+  Ctrl+A/X, buscar con / ? n N * #, y la línea de órdenes: :w, :q, :wq, :x,
+  :q!, :N, :s///, :%s///g, :vs, :e fichero. Lo copiado va también al
+  portapapeles.
+- **Esqueletos en las sugerencias**, como company-mode: al escribir `if`,
+  `sw`, `for`, `ma`… la lista ofrece el esqueleto (`if / else`, `switch /
+  case`, `match`…) con su forma a la vista al lado, y Tab lo pone con la
+  sangría y el cursor en su sitio. También los propios de `snippets.toml`. Se
+  quita en Ajustes → Editor → Al escribir.
+- **Sugerencias de la IA al escribir código**: con el botón «IA» de la barra
+  de abajo (solo con ficheros de código), al parar de escribir al final de
+  una línea Claude propone cómo sigue, en gris detrás del cursor; Tab lo pone
+  y Esc o seguir escribiendo lo quita. Usa la CLI de Claude Code con un
+  modelo rápido (haiku; se cambia en Ajustes → Modelos de IA), sin
+  herramientas y sin guardar la sesión. Mientras está encendida, sustituye a
+  la lista de sugerencias (que sigue con Ctrl+Espacio).
+- **Botón «Mostrar»** (el ojo de la barra de abajo): enciende y apaga con un clic lo
+  que se ve en el editor (minimapa, cabecera fija, ruta, guías, paréntesis de
+  colores, caracteres invisibles, tipos deducidos, marcas y autor de git,
+  ajuste de línea) y las sugerencias (palabras, esqueletos, IA), con el menú
+  abierto para cambiar varias cosas. Cada una tiene su atajo (Ctrl+Alt+M el
+  minimapa, Ctrl+Alt+H la cabecera, Ctrl+Alt+I la IA…), que se cambia en
+  Ajustes → Atajos.
+- **Mapa de los agentes** (el botón de la lista en la cabecera del panel de
+  Claude): arriba, el árbol de agentes (Claude y los subagentes que lanza,
+  con lo que les encargó, lo que hacen ahora, el tiempo y si acabaron bien o
+  fallaron); debajo, los ficheros que han leído (punto hueco) o cambiado
+  (punto lleno) por carpetas, con el color de cada agente y resaltado el que
+  se está tocando en ese momento. Un clic en un agente deja solo sus
+  ficheros; un clic en un fichero lo abre.
+
+### Cambios
+- **Las pestañas empiezan en la barra de arriba**, en el hueco que dejan los
+  botones; cuando se llena, las que no caben pasan a la fila de debajo, que
+  solo sale entonces. Con el panel de pestañas de la barra lateral abierto,
+  van todas en él y la barra de arriba se queda limpia. Se arrastran de una
+  zona a otra para cambiarlas de sitio.
+
+### Arreglos
+- **Vim**: `:110` (un número solo) no iba a esa línea; decía que no conocía
+  la orden.
+
 ## 0.8.5 · 14 de diciembre de 2026
 
 ### Novedades

@@ -17,7 +17,9 @@ mod layouts;
 mod merge;
 mod perfgate;
 mod agentbox;
+mod agentmap;
 mod agents;
+mod aisuggest;
 mod app;
 mod run;
 mod buffer;
@@ -92,6 +94,7 @@ mod review;
 mod rich;
 mod search;
 mod session;
+mod show;
 mod settings;
 mod sheet;
 mod snippets;
@@ -107,6 +110,7 @@ mod terminal;
 mod theme;
 mod tools;
 mod viewsel;
+mod vim;
 mod widgets;
 
 

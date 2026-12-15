@@ -4,11 +4,13 @@
 use crate::doc::{is_word, Doc};
 use std::collections::HashSet;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Item {
     pub label: String,
     pub insert: String,
     pub detail: String,
+    /// Un esqueleto (if, switch, for…): lo que se pone, con `\t` y `$0`.
+    pub snippet: Option<String>,
 }
 
 pub struct Popup {
@@ -19,6 +21,8 @@ pub struct Popup {
     pub scroll: usize,
     pub lsp_req: Option<i64>,
     pub lsp_items: Vec<Item>,
+    /// Los esqueletos que empiezan por lo escrito: van los primeros.
+    pub snippets: Vec<Item>,
 }
 
 pub const SHOWN: usize = 9;
@@ -55,7 +59,7 @@ pub fn word_items(doc: &Doc, prefix: &str, syntax: &str) -> Vec<Item> {
     }
     for k in keywords(syntax).split(' ') {
         if k.len() > prefix.len() && starts_ci(k, prefix) && seen.insert(k.to_string()) {
-            out.push(Item { label: k.to_string(), insert: k.to_string(), detail: syntax.to_string() });
+            out.push(Item { label: k.to_string(), insert: k.to_string(), detail: syntax.to_string(), snippet: None });
         }
     }
     if doc.buf.len_chars() < 4_000_000 {
@@ -70,7 +74,7 @@ pub fn word_items(doc: &Doc, prefix: &str, syntax: &str) -> Vec<Item> {
                 && starts_ci(word, prefix)
                 && seen.insert(word.clone())
             {
-                out.push(Item { label: word.clone(), insert: word.clone(), detail: String::new() });
+                out.push(Item { label: word.clone(), insert: word.clone(), detail: String::new(), snippet: None });
             }
             word.clear();
         };
@@ -108,6 +112,26 @@ pub fn word_items(doc: &Doc, prefix: &str, syntax: &str) -> Vec<Item> {
     out
 }
 
+/// Los esqueletos del lenguaje (y los propios) cuya palabra empieza por lo
+/// escrito: «sw» trae «switch / case», «if» trae «if» e «if / else».
+pub fn snippet_items(prefix: &str, syntax: &str, user: &[(String, String)]) -> Vec<Item> {
+    if prefix.is_empty() {
+        return vec![];
+    }
+    let fits = |label: &str| {
+        let key = label.split([' ', '/']).next().unwrap_or(label);
+        starts_ci(key, prefix) || starts_ci(label, prefix)
+    };
+    let mut out: Vec<Item> = Vec::new();
+    let builtin = crate::snippets::for_syntax(syntax).iter().map(|s| (crate::i18n::tr(s.label).into_owned(), s.body.to_string()));
+    for (label, body) in user.iter().cloned().chain(builtin) {
+        if fits(&label) && !out.iter().any(|it| it.label == label) {
+            out.push(Item { insert: String::new(), detail: "esqueleto".into(), snippet: Some(body), label });
+        }
+    }
+    out
+}
+
 /// Dónde empieza la palabra del cursor: esa no se ofrece a sí misma.
 fn doc_start(doc: &Doc) -> usize {
     doc.word_prefix().0
@@ -117,7 +141,7 @@ impl Popup {
     /// Junta lo del servidor (primero) con las palabras, sin repetir.
     pub fn merge(&mut self, words: Vec<Item>) {
         let mut seen: HashSet<String> = HashSet::new();
-        let mut all: Vec<Item> = Vec::new();
+        let mut all: Vec<Item> = self.snippets.clone();
         for it in self.lsp_items.iter().filter(|it| self.prefix.is_empty() || starts_ci(&it.label, &self.prefix)) {
             if seen.insert(it.label.clone()) {
                 all.push(it.clone());

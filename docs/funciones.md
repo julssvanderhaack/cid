@@ -78,14 +78,19 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   cerrar; el resto de la barra queda limpio. El logo puede ser icono y texto,
   solo el icono o solo el texto (Ajustes → Apariencia). La barra se arrastra
   para mover la ventana; doble clic la maximiza.
-- **Fila de pestañas** debajo, también a todo lo ancho, con los colores del
+- **Pestañas en la barra de arriba**: empiezan en el hueco que dejan los
+  botones, tras el último; cuando no caben más, las siguientes pasan a la
+  fila de debajo. Con el panel de pestañas de la barra lateral abierto van
+  todas en él y arriba no hay ninguna.
+- **Fila de pestañas** debajo (solo con las que no caben arriba), a todo lo ancho, con los colores del
   tema en tres grupos (o los que elijas en Ajustes → Apariencia → «Colores
   de las pestañas»: paleta o cualquier color): código, cabeceras (`.h`, `.hpp`…) y documentos (PDF,
   HTML, Markdown y notas). Clic derecho en una pestaña no activa: «Abrir» o
   «Ver al lado». No está mientras se ve el
-  panel de pestañas de la barra lateral, ni con un solo fichero (entonces el
-  `+` de nuevo archivo va en la barra de arriba).
-  Las pestañas se **arrastran** para cambiarlas de sitio. Si no caben, no
+  panel de pestañas de la barra lateral, ni cuando caben todas arriba (el
+  `+` de nuevo archivo va entonces tras la última).
+  Las pestañas se **arrastran** para cambiarlas de sitio, también de arriba
+  a la fila y al revés. Si no caben, no
   se encogen: la fila se **desplaza** con las flechas `‹` `›` de los lados,
   la rueda del ratón o el touchpad (y la que eliges se pone a la vista); el
   `+` de nuevo archivo pasa entonces a la barra de arriba.
@@ -143,6 +148,33 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   `Mayús+Alt+↑/↓`) añade uno en la línea de al lado y `Alt+arrastrar` elige
   en columna. Escribir, borrar, moverse, copiar y pegar actúan en todos, y es
   un solo paso de deshacer. `Esc` vuelve a uno.
+- **Esqueletos en las sugerencias** (como company-mode): los del lenguaje y
+  los de `snippets.toml` cuya palabra empieza por lo escrito van los primeros
+  de la lista, con su forma a la vista al lado; Tab los pone con
+  `Doc::insert_snippet`. Ajuste `suggest_snippets`.
+- **Sugerencias de la IA** (`aisuggest.rs`, botón «IA» de la barra de abajo,
+  solo con código): tras 650 ms sin teclear al final de una línea se le pasa
+  a `claude -p --tools "" --no-session-persistence --model haiku` lo de
+  alrededor del cursor (120 líneas antes y 40 después, por su entrada), y lo
+  que contesta se dibuja en gris detrás del cursor; Tab lo pone. Ajustes
+  `ai_suggest` y `ai_suggest_model`.
+- **Mapa de los agentes** (`agentmap.rs`, botón de la cabecera del panel de
+  Claude): se construye con los mensajes `stream-json` de la CLI (cada uno
+  pasa por `AgentMap::on_event` en `AgentState::handle`). Un `tool_use` de
+  `Task`/`Agent` es un subagente nuevo; lo que hace lleva
+  `parent_tool_use_id`. Los `file_path`/`notebook_path` de Read, Edit,
+  Write, MultiEdit y NotebookEdit son sus ficheros (leídos o cambiados) y,
+  hasta su `tool_result`, lo que está tocando ahora.
+- **Botón «Mostrar»** (el ojo de la barra de abajo): interruptores de lo que se ve y de
+  las sugerencias, con su marca; el menú vuelve a abrirse al cambiar uno. La
+  lista, sus nombres de orden y sus atajos de fábrica (Ctrl+Alt+letra) están
+  en `show.rs`; las órdenes van en `keys::COMMANDS` y los atajos de fábrica
+  salen de ahí en `App::shortcut`.
+- **Modo Vim** (Ajustes → Editor → Teclado): Normal, Insertar, Visual,
+  Visual de líneas y Reemplazar; movimientos, operadores con cuentas y
+  objetos de texto, registro (también al portapapeles), repetir con `.`,
+  buscar con `/ ? n N * #` y la línea de órdenes (`:w :q :wq :x :q! :N :s
+  :%s :vs :e`). Está en `vim.rs`, delante de `editor::handle_event`.
 - **Ajuste de línea** (`Alt+Z` o su botón): las líneas largas se parten al
   ancho de la vista en lugar de desplazarse con la barra horizontal; ↑ y ↓
   van por las filas de la pantalla.
@@ -798,6 +830,10 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/buffer.rs` | El texto (rope), deshacer / rehacer y las marcas de cambio por línea |
 | `src/doc.rs` | Un fichero abierto: cargar, guardar, cursor, selección y órdenes de edición |
 | `src/editor.rs` | La vista del editor: dibujo, ratón y teclado |
+| `src/vim.rs` | El modo Vim: modos, movimientos, operadores, objetos de texto y la línea de órdenes |
+| `src/aisuggest.rs` | Las sugerencias de la IA al escribir código (lo que se pide a Claude y cómo se limpia) |
+| `src/show.rs` | Los interruptores del botón «Mostrar» y sus atajos |
+| `src/agentmap.rs` | El mapa de los agentes: árbol de subagentes y ficheros que tocan |
 | `src/syntax.rs` | Coloreado de sintaxis (syntect + two-face) |
 | `src/search.rs` | Buscar y reemplazar |
 | `src/complete.rs`, `src/lsp.rs` | Autocompletado: palabras y cliente LSP |

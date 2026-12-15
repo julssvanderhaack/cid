@@ -79,6 +79,8 @@ impl Rig {
             bulb: None,
             hints: &[],
             unicode: true,
+            block_caret: false,
+            ghost: None,
         };
         let rect = self.rect;
         let start = Instant::now();

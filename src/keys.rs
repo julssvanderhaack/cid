@@ -5,6 +5,7 @@
 
 use crate::app::{Action, SideTab};
 use crate::code::Goto;
+use crate::show::Show;
 use crate::tools::Tool;
 use egui::{Key, Modifiers};
 use std::collections::BTreeMap;
@@ -87,6 +88,20 @@ pub static COMMANDS: &[Cmd] = cmds![
     ("Páginas y marcadores del PDF", "", Action::ShowSide(SideTab::Pdf)),
     ("Firmar el PDF", "", Action::PdfPickSignature),
     ("Ajustar las líneas largas", "Alt+Z", Action::ToggleWrap),
+    ("Mostrar u ocultar el minimapa", "Ctrl+Alt+M", Action::ToggleShow(Show::Minimap, false)),
+    ("Mostrar u ocultar la cabecera fija", "Ctrl+Alt+H", Action::ToggleShow(Show::Sticky, false)),
+    ("Mostrar u ocultar la ruta y los símbolos", "Ctrl+Alt+R", Action::ToggleShow(Show::Crumbs, false)),
+    ("Mostrar u ocultar las guías de sangría", "Ctrl+Alt+G", Action::ToggleShow(Show::Guides, false)),
+    ("Mostrar u ocultar los paréntesis de colores", "Ctrl+Alt+B", Action::ToggleShow(Show::Rainbow, false)),
+    ("Mostrar u ocultar las muestras de los colores", "", Action::ToggleShow(Show::Colors, false)),
+    ("Mostrar u ocultar los caracteres invisibles", "Ctrl+Alt+U", Action::ToggleShow(Show::Unicode, false)),
+    ("Mostrar u ocultar los tipos deducidos", "Ctrl+Alt+Y", Action::ToggleShow(Show::Hints, false)),
+    ("Mostrar u ocultar cuántas veces se usa cada función", "", Action::ToggleShow(Show::RefCounts, false)),
+    ("Mostrar u ocultar las marcas de git", "", Action::ToggleShow(Show::GitGutter, false)),
+    ("Mostrar u ocultar el autor de cada línea", "Ctrl+Alt+A", Action::ToggleShow(Show::Blame, false)),
+    ("Sugerir o no palabras al escribir", "Ctrl+Alt+W", Action::ToggleShow(Show::Words, false)),
+    ("Sugerir o no los esqueletos", "Ctrl+Alt+S", Action::ToggleShow(Show::Snippets, false)),
+    ("Encender o apagar las sugerencias de la IA", "Ctrl+Alt+I", Action::ToggleShow(Show::Ai, false)),
     ("Ver u ocultar los archivos ocultos", "", Action::ToggleHidden),
     ("Volver a leer la carpeta del explorador", "", Action::RefreshExplorer),
     ("Claude: añadir lo elegido a la conversación", "Alt+K", Action::AgentAsk(crate::agent::AiAsk::Add)),

@@ -150,7 +150,7 @@ impl App {
     }
 
     /// Lo que se ve tiene por dónde navegar: código, una nota (sus títulos) o
-    /// un volcado de p_show_fp (sus secciones).
+    /// un volcado de visor_pv (sus secciones).
     pub fn has_outline(&self) -> bool {
         self.is_code() || self.doc().is_some_and(|d| d.note.is_some() || (d.syn.fp && !d.is_media()))
     }
@@ -1048,7 +1048,7 @@ impl App {
         }
         let filter = self.outline_filter.to_lowercase();
         let mut shown: Vec<usize> = (0..self.symbols.len()).filter(|i| filter.is_empty() || self.symbols[*i].name.to_lowercase().contains(&filter)).collect();
-        // Las secciones de un volcado de p_show_fp, en el orden de su menú.
+        // Las secciones de un volcado de visor_pv, en el orden de su menú.
         if !note && self.docs.get(self.active).is_some_and(|d| d.syn.fp) {
             shown.sort_by_key(|&i| crate::fpdump::menu_key(&self.symbols[i]));
         }

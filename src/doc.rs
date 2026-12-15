@@ -234,7 +234,7 @@ impl Doc {
             return 1;
         }
         let ext = self.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        // Un volcado de p_show_fp (.fp) tampoco es código.
+        // Un volcado de visor_pv (.fp) tampoco es código.
         if self.pdf.is_some() || self.note.is_some() || self.office || self.sheet.is_some() || self.syn.fp || matches!(ext.as_str(), "pdf" | "html" | "htm" | "xhtml" | "md" | "markdown" | "mdown" | "mkd") {
             2
         } else {

@@ -1,4 +1,4 @@
-//! Los volcados de plan de vuelo (`.fp`) que escribe p_show_fp. No son un
+//! Los volcados de plan de vuelo (`.fp`) que escribe visor_pv. No son un
 //! lenguaje de la lista: se reconocen solo por la extensión, al abrirlos.
 //!
 //! Se colorean como en el visor fpview (`src/ui/syntax.c`): cada línea se
@@ -6,7 +6,7 @@
 //! títulos de sus columnas, una clave y su valor, un campo ADEXP, una fecha y
 //! hora, un enumerado, una posición, lo que ha ido mal…). Sus secciones, las
 //! que reconoce fpview (`src/core/fp.c`), son los marcadores del fichero, y se
-//! llaman como la opción del menú de p_show_fp que las saca.
+//! llaman como la opción del menú de visor_pv que las saca.
 
 use crate::buffer::Buffer;
 use crate::syntax::{Class, Span, Symbol};
@@ -27,7 +27,7 @@ const BANNER_MIN_STARS: usize = 40; // lo que mide, como poco, la línea de aste
 const TITLE_MIN_STARS: usize = 6; // los asteriscos con los que empieza la línea del título
 
 /// Los títulos de las secciones que conoce fpview, con el número y el nombre
-/// de su opción en el menú de p_show_fp (0 las que no están en él).
+/// de su opción en el menú de visor_pv (0 las que no están en él).
 const SECTIONS: &[(&str, u32, &str)] = &[
     ("FP IDENTIFICATION DATA", 4, "Identification"),
     ("FP HISTORY DATA", 3, "History"),
@@ -56,7 +56,7 @@ const SECTIONS: &[(&str, u32, &str)] = &[
     ("FP FFICE DATA", 29, "FFICE information"),
 ];
 
-/// Si el fichero es un volcado de p_show_fp, por su nombre.
+/// Si el fichero es un volcado de visor_pv, por su nombre.
 pub fn is_fp(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("fp"))
 }
@@ -415,13 +415,13 @@ fn banner_title(line: &str) -> Option<&str> {
     (!title.is_empty()).then_some(title)
 }
 
-/// El número y el nombre de la opción del menú de p_show_fp que saca la
+/// El número y el nombre de la opción del menú de visor_pv que saca la
 /// sección con ese título; None si no está en él.
 pub fn menu_option(title: &str) -> Option<(u32, &'static str)> {
     SECTIONS.iter().find(|(t, n, _)| *t == title && *n > 0).map(|(_, n, name)| (*n, *name))
 }
 
-/// Cómo se llama una sección: como su opción del menú de p_show_fp
+/// Cómo se llama una sección: como su opción del menú de visor_pv
 /// («3 History») o, si no está en él, con el título que trae el volcado.
 fn label(title: &str) -> String {
     match menu_option(title) {
@@ -430,7 +430,7 @@ fn label(title: &str) -> String {
     }
 }
 
-/// Por dónde va una sección en el orden del menú de p_show_fp: por su número
+/// Por dónde va una sección en el orden del menú de visor_pv: por su número
 /// de opción (el de delante de su nombre) y, las que no están en él, al final;
 /// a igualdad, por su sitio en el fichero.
 pub fn menu_key(section: &Symbol) -> (u32, usize) {
@@ -560,7 +560,7 @@ POINT  | LEVEL | TIME
     }
 
     #[test]
-    fn secciones_como_en_p_show_fp() {
+    fn secciones_como_en_visor_pv() {
         let buf = Buffer::new(DUMP);
         let secs: Vec<(usize, String)> = sections(&buf).into_iter().map(|s| (s.line, s.name)).collect();
         assert_eq!(secs, vec![(1, "4 Identification".into()), (6, "3 History".into()), (12, "FP ATSU LIST".into())]);

@@ -56,7 +56,7 @@ impl Doc {
         if line + 1 >= n {
             return None;
         }
-        // Un volcado de p_show_fp: cada sección, hasta la siguiente.
+        // Un volcado de visor_pv: cada sección, hasta la siguiente.
         if self.syn.fp {
             return crate::fpdump::section_end(&self.buf, line);
         }

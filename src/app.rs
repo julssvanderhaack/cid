@@ -681,7 +681,7 @@ impl App {
     }
 
     pub fn syntax_name(&self, doc: &Doc) -> String {
-        // Un volcado de p_show_fp no está en la lista de lenguajes: solo se ve con uno abierto.
+        // Un volcado de visor_pv no está en la lista de lenguajes: solo se ve con uno abierto.
         if doc.syn.fp {
             return "Dump FP".into();
         }

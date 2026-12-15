@@ -37,7 +37,7 @@ pub enum Class {
     Added,
     Removed,
     Operator,
-    // Las de los volcados de p_show_fp (.fp, ver fpdump.rs), con los colores de fpview.
+    // Las de los volcados de visor_pv (.fp, ver fpdump.rs), con los colores de fpview.
     /// Adornos: asteriscos, rayas y los guiones de lo que no tiene valor.
     Dim,
     /// El título de un apartado, entre signos de igual.
@@ -215,7 +215,7 @@ impl Syntaxes {
 
     /// Por el nombre del fichero, su extensión o su primera línea (#!, <?xml).
     pub fn detect(&self, file_name: &str, first_line: &str) -> usize {
-        // Un volcado de p_show_fp no es de ninguna gramática: va aparte (DocSyntax::fp).
+        // Un volcado de visor_pv no es de ninguna gramática: va aparte (DocSyntax::fp).
         if crate::fpdump::is_fp(file_name) {
             return self.plain;
         }
@@ -291,7 +291,7 @@ const LINE_MAX: usize = 3000; // una línea más larga no se colorea
 
 pub struct DocSyntax {
     pub syntax: usize,
-    /// Un volcado de p_show_fp (.fp): se colorea como en fpview y no con una
+    /// Un volcado de visor_pv (.fp): se colorea como en fpview y no con una
     /// gramática (`syntax` es la del texto plano). No sale en la lista de
     /// lenguajes; elegir uno de ella lo quita.
     pub fp: bool,
@@ -342,7 +342,7 @@ impl DocSyntax {
         self.depths.clear();
     }
 
-    /// Pasa a colorearse como un volcado de p_show_fp.
+    /// Pasa a colorearse como un volcado de visor_pv.
     pub fn set_fp(&mut self, plain: usize) {
         self.set_syntax(plain);
         self.fp = true;
@@ -383,7 +383,7 @@ impl DocSyntax {
     /// Lo que definen las líneas ya analizadas: funciones, tipos, títulos...
     /// `indent`: cuántas columnas es una sangría, para saber qué va dentro de qué.
     pub fn symbols(&self, buf: &Buffer, indent: usize) -> Vec<Symbol> {
-        // Un volcado: sus secciones, como las llama p_show_fp.
+        // Un volcado: sus secciones, como las llama visor_pv.
         if self.fp {
             return crate::fpdump::sections(buf);
         }

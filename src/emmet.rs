@@ -27,6 +27,7 @@ struct Node {
 struct P<'a> {
     s: &'a [char],
     i: usize,
+    depth: usize,
 }
 
 impl P<'_> {
@@ -151,6 +152,9 @@ impl P<'_> {
         if self.peek() == Some('*') {
             self.i += 1;
             let k = self.number()?.clamp(1, 500);
+            if k * nodes.iter().map(size).sum::<usize>() > MAX_NODES {
+                return None;
+            }
             let mut out = Vec::new();
             for i in 0..k {
                 for n in &nodes {
@@ -166,6 +170,17 @@ impl P<'_> {
 
     /// Una fila de hermanos; devuelve cuántos `^` quedan por subir.
     fn seq(&mut self) -> Option<(Vec<Node>, usize)> {
+        // Con «((((…» muy anidado, no se sigue (se desbordaría la pila).
+        self.depth += 1;
+        if self.depth > 64 {
+            return None;
+        }
+        let r = self.seq_in();
+        self.depth -= 1;
+        r
+    }
+
+    fn seq_in(&mut self) -> Option<(Vec<Node>, usize)> {
         let mut nodes: Vec<Node> = Vec::new();
         loop {
             let item = self.item()?;
@@ -175,6 +190,9 @@ impl P<'_> {
                 Some('>') => {
                     self.i += 1;
                     let (kids, climb) = self.seq()?;
+                    if (nodes.len() - at) * kids.iter().map(size).sum::<usize>() > MAX_NODES {
+                        return None;
+                    }
                     for n in &mut nodes[at..] {
                         n.children.extend(kids.iter().cloned());
                     }
@@ -310,6 +328,14 @@ fn render(n: &Node, parent: &str, idx: Option<usize>, depth: usize, out: &mut St
 
 const HTML5: &str = "<!DOCTYPE html>\n<html lang=\"es\">\n<head>\n\t<meta charset=\"UTF-8\">\n\t<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\t<title>$0</title>\n</head>\n<body>\n\t\n</body>\n</html>";
 
+/// Lo más que se despliega de una abreviatura (`a*500>b*500>c*500` serían
+/// 125 millones de etiquetas: se quedaría sin memoria).
+const MAX_NODES: usize = 5000;
+
+fn size(n: &Node) -> usize {
+    1 + n.children.iter().map(size).sum::<usize>()
+}
+
 pub fn expand_html(abbr: &str) -> Option<String> {
     if abbr == "!" || abbr == "html:5" {
         return Some(HTML5.to_string());
@@ -324,7 +350,7 @@ pub fn expand_html(abbr: &str) -> Option<String> {
     if simple && !TAGS.contains(&abbr) {
         return None;
     }
-    let mut p = P { s: &chars, i: 0 };
+    let mut p = P { s: &chars, i: 0, depth: 0 };
     let (nodes, _) = p.seq()?;
     if p.i != chars.len() {
         return None;

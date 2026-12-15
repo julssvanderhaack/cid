@@ -192,21 +192,28 @@ impl App {
                 let name = format!("backup-{}.txt", d.id);
                 // Solo se reescribe si el texto ha cambiado.
                 let state = (d.id, d.buf.state());
-                if !self.backups_written.contains(&state) || !dir.join(&name).exists() {
+                let written = self.backups_written.contains(&state) || async_done(state);
+                if !written || !dir.join(&name).exists() {
                     let text = d.buf.text();
                     if !force && text.len() > 256 * 1024 {
                         // Las copias periódicas de un fichero grande, aparte: escribirlo
-                        // entero cada pocos segundos daba tirones al escribir.
+                        // entero cada pocos segundos daba tirones al escribir. Cuenta
+                        // como hecha cuando de verdad se ha escrito (al salir, si no,
+                        // se escribe otra vez aquí).
                         let file = dir.join(&name);
+                        let ticket = next_ticket();
                         std::thread::spawn(move || {
-                            let _ = crate::fsutil::write_atomic(&file, text.as_bytes());
+                            if write_backup(&file, text.as_bytes(), ticket).is_ok() {
+                                ASYNC_DONE.lock().unwrap_or_else(|e| e.into_inner()).push(state);
+                            }
                         });
-                    } else if crate::fsutil::write_atomic(&dir.join(&name), text.as_bytes()).is_err() {
+                    } else if write_backup(&dir.join(&name), text.as_bytes(), next_ticket()).is_err() {
                         ok = false;
                         continue;
+                    } else {
+                        self.backups_written.retain(|(id, _)| *id != d.id);
+                        self.backups_written.push(state);
                     }
-                    self.backups_written.retain(|(id, _)| *id != d.id);
-                    self.backups_written.push(state);
                 }
                 keep.push(name.clone());
                 Some(name)
@@ -409,3 +416,31 @@ pub(crate) fn restore_text(d: &mut Doc, text: &str) {
     d.replace_range(pre, o.len() - suf, &mid);
     d.buf.break_group();
 }
+
+/// Las copias grandes escritas desde otro hilo: (id, estado) ya en el disco.
+static ASYNC_DONE: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+/// La última copia escrita de cada fichero (por su número de turno).
+static WRITTEN: std::sync::Mutex<Vec<(std::path::PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn async_done(state: (u64, u64)) -> bool {
+    ASYNC_DONE.lock().unwrap_or_else(|e| e.into_inner()).contains(&state)
+}
+
+fn next_ticket() -> u64 {
+    TICKET.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Escribe una copia de seguridad, de una en una y sin que una más vieja
+/// (de un hilo que se ha retrasado) pise a una más nueva.
+fn write_backup(file: &std::path::Path, bytes: &[u8], ticket: u64) -> std::io::Result<()> {
+    let mut w = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if w.iter().any(|(f, t)| f == file && *t > ticket) {
+        return Ok(()); // ya hay una más nueva
+    }
+    crate::fsutil::write_atomic(file, bytes)?;
+    w.retain(|(f, _)| f != file);
+    w.push((file.to_path_buf(), ticket));
+    Ok(())
+}
+

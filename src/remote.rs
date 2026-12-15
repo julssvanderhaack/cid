@@ -77,6 +77,9 @@ pub struct RemoteState {
     sums: std::collections::HashMap<String, String>,
     last_poll: Option<std::time::Instant>,
     polling: bool,
+    /// Cuándo se empezó a subir cada fichero: lo que trae una comprobación
+    /// empezada antes no vale (podría haber leído el fichero a medio subir).
+    uploaded: std::collections::HashMap<String, std::time::Instant>,
 }
 
 fn quote(s: &str) -> String {
@@ -159,7 +162,13 @@ impl RemoteConn {
         c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| format!("ssh: {e}"))?;
         if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(data).map_err(|e| e.to_string())?;
+            if let Err(e) = stdin.write_all(data) {
+                // Que no quede el ssh colgado (ni sin recoger).
+                drop(stdin);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if out.status.success() {
@@ -336,11 +345,20 @@ impl App {
         let Some(d) = self.docs.get(i) else { return };
         let (Some(rf), Some(local)) = (d.remote.clone(), d.path.clone()) else { return };
         let Ok(bytes) = std::fs::read(&local) else { return };
+        self.remote.uploaded.insert(sum_key(&rf.conn, &rf.path), std::time::Instant::now());
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let q = quote(&rf.path);
-            let r = rf.conn.run(&format!("cat > {q} && cksum {q}"), Some(&bytes)).map(|o| String::from_utf8_lossy(&o).split_whitespace().next().unwrap_or("").to_string());
+            // Primero a un temporal allí, comprobado que ha llegado entero, y
+            // luego copiado encima (así se queda con sus permisos y su dueño).
+            // Con `cat > fichero` directamente, si se cortaba la conexión a
+            // medias el fichero de allí se quedaba vacío o a medias.
+            let n = bytes.len();
+            let cmd = format!(
+                "t=$(mktemp) || exit 1; if cat > \"$t\" && [ \"$(wc -c < \"$t\" | tr -d ' ')\" = {n} ] && cat \"$t\" > {q}; then rm -f \"$t\"; cksum {q}; else rm -f \"$t\"; echo 'no ha llegado entero' >&2; exit 1; fi"
+            );
+            let r = rf.conn.run(&cmd, Some(&bytes)).map(|o| String::from_utf8_lossy(&o).split_whitespace().next().unwrap_or("").to_string());
             let _ = tx.send(RMsg::Saved(rf.conn, rf.path, r));
             ctx.request_repaint();
         });
@@ -453,12 +471,18 @@ impl App {
                 }
                 RMsg::Saved(conn, path, Err(e)) => self.say(format!("{} {}: {e}", tr("No se pudo subir"), sum_key(&conn, &path)), true),
                 RMsg::Changed(conn, path, sum, bytes) => {
+                    // Si se ha subido después de empezar a mirar, lo leído es
+                    // viejo o está a medias: no se toca la copia de aquí.
+                    let key = sum_key(&conn, &path);
+                    if self.remote.uploaded.get(&key).is_some_and(|up| self.remote.last_poll.is_none_or(|p| *up >= p)) {
+                        continue;
+                    }
                     // Se escribe en la copia de aquí; el vigilante de los
                     // ficheros la vuelve a leer o, si hay cambios sin guardar,
                     // pregunta qué hacer.
-                    self.remote.sums.insert(sum_key(&conn, &path), sum);
+                    self.remote.sums.insert(key, sum);
                     let local = cache_path(&conn, &path);
-                    if std::fs::write(&local, &bytes).is_ok() {
+                    if crate::fsutil::write_atomic(&local, &bytes).is_ok() {
                         self.say(format!("{}: {}", sum_key(&conn, &path), tr("ha cambiado en el servidor")), false);
                     }
                 }

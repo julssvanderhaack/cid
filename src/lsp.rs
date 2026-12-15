@@ -335,6 +335,13 @@ impl Lsp {
         if self.ready {
             self.write(v);
         } else {
+            // Mientras arranca, de cada fichero solo hace falta el último texto
+            // (si no, un servidor que no acaba de arrancar llenaba la memoria
+            // con una copia entera del fichero por cada tecla).
+            if v["method"] == "textDocument/didChange" {
+                let u = v["params"]["textDocument"]["uri"].clone();
+                self.queue.retain(|q| !(q["method"] == "textDocument/didChange" && q["params"]["textDocument"]["uri"] == u));
+            }
             self.queue.push(v);
         }
     }

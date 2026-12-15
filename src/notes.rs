@@ -129,9 +129,18 @@ fn migrate() -> Vec<(String, String)> {
             if to.exists() || std::fs::write(&to, crate::rich::html::page_html(&page)).is_err() {
                 continue;
             }
-            let keep = root.join(".markdown");
+            // El original se guarda en .markdown, con sus carpetas: dos notas que
+            // se llaman igual en carpetas distintas no se pisan (y si ya hay
+            // uno con ese nombre, con otro libre).
+            let sub = p.parent().and_then(|d| d.strip_prefix(&root).ok()).map(Path::to_path_buf).unwrap_or_default();
+            let keep = root.join(".markdown").join(sub);
             let _ = std::fs::create_dir_all(&keep);
-            let _ = std::fs::rename(&p, keep.join(&name));
+            let dest = if keep.join(&name).exists() {
+                free_name(&keep, &p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), "md")
+            } else {
+                keep.join(&name)
+            };
+            let _ = std::fs::rename(&p, dest);
             let rel = |x: &Path| x.strip_prefix(&root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
             renamed.push((rel(&p), rel(&to)));
         }

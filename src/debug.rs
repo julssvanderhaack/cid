@@ -234,6 +234,18 @@ impl Session {
             self.output.push((p.to_string(), err));
         }
         self.partial = !raw.ends_with('\n');
+        // Con tope, como `say`: un programa que escribe sin parar (o una línea
+        // sin fin) llenaba la memoria.
+        if self.output.len() > 5000 {
+            self.output.drain(..1000);
+        }
+        if let Some(last) = self.output.last_mut() {
+            if last.0.len() > 64 * 1024 {
+                let cut = (0..=64 * 1024).rev().find(|&i| last.0.is_char_boundary(i)).unwrap_or(0);
+                last.0.truncate(cut);
+                self.partial = false;
+            }
+        }
     }
 
     fn say(&mut self, s: &str, err: bool) {
@@ -245,6 +257,39 @@ impl Session {
             self.output.drain(..1000);
         }
     }
+}
+
+/// Lo que se escribe va a una cola; otro hilo se conecta con el adaptador
+/// (esperando a que arranque), lo manda y lee lo que contesta. Si no llega a
+/// arrancar, la sesión recibe un aviso y que ha terminado.
+fn connect_async(port: u16, tx: std::sync::mpsc::Sender<Value>, ctx: egui::Context) -> Box<dyn Write + Send> {
+    struct Queue(std::sync::mpsc::Sender<Vec<u8>>);
+    impl Write for Queue {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.send(b.to_vec()).map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (wtx, wrx) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let Some((mut stream, r)) = connect(port).and_then(|s| s.try_clone().ok().map(|r| (s, r))) else {
+            let _ = tx.send(json!({"type": "event", "event": "output", "body": {"category": "stderr", "output": format!("{}\n", tr("js-debug no ha arrancado"))}}));
+            let _ = tx.send(json!({"type": "event", "event": "terminated"}));
+            ctx.request_repaint();
+            return;
+        };
+        let c2 = ctx.clone();
+        std::thread::spawn(move || read_loop(r, tx, c2));
+        for bytes in wrx {
+            if stream.write_all(&bytes).and_then(|_| stream.flush()).is_err() {
+                break;
+            }
+        }
+    });
+    Box::new(Queue(wtx))
 }
 
 /// Conecta con el adaptador que escucha en `port` (espera a que arranque).
@@ -470,19 +515,10 @@ impl App {
                 if let Some(o) = child.stdout.take() {
                     std::thread::spawn(move || for _ in BufReader::new(o).lines().map_while(Result::ok) {});
                 }
-                match connect(p) {
-                    Some(stream) => {
-                        let r = stream.try_clone().expect("socket");
-                        let c2 = ctx.clone();
-                        std::thread::spawn(move || read_loop(r, tx, c2));
-                        Box::new(stream)
-                    }
-                    None => {
-                        crate::procs::kill_tree(&mut child);
-                        self.say(tr("js-debug no ha arrancado").into_owned(), true);
-                        return;
-                    }
-                }
+                // Se conecta en otro hilo (esperar a que arranque js-debug, hasta
+                // 6 s, dejaba la ventana congelada); lo que se manda mientras
+                // espera a su cola.
+                connect_async(p, tx, ctx.clone())
             }
             None => {
                 let o = child.stdout.take().unwrap();
@@ -806,15 +842,9 @@ impl App {
             self.debug.session = Some(parent);
             return;
         };
-        let Some(stream) = connect(port) else {
-            self.debug.session = Some(parent);
-            return;
-        };
         let (tx, rx) = channel();
-        let r = stream.try_clone().expect("socket");
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || read_loop(r, tx, ctx));
-        let mut s = Session::new(None, Box::new(stream), rx, None, parent.title.clone(), false);
+        let stream = connect_async(port, tx, self.ctx.clone());
+        let mut s = Session::new(None, stream, rx, None, parent.title.clone(), false);
         s.output = parent.output.clone();
         s.initialize("pwa-node");
         s.send(request, conf, 0);

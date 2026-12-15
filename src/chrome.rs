@@ -691,16 +691,18 @@ impl App {
 
     fn tab_menu(&self, i: usize, at: egui::Pos2) -> Menu {
         let n = self.docs.len();
+        let id = self.docs[i].id;
+        let on = |a: Action| Action::ForTab(id, Box::new(a));
         let path = self.docs[i].path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let mut items = Vec::new();
         // Una pestaña que no es la que se ve: abrirla, o abrirla al lado.
         if i != self.active {
-            items.push(MenuItem::new("Abrir", "", Action::Activate(i)));
-            items.push(MenuItem::new("Ver al lado", "", Action::SplitWith(i)));
+            items.push(MenuItem::new("Abrir", "", on(Action::Activate(i))));
+            items.push(MenuItem::new("Ver al lado", "", on(Action::SplitWith(i))));
         }
         items.extend([
-            MenuItem::new("Cerrar", "Ctrl+W", Action::CloseTab(i)).sep(),
-            MenuItem::new("Cerrar las demás", "", Action::CloseOthers(i)).enabled(n > 1),
+            MenuItem::new("Cerrar", "Ctrl+W", on(Action::CloseTab(i))).sep(),
+            MenuItem::new("Cerrar las demás", "", on(Action::CloseOthers(i))).enabled(n > 1),
             MenuItem::new("Comparar con la pestaña activa", "", Action::CompareWith(crate::diff::Compare::Tab(self.docs[i].id)))
                 .enabled(i != self.active && !self.docs[i].is_media() && self.doc().is_some_and(|d| !d.is_media()))
                 .sep(),
@@ -709,9 +711,9 @@ impl App {
             items.extend(self.compare_items(crate::diff::Side::Tab(self.docs[i].id)));
         }
         // A otra ventana de Cid (también arrastrándola fuera de esta).
-        let mut windows = vec![MenuItem::new("A una ventana nueva", "", Action::MoveTab(i, None)).enabled(n > 1)];
+        let mut windows = vec![MenuItem::new("A una ventana nueva", "", on(Action::MoveTab(i, None))).enabled(n > 1)];
         for (k, (id, name)) in self.others.iter().enumerate() {
-            let mut it = MenuItem::new(name, "", Action::MoveTab(i, Some(*id)));
+            let mut it = MenuItem::new(name, "", on(Action::MoveTab(i, Some(*id))));
             if k == 0 {
                 it = it.sep();
             }
@@ -2682,7 +2684,7 @@ impl App {
                     col + 1,
                     if doc.indent == "\t" { "Tab".to_string() } else { format!("{} {}", doc.indent.len(), tr("esp.")) },
                     doc.encoding(),
-                    if doc.crlf { "CRLF" } else { "LF" }
+                    if doc.cr_only { "CR" } else if doc.crlf { "CRLF" } else { "LF" }
                 );
                 if self.macro_rec.is_some() {
                     right = format!("● {} · {right}", tr("Grabando macro"));

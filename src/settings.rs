@@ -296,6 +296,11 @@ impl Settings {
         toml::from_str::<Settings>(&text).ok().map(Settings::clamped)
     }
 
+    #[cfg(test)]
+    pub fn clamped_for_test(self) -> Self {
+        self.clamped()
+    }
+
     fn clamped(self) -> Self {
         let mut s = self;
         if !s.win_buttons.is_empty() {
@@ -303,11 +308,18 @@ impl Settings {
             s.win_buttons.clear();
         }
         crate::keys::set(&s.keys);
-        s.font_size = s.font_size.clamp(8.0, 40.0);
-        s.ui_font_size = s.ui_font_size.clamp(10.0, 24.0);
-        s.corner_radius = s.corner_radius.clamp(0.0, 16.0);
-        s.sidebar_width = s.sidebar_width.clamp(160.0, 700.0);
-        s.terminal_height = s.terminal_height.clamp(80.0, 1200.0);
+        // Un número roto a mano (nan, inf) vuelve al de fábrica: `clamp` lo
+        // dejaría pasar y un tamaño de letra «nan» rompe el dibujo.
+        let d = Settings::default();
+        let fix = |v: f32, def: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        s.font_size = fix(s.font_size, d.font_size, 8.0, 40.0);
+        s.ui_font_size = fix(s.ui_font_size, d.ui_font_size, 10.0, 24.0);
+        s.corner_radius = fix(s.corner_radius, d.corner_radius, 0.0, 16.0);
+        s.sidebar_width = fix(s.sidebar_width, d.sidebar_width, 160.0, 700.0);
+        s.terminal_height = fix(s.terminal_height, d.terminal_height, 80.0, 1200.0);
+        s.preview_zoom = crate::preview::clamp_zoom(s.preview_zoom);
+        s.note_zoom = crate::preview::clamp_zoom(s.note_zoom);
+        s.agent_width = fix(s.agent_width, d.agent_width, 200.0, 2000.0);
         s
     }
 

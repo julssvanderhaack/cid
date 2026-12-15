@@ -5,6 +5,8 @@
 // En Windows, sin la ventana de consola detrás (con `cargo run` sí, para ver los avisos).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod fuzz;
 mod agenda;
 mod ada;
 mod agent;
@@ -35,6 +37,7 @@ mod crumbs;
 mod diff;
 mod doc;
 mod editor;
+mod encoding;
 mod explorer;
 mod emmet;
 mod filedialog;

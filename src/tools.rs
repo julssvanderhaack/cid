@@ -154,8 +154,11 @@ impl Doc {
             d
         };
         self.set_lines(from, to, &lines);
-        self.caret = (caret as isize + delta).max(0) as usize;
-        self.anchor = (anchor as isize + delta).max(0) as usize;
+        // Lo elegido va con sus líneas; si acababa al principio de la línea de
+        // después y ahora son las últimas, se queda al final del texto.
+        let n = self.buf.len_chars() as isize;
+        self.caret = (caret as isize + delta).clamp(0, n) as usize;
+        self.anchor = (anchor as isize + delta).clamp(0, n) as usize;
         self.reveal = true;
     }
 

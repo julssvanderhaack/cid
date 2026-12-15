@@ -45,6 +45,13 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// Para las pruebas: cada línea tiene su marca de cambio.
+    #[cfg(test)]
+    pub fn check(&self) {
+        assert_eq!(self.seqs.len(), self.rope.len_lines(), "una marca por línea");
+        assert!(self.done <= self.edits.len());
+    }
+
     pub fn new(text: &str) -> Self {
         let rope = Rope::from_str(text);
         let n = rope.len_lines();

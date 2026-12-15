@@ -42,7 +42,9 @@ pub(crate) enum Wait {
     Goto { what: Goto, word: String },
     Hover { doc: u64, pos: usize, at: Pos2 },
     Signature { doc: u64, line: usize },
-    Rename,
+    /// Con la versión de cada fichero abierto al pedirlo: si se ha escrito
+    /// después, los cambios del servidor caerían en otro sitio.
+    Rename(Vec<(u64, u64)>),
     /// Arreglos de una línea: para la bombilla, o para enseñarlos ya (Ctrl+.).
     Actions { doc: u64, version: u64, line: usize, menu: bool },
     Resolve,
@@ -293,14 +295,19 @@ impl App {
                     }
                 }
                 Event::Rename(id, files) => {
-                    if let Some(Wait::Rename) = self.code.wait.remove(&id) {
-                        self.apply_rename(files);
+                    if let Some(Wait::Rename(versions)) = self.code.wait.remove(&id) {
+                        let changed = versions.iter().any(|(doc, v)| self.docs.iter().any(|d| d.id == *doc && d.buf.version() != *v));
+                        if changed {
+                            self.say("El texto ha cambiado mientras se renombraba: no se ha tocado nada, vuelve a intentarlo", true);
+                        } else {
+                            self.apply_rename(files);
+                        }
                     }
                 }
                 Event::Failed(id) => {
                     match self.code.wait.remove(&id) {
                         Some(Wait::Goto { what, word }) => self.goto_fallback(what, &word),
-                        Some(Wait::Rename) => self.say("El servidor no ha podido renombrarlo", true),
+                        Some(Wait::Rename(_)) => self.say("El servidor no ha podido renombrarlo", true),
                         Some(Wait::Actions { menu: true, .. }) => self.say(crate::i18n::tr("No hay arreglos ni refactorizaciones aquí"), false),
                         Some(Wait::Refs { .. }) => self.refs_failed(),
                         Some(Wait::CallPrepare { .. } | Wait::Calls { .. }) => self.say("El servidor de lenguaje no sabe hacer la jerarquía de llamadas", true),
@@ -463,7 +470,8 @@ impl App {
             Some((key, path, line, c16)) => {
                 if let Some(l) = self.lsps.get_mut(&key) {
                     let id = l.rename(&path, line, c16, new_name);
-                    self.code.wait.insert(id, Wait::Rename);
+                    let versions = self.docs.iter().map(|d| (d.id, d.buf.version())).collect();
+                    self.code.wait.insert(id, Wait::Rename(versions));
                 }
             }
             None => self.say("Para renombrar hace falta el servidor LSP del lenguaje", true),
@@ -485,19 +493,23 @@ impl App {
                 continue;
             }
             self.open_path(&path);
-            let Some(doc) = self.docs.get_mut(self.active) else { continue };
-            if doc.path.as_deref() != Some(path.as_path()) && doc.path.as_ref().and_then(|p| p.file_name()) != path.file_name() {
-                continue;
-            }
+            // El fichero de verdad (la misma ruta), no otro que se llame igual
+            // (mod.rs, index.ts…) si no se ha podido abrir.
+            let same = |p: &std::path::Path| p == path || std::fs::canonicalize(p).ok().is_some_and(|c| std::fs::canonicalize(&path).ok().as_ref() == Some(&c));
+            let Some(i) = self.docs.iter().position(|d| d.path.as_deref().is_some_and(same)) else { continue };
+            let Some(doc) = self.docs.get_mut(i) else { continue };
             let at = |doc: &Doc, line: usize, c16: usize| -> usize {
                 let line = line.min(doc.buf.len_lines().saturating_sub(1));
                 doc.buf.line_start(line) + col_chars(&doc.buf.line_text(line), c16)
             };
-            let mut ranges: Vec<(usize, usize, String)> = edits.into_iter().map(|e| (at(doc, e.line, e.col16), at(doc, e.end_line, e.end_col16), e.text)).collect();
-            ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
+            let mut ranges: Vec<(usize, usize, String, usize)> =
+                edits.into_iter().enumerate().map(|(k, e)| (at(doc, e.line, e.col16), at(doc, e.end_line, e.end_col16), e.text, k)).collect();
+            // De atrás adelante; los que van en el mismo sitio, el último
+            // primero, para que queden en el orden en que vienen.
+            ranges.sort_by_key(|r| (std::cmp::Reverse(r.0), std::cmp::Reverse(r.3)));
             doc.buf.break_group();
             doc.buf.hold = true;
-            for (a, b, text) in &ranges {
+            for (a, b, text, _) in &ranges {
                 doc.replace_range(*a, *b, text);
             }
             doc.buf.hold = false;

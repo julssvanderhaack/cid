@@ -238,14 +238,15 @@ impl App {
     /// El menú de la codificación y el fin de línea (desde la barra de abajo).
     pub fn encoding_menu(&mut self, at: egui::Pos2) {
         let Some(d) = self.doc() else { return };
-        let (crlf, bom, latin1) = (d.crlf, d.bom, d.latin1);
+        let (crlf, bom, latin1, utf16, cr_only) = (d.crlf, d.bom, d.latin1, d.utf16, d.cr_only);
         let on = |b: bool, s: &str| if b { format!("• {}", tr(s)) } else { format!("   {}", tr(s)) };
         let items = vec![
-            MenuItem::new(&on(!crlf, "Fin de línea LF (Linux, macOS)"), "", Action::SetEol(false)),
+            MenuItem::new(&on(!crlf && !cr_only, "Fin de línea LF (Linux, macOS)"), "", Action::SetEol(false)),
             MenuItem::new(&on(crlf, "Fin de línea CRLF (Windows)"), "", Action::SetEol(true)),
-            MenuItem::new(&on(!bom && !latin1, "UTF-8"), "", Action::SetEncoding(0)).sep(),
-            MenuItem::new(&on(bom, "UTF-8 con BOM"), "", Action::SetEncoding(1)),
+            MenuItem::new(&on(!bom && !latin1 && utf16 == 0, "UTF-8"), "", Action::SetEncoding(0)).sep(),
+            MenuItem::new(&on(bom && utf16 == 0, "UTF-8 con BOM"), "", Action::SetEncoding(1)),
             MenuItem::new(&on(latin1, "Latin-1 (ISO-8859-1)"), "", Action::SetEncoding(2)),
+            MenuItem::new(&on(utf16 == 1, "UTF-16 LE"), "", Action::SetEncoding(3)),
             MenuItem::new("Volver a leerlo como Latin-1", "", Action::ReopenLatin1).sep(),
             MenuItem::new("Ver en hexadecimal", "", Action::HexView),
         ];
@@ -254,12 +255,13 @@ impl App {
 
     pub fn set_encoding(&mut self, which: u8) {
         let Some(d) = self.docs.get_mut(self.active) else { return };
-        if which == 2 && !d.buf.text().chars().all(|c| (c as u32) < 256) {
+        if which == 2 && crate::encoding::encode_latin1(&d.buf.text()).is_none() {
             self.say("Hay caracteres que no caben en Latin-1", true);
             return;
         }
         d.bom = which == 1;
         d.latin1 = which == 2;
+        d.utf16 = if which == 3 { 1 } else { 0 };
         d.buf.mark_unsaved();
     }
 
@@ -271,9 +273,16 @@ impl App {
             return;
         }
         let Ok(bytes) = std::fs::read(&p) else { return };
-        let text: String = bytes.iter().map(|&b| b as char).collect::<String>().replace("\r\n", "\n");
+        // Sin la marca de UTF-8 (si no, se guardaría dos veces).
+        let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+        let text = crate::encoding::decode_latin1(body);
+        d.crlf = crate::encoding::mostly_crlf(&text);
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let end = d.buf.len_chars();
+        d.buf.break_group();
         d.replace_range(0, end, &text);
+        d.buf.break_group();
+        d.bom = false;
         d.latin1 = true;
         d.buf.mark_saved();
     }

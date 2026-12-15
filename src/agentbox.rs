@@ -407,9 +407,13 @@ impl App {
         let (tx, rx) = channel();
         let c2 = ctx.clone();
         std::thread::spawn(move || {
-            let out = match c.output() {
-                Ok(o) => {
+            // Con tope: un «!npm run dev» no acaba nunca y bloqueaba las demás.
+            let out = match crate::sys::output_limited(&mut c, std::time::Duration::from_secs(120), 256 * 1024) {
+                Ok((o, timed_out)) => {
                     let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+                    if timed_out {
+                        t.push_str(&format!("\n[{}]", crate::i18n::tr("parada: tardaba más de 2 minutos")));
+                    }
                     let e = String::from_utf8_lossy(&o.stderr);
                     if !e.trim().is_empty() {
                         if !t.is_empty() && !t.ends_with('\n') {

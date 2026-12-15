@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.0-linux-x86_64.tar.gz
-cd cid-0.9.0-linux-x86_64
+tar xf cid-0.9.1-linux-x86_64.tar.gz
+cd cid-0.9.1-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -243,6 +243,7 @@ Puedes añadir las tuyas en `~/.config/cid/snippets.toml` y en `~/.config/cid/pl
 - **Ctrl+S** guarda; la flecha del botón de guardar tiene «Guardar como» y «Guardar todo».
 - La barra de estado dice si el fichero está **Guardado** o **Sin guardar**.
 - Junto a cada número de línea, una barrita **naranja** marca lo que has cambiado y no está guardado, y **verde** lo que ya se guardó.
+- Cid lee UTF-8, Latin-1 (Windows-1252) y UTF-16, con fin de línea LF, CRLF o CR, y guarda en lo mismo que leyó; se cambia en la barra de estado.
 - Si el fichero cambia en el disco por otro programa, Cid lo vuelve a leer solo. Si tú también lo habías cambiado, te deja elegir: mantener lo tuyo, comparar o recargar.
 
 ### Historial local
@@ -734,6 +735,13 @@ Los más útiles:
 | Compilar y ejecutar / depurar | Ctrl+F5 / Ctrl+Shift+F5 |
 | Ajustes | Ctrl+, |
 | Salir | Ctrl+Q |
+
+---
+
+## Pruebas
+
+- `cargo test` pasa las pruebas, entre ellas miles de teclas y textos al azar contra el editor, Vim y el comparador (`CID_FUZZ=30000 cargo test fuzz` para más rondas).
+- `python3 pruebas/raros.py /tmp/raros` crea ficheros difíciles y `pruebas/humo.sh target/debug/cid /tmp/raros` los abre uno a uno en un Cid sin pantalla (hace falta sway y grim) y comprueba que no se cae.
 
 ---
 

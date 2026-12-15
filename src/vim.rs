@@ -262,7 +262,16 @@ impl Vim {
                 return out;
             }
             Event::Paste(_) | Event::Cut => {
-                out.pass = true;
+                // En Visual, lo pegado (o cortado) sustituye a lo elegido y se
+                // vuelve al modo Normal: lo elegido ya no existe.
+                if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+                    out.typed = crate::editor::handle_event(doc, ev, ctx, page);
+                    self.mode = Mode::Normal;
+                    self.pending.clear();
+                    self.clamp(doc);
+                } else {
+                    out.pass = true;
+                }
                 return out;
             }
             _ => return out,
@@ -333,7 +342,11 @@ impl Vim {
     }
 
     /// Lo elegido en el modo Visual, en el editor.
-    fn show_visual(&self, doc: &mut Doc) {
+    fn show_visual(&mut self, doc: &mut Doc) {
+        // Por si el texto ha cambiado por debajo (la IA, otro programa…).
+        let n = doc.buf.len_chars();
+        self.vstart = self.vstart.min(n);
+        self.vcur = self.vcur.min(n);
         let (a, b) = (self.vstart.min(self.vcur), self.vstart.max(self.vcur));
         if self.mode == Mode::VisualLine {
             let (la, lb) = (doc.buf.line_of(a), doc.buf.line_of(b));
@@ -549,7 +562,9 @@ impl Vim {
             }
             '.' => {
                 let dot = self.dot.clone();
-                if dot.is_empty() {
+                // Un «.» dentro de lo que se repite no se repite otra vez:
+                // se llamaría a sí mismo sin fin (y se desbordaría la pila).
+                if dot.is_empty() || self.replaying {
                     return Some(false);
                 }
                 self.pending.clear();
@@ -1192,9 +1207,9 @@ impl Vim {
             "w" | "w!" | "up" | "update" => out.actions.push(Action::Save),
             "wa" | "wall" => out.actions.push(Action::SaveAll),
             "q" | "quit" | "clo" | "close" => out.actions.push(Action::CloseTab(idx)),
-            "q!" | "quit!" | "bd!" => out.actions.push(Action::ForceClose(idx)),
+            "q!" | "quit!" | "bd!" => out.actions.push(Action::ForceClose(doc.id)),
             "bd" => out.actions.push(Action::CloseTab(idx)),
-            "wq" | "wq!" | "x" | "x!" | "xit" | "exit" => out.actions.push(Action::SaveAndClose(idx)),
+            "wq" | "wq!" | "x" | "x!" | "xit" | "exit" => out.actions.push(Action::SaveAndClose(doc.id)),
             "qa" | "qa!" | "qall" | "quitall" => out.actions.push(Action::Quit),
             "wqa" | "wqall" | "xa" | "xall" => {
                 out.actions.push(Action::SaveAll);

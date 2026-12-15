@@ -36,7 +36,19 @@ struct Pending {
     version: u64,
     pos: usize,
     rx: Receiver<Result<String, String>>,
+    /// Al dejarla (se ha escrito otra cosa, se apaga…), la CLI se para:
+    /// si no, cada pausa al escribir dejaba otra en marcha hasta acabar.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Lo más que se espera a la CLI.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct AiSuggest {
@@ -56,6 +68,8 @@ impl AiSuggest {
     /// Se ha escrito: lo de antes ya no vale, y se pregunta tras una pausa.
     pub fn typed(&mut self, doc: &Doc) {
         self.ghost = None;
+        // Lo que se estaba pidiendo ya no vale: se para.
+        self.pending = None;
         self.due = Some((Instant::now() + PAUSE, doc.id, doc.buf.version(), doc.caret));
     }
 
@@ -92,6 +106,7 @@ impl AiSuggest {
                             self.ghost = Some(Ghost { doc: p.doc, version: p.version, pos: p.pos, text });
                         }
                         Ok(_) => self.error = None,
+                        Err(e) if e.is_empty() => {}
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -132,23 +147,51 @@ impl AiSuggest {
             let (line, col) = doc.buf.line_col(doc.caret);
             doc.buf.line_text(line).chars().take(col).collect::<String>()
         };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancel.clone();
         std::thread::spawn(move || {
             let r = (|| {
                 let mut child = cmd.spawn().map_err(|e| e.to_string())?;
                 if let Some(mut si) = child.stdin.take() {
                     let _ = si.write_all(prompt.as_bytes());
                 }
-                let out = child.wait_with_output().map_err(|e| e.to_string())?;
-                if !out.status.success() {
-                    let err = String::from_utf8_lossy(&out.stderr);
+                // La salida, leída aparte (si no, una salida larga la bloquearía).
+                let read = |r: Option<Box<dyn std::io::Read + Send>>| {
+                    std::thread::spawn(move || {
+                        let mut v = Vec::new();
+                        if let Some(mut r) = r {
+                            let _ = r.read_to_end(&mut v);
+                        }
+                        v
+                    })
+                };
+                let out = read(child.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>));
+                let err = read(child.stderr.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>));
+                let start = Instant::now();
+                let status = loop {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) || start.elapsed() > TIMEOUT {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(String::new());
+                    }
+                    match child.try_wait() {
+                        Ok(Some(st)) => break st,
+                        Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                };
+                let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+                if !status.success() {
+                    let err = String::from_utf8_lossy(&err);
                     return Err(err.trim().lines().last().unwrap_or("error").to_string());
                 }
-                Ok(clean(&String::from_utf8_lossy(&out.stdout), &line_before))
+                Ok(clean(&String::from_utf8_lossy(&out), &line_before))
             })();
             let _ = tx.send(r);
             c2.request_repaint();
         });
-        self.pending = Some(Pending { doc: doc.id, version: doc.buf.version(), pos: doc.caret, rx });
+        // (la de antes, si la había, se para al soltarla aquí)
+        self.pending = Some(Pending { doc: doc.id, version: doc.buf.version(), pos: doc.caret, rx, cancel });
     }
 }
 

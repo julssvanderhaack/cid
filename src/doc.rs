@@ -22,8 +22,14 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     pub name: String,
     pub crlf: bool,
+    /// Solo «\r» (los Mac antiguos): se guarda igual.
+    pub cr_only: bool,
     pub bom: bool,
     pub latin1: bool,
+    /// UTF-16 con su marca: 0 no, 1 little endian, 2 big endian.
+    pub utf16: u8,
+    /// Un aviso sobre la codificación, para la barra de abajo (al abrir o guardar).
+    pub enc_note: Option<String>,
     pub indent: String,
     pub caret: usize,
     pub anchor: usize,
@@ -170,8 +176,11 @@ impl Doc {
             path,
             name,
             crlf: false,
+            cr_only: false,
             bom: false,
             latin1: false,
+            enc_note: None,
+            utf16: 0,
             indent: detect_indent(text),
             caret: 0,
             anchor: 0,
@@ -317,25 +326,36 @@ impl Doc {
         if fp {
             crate::fpdump::clean(&mut bytes);
         }
-        if bytes.contains(&0) {
+        // UTF-16 con su marca (lo que guardan el Bloc de notas «Unicode», los
+        // .reg, algunos registros de Windows): se lee como texto.
+        let utf16 = crate::encoding::utf16_kind(&bytes);
+        if utf16 == 0 && bytes.contains(&0) {
             return Err("no es un fichero de texto (tiene bytes nulos)".into());
         }
         let (bom, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
             Some(rest) => (true, rest),
             None => (false, &bytes[..]),
         };
-        let (mut text, latin1) = match std::str::from_utf8(body) {
-            Ok(s) => (s.to_string(), false),
-            Err(_) => (body.iter().map(|&b| b as char).collect(), true),
+        let (mut text, how) = if utf16 != 0 {
+            (crate::encoding::decode_utf16(&bytes).ok_or("no es un UTF-16 que se pueda leer")?, crate::encoding::Read::Utf8)
+        } else {
+            crate::encoding::decode(body)
         };
-        let crlf = text.contains("\r\n");
+        let latin1 = how == crate::encoding::Read::Latin1;
+        let crlf = crate::encoding::mostly_crlf(&text);
+        let cr_only = !text.contains('\n') && text.contains('\r');
         if text.contains('\r') {
             text = text.replace("\r\n", "\n").replace('\r', "\n");
         }
         let mut doc = Self::from_text(id, &text, Some(path.to_path_buf()), name, syn);
         doc.crlf = crlf;
+        doc.cr_only = cr_only;
         doc.bom = bom;
         doc.latin1 = latin1;
+        doc.utf16 = utf16;
+        if let crate::encoding::Read::Repaired(n) = how {
+            doc.enc_note = Some(crate::i18n::tr(&format!("Tenía {n} bytes que no eran UTF-8: se han leído como Windows-1252 y se guardará en UTF-8")).into_owned());
+        }
         doc.mtime = meta.modified().ok();
         // Los marcadores de un volcado son sus secciones, las que reconoce fpview.
         if fp {
@@ -350,18 +370,28 @@ impl Doc {
         }
         let path = self.path.clone().ok_or("sin nombre")?;
         let mut text = self.buf.text();
-        if self.crlf {
+        if self.cr_only {
+            text = text.replace('\n', "\r");
+        } else if self.crlf {
             text = text.replace('\n', "\r\n");
         }
         let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 3);
-        if self.bom {
+        if self.utf16 != 0 {
+            bytes = crate::encoding::encode_utf16(&text, self.utf16 == 2);
+        } else if self.bom {
             bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
         }
-        if self.latin1 && text.chars().all(|c| (c as u32) < 256) {
-            bytes.extend(text.chars().map(|c| c as u8));
-        } else {
-            self.latin1 = false;
-            bytes.extend_from_slice(text.as_bytes());
+        match self.latin1.then(|| crate::encoding::encode_latin1(&text)).flatten() {
+            _ if self.utf16 != 0 => {}
+            Some(b) => bytes.extend(b),
+            None => {
+                // Con letras que no caben en Latin-1: en UTF-8 (y se avisa).
+                if self.latin1 {
+                    self.enc_note = Some(crate::i18n::tr("Tenía letras que no caben en Latin-1: se ha guardado en UTF-8").into_owned());
+                }
+                self.latin1 = false;
+                bytes.extend_from_slice(text.as_bytes());
+            }
         }
         crate::fsutil::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
         self.buf.mark_saved();
@@ -1059,17 +1089,30 @@ impl Doc {
         self.set_cursors(done);
     }
 
-    /// Pone los cursores, sin repetir los que caen en el mismo sitio.
-    fn set_cursors(&mut self, mut cs: Vec<(usize, usize, bool)>) {
-        cs.sort_by_key(|c| (c.0, !c.2));
-        cs.dedup_by(|b, a| {
-            if a.0 == b.0 {
-                a.2 |= b.2;
-                true
-            } else {
-                false
+    /// Pone los cursores, sin repetir los que caen en el mismo sitio y
+    /// juntando las selecciones que se pisan (una dentro de otra o solapadas):
+    /// si no, al escribir o borrar, lo que hace una movería el texto de la
+    /// otra y se borraría lo que no estaba elegido.
+    fn set_cursors(&mut self, cs: Vec<(usize, usize, bool)>) {
+        // (desde, hasta, el cursor al final, el principal)
+        let mut v: Vec<(usize, usize, bool, bool)> = cs.iter().map(|&(c, a, p)| (c.min(a), c.max(a), c >= a, p)).collect();
+        v.sort_by_key(|x| (x.0, std::cmp::Reverse(x.1), !x.3));
+        let mut out: Vec<(usize, usize, bool, bool)> = Vec::with_capacity(v.len());
+        for x in v {
+            if let Some(l) = out.last_mut() {
+                let empty = x.0 == x.1 || l.0 == l.1;
+                if x.0 < l.1 || x.0 == l.0 || (empty && x.0 == l.1) {
+                    if x.1 > l.1 {
+                        l.1 = x.1;
+                        l.2 = x.2;
+                    }
+                    l.3 |= x.3;
+                    continue;
+                }
             }
-        });
+            out.push(x);
+        }
+        let mut cs: Vec<(usize, usize, bool)> = out.into_iter().map(|(a, b, fwd, p)| if fwd { (b, a, p) } else { (a, b, p) }).collect();
         let pi = cs.iter().position(|c| c.2).unwrap_or(0);
         let p = cs.remove(pi);
         self.caret = p.0;
@@ -1169,7 +1212,11 @@ impl Doc {
     }
 
     pub fn encoding(&self) -> &'static str {
-        if self.latin1 {
+        if self.utf16 == 1 {
+            "UTF-16 LE"
+        } else if self.utf16 == 2 {
+            "UTF-16 BE"
+        } else if self.latin1 {
             "Latin-1"
         } else if self.bom {
             "UTF-8 BOM"
@@ -1182,6 +1229,23 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursores_que_se_pisan_se_juntan() {
+        let syn = Syntaxes::new();
+        // Elegido 2..12 y otro cursor dentro (en 7): Retroceso borra solo lo elegido.
+        let mut d = Doc::from_text(1, "0123456789ABCDEF", None, "t.txt".into(), &syn);
+        d.set_caret(2, false);
+        d.set_caret(12, true);
+        d.add_cursor_at(7);
+        d.each(|d| d.backspace(false));
+        assert_eq!(d.buf.text(), "01CDEF");
+        // Dos cursores en el mismo sitio son uno.
+        let mut d = Doc::from_text(1, "abc", None, "t.txt".into(), &syn);
+        d.set_caret(1, false);
+        d.add_cursor_at(1);
+        assert!(!d.multi());
+    }
 
     #[test]
     fn up_down_by_rows_when_wrapped() {

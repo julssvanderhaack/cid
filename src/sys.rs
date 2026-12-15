@@ -224,7 +224,7 @@ pub fn open(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+        Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(reap).is_ok()
     }
 }
 
@@ -549,7 +549,7 @@ pub fn notify(title: &str, body: &str) {
     }
     #[cfg(not(windows))]
     {
-        let _ = Command::new("notify-send").args(["-a", "Cid", "-i", "x-office-calendar", title, body]).spawn();
+        let _ = Command::new("notify-send").args(["-a", "Cid", "-i", "x-office-calendar", title, body]).spawn().map(reap);
     }
 }
 
@@ -604,7 +604,11 @@ pub fn clip(mime: &str) -> Option<Vec<u8>> {
     }
     #[cfg(not(windows))]
     {
-        Command::new("wl-paste").args(["--no-newline", "-t", mime]).output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()).map(|o| o.stdout)
+        // Con tiempo máximo: si el programa dueño del portapapeles no contesta,
+        // pegar no puede dejar la ventana congelada.
+        let mut c = Command::new("wl-paste");
+        c.args(["--no-newline", "-t", mime]).stdin(std::process::Stdio::null());
+        output_limited(&mut c, std::time::Duration::from_secs(3), 256 << 20).ok().filter(|(o, late)| !late && o.status.success() && !o.stdout.is_empty()).map(|(o, _)| o.stdout)
     }
 }
 
@@ -622,7 +626,9 @@ pub fn clip_text() -> Option<String> {
                 "xclip" => &["-o", "-selection", "clipboard"],
                 _ => &["-ob"],
             };
-            Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            let mut c = Command::new(cmd);
+            c.args(args).stdin(std::process::Stdio::null());
+            output_limited(&mut c, std::time::Duration::from_secs(3), 256 << 20).ok().filter(|(o, late)| !late && o.status.success()).map(|(o, _)| String::from_utf8_lossy(&o.stdout).into_owned())
         })
     }
 }
@@ -690,3 +696,57 @@ mod tests {
         assert!(!cid_alive(u32::MAX - 7));
     }
 }
+
+/// Como `Command::output`, pero con un tiempo máximo (pasado, se para el
+/// proceso y se dice) y un tope de lo que se guarda de su salida (lo demás
+/// se lee y se tira, para que el proceso no se quede bloqueado).
+pub fn output_limited(c: &mut std::process::Command, timeout: std::time::Duration, cap: usize) -> std::io::Result<(std::process::Output, bool)> {
+    use std::io::Read;
+    c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn()?;
+    let read = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut keep = Vec::new();
+            if let Some(mut r) = r {
+                let mut buf = [0u8; 8192];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if keep.len() < cap {
+                        keep.extend_from_slice(&buf[..n.min(cap - keep.len())]);
+                    }
+                }
+            }
+            keep
+        })
+    };
+    let out = read(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() > timeout {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok((std::process::Output { status, stdout, stderr }, timed_out))
+}
+
+/// Recoge un proceso lanzado y olvidado cuando acabe (si no, se queda como
+/// zombi hasta que se cierra Cid).
+#[allow(dead_code)]
+pub fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+

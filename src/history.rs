@@ -191,8 +191,9 @@ impl App {
     fn at_commit(&self, hash: &str) -> Option<String> {
         let repo = self.git.repo.clone()?;
         let rel = self.git_rel()?;
-        // Con qué nombre estaba entonces.
-        let names = crate::git::git(&repo, &["log", "--follow", "--name-only", "--format=%H", "--", &rel]).unwrap_or_default();
+        // Con qué nombre estaba entonces (en los commits que salen en la
+        // línea de tiempo: el historial entero de un repositorio grande tarda).
+        let names = crate::git::git(&repo, &["log", "--follow", "--name-only", "--format=%H", "-n", "300", "--", &rel]).unwrap_or_default();
         let mut then = rel.clone();
         let mut lines = names.lines().filter(|l| !l.is_empty());
         while let Some(h) = lines.next() {

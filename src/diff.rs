@@ -209,14 +209,21 @@ impl DiffView {
         }
         let patch = diff.unified_diff().context_radius(3).header(left_name, right_name).to_string();
         // Los bloques de cambios: las operaciones distintas de «igual» seguidas.
+        // Las posiciones se cuentan aquí, por las longitudes: `similar` a veces
+        // da mal el índice del otro lado (un «insertar» con la línea de antes
+        // de un «igual»), y aceptar los cambios perdía o duplicaba líneas.
         let mut hunks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
         let mut open = false;
+        let (mut oi, mut ni) = (0usize, 0usize);
         for op in diff.ops() {
+            let (ol, nl) = (op.old_range().len(), op.new_range().len());
+            let (o, n) = (oi..oi + ol, ni..ni + nl);
+            oi += ol;
+            ni += nl;
             if matches!(op, DiffOp::Equal { .. }) {
                 open = false;
                 continue;
             }
-            let (o, n) = (op.old_range(), op.new_range());
             match hunks.last_mut() {
                 Some(h) if open => {
                     h.0.end = o.end;
@@ -312,6 +319,12 @@ impl DiffView {
             out.push_str(l);
         }
         out
+    }
+
+    /// Para las pruebas: aceptar (o rechazar) todos los bloques.
+    #[cfg(test)]
+    pub fn decide_all(&mut self, yes: bool) {
+        self.decide(None, yes);
     }
 
     /// Decide un bloque (o todos, con `None`) y pasa al siguiente sin decidir.

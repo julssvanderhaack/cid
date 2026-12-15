@@ -112,6 +112,8 @@ pub struct GitState {
     amend: bool,
     rx: Option<Receiver<Snapshot>>,
     op: Option<(String, Receiver<Result<String, String>>)>,
+    /// Lo que se va a enseñar en una pestaña (log, show, blame…), en marcha.
+    views: Vec<Receiver<(String, Result<String, String>)>>,
     refreshed: Option<Instant>,
     loaded: bool,
     scroll: [f32; 2],
@@ -138,6 +140,7 @@ impl Default for GitState {
             amend: false,
             rx: None,
             op: None,
+            views: vec![],
             refreshed: None,
             loaded: false,
             scroll: [0.0; 2],
@@ -148,7 +151,18 @@ impl Default for GitState {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = crate::sys::command("git")
+    git_with(dir, args, std::time::Duration::from_secs(120))
+}
+
+/// Sin tiempo máximo: las órdenes que lanza uno (push, pull, clone…), que por
+/// una red lenta pueden tardar lo que tarden.
+fn git_long(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_with(dir, args, std::time::Duration::from_secs(60 * 60 * 24))
+}
+
+fn git_with(dir: &Path, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
+    let mut c = crate::sys::command("git");
+    c
         // Los nombres con tildes, tal cual (no «a\303\261o.txt»); y sin el
         // programa que el repositorio diga en `core.fsmonitor`: git se llama
         // solo, cada pocos segundos, en cualquier carpeta que se abra.
@@ -159,10 +173,43 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+        .stdin(std::process::Stdio::null());
+    // Nunca para siempre (una carpeta de red que no contesta, un repositorio
+    // roto): pasados 2 minutos se para.
+    let (out, late) = crate::sys::output_limited(&mut c, timeout, 512 << 20).map_err(|e| format!("git: {e}"))?;
+    if late {
+        return Err(tr("parada: tardaba más de 2 minutos").into_owned());
+    }
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        Ok(stdout)
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { stdout.trim().to_string() } else { err })
+    }
+}
+
+/// `git` con tope: como mucho 60 s y 32 MB de salida (lo que se abre en una
+/// pestaña: más no se puede leer y llenaría la memoria).
+fn git_limited(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut c = crate::sys::command("git");
+    c.args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_EDITOR", "true")
+        .env("GIT_PAGER", "cat")
+        .stdin(std::process::Stdio::null());
+    let (out, timed_out) = crate::sys::output_limited(&mut c, std::time::Duration::from_secs(60), 32 << 20).map_err(|e| format!("git: {e}"))?;
+    let mut stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if timed_out {
+        stdout.push_str(&format!("\n[{}]\n", tr("parada: tardaba más de un minuto")));
+        return Ok(stdout);
+    }
+    if out.stdout.len() >= 32 << 20 {
+        stdout.push_str(&format!("\n[{}]\n", tr("cortado: la salida era demasiado larga")));
+    }
     if out.status.success() {
         Ok(stdout)
     } else {
@@ -299,6 +346,27 @@ impl App {
                 g.doing = s.doing;
             }
         }
+        // Las vistas que ya han llegado, a su pestaña.
+        let mut ready = Vec::new();
+        self.git.views.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                ready.push(r);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (name, res) in ready {
+            match res {
+                Ok(out) if out.trim().is_empty() => self.say(format!("{name}: {}", tr("sin salida")), false),
+                Ok(out) => self.open_scratch(&name, &out),
+                Err(e) if e.lines().count() > 1 => self.dialog = Some(Dialog::confirm(format!("{name}\n\n{e}"), vec![])),
+                Err(e) => self.say(e, true),
+            }
+        }
+        if !self.git.views.is_empty() {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let mut done = None;
         if let Some((label, rx)) = &self.git.op {
             if let Ok(res) = rx.try_recv() {
@@ -379,7 +447,7 @@ impl App {
             let mut last = Ok(String::new());
             for c in cmds {
                 let args: Vec<&str> = c.iter().map(String::as_str).collect();
-                last = git(&repo, &args);
+                last = git_long(&repo, &args);
                 if last.is_err() {
                     break;
                 }
@@ -387,6 +455,21 @@ impl App {
             let _ = tx.send(last);
             ctx.request_repaint();
         });
+    }
+
+    /// Una orden de git que solo consulta, en segundo plano: lo que saca se
+    /// abre en la pestaña `name` cuando llega (con un `git log` o un `blame`
+    /// en un repositorio enorme, la ventana se quedaba congelada esperando).
+    fn git_view(&mut self, name: String, args: Vec<String>) {
+        let Some(repo) = self.git.repo.clone() else { return };
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            let _ = tx.send((name, git_limited(&repo, &a)));
+            ctx.request_repaint();
+        });
+        self.git.views.push(rx);
     }
 
     pub(crate) fn git_show(&self, spec: &str) -> String {
@@ -585,17 +668,8 @@ impl App {
                 let reads = ["log", "show", "diff", "status", "blame", "remote", "branch", "tag", "stash", "reflog", "shortlog", "describe", "config", "ls-files", "help", "version"];
                 let quiet = args.first().is_some_and(|a| reads.contains(&a.as_str()));
                 if quiet {
-                    let Some(repo) = self.git.repo.clone() else { return };
-                    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-                    match git(&repo, &a) {
-                        Ok(out) if out.trim().is_empty() => self.say(format!("git {}: {}", args.join(" "), tr("sin salida")), false),
-                        Ok(out) => {
-                            let name = if matches!(a[0], "diff" | "show") { format!("git {}.diff", a[0]) } else { format!("git {}", args.join(" ")) };
-                            self.open_scratch(&name, &out);
-                        }
-                        Err(e) => self.dialog = Some(Dialog::confirm(format!("git {}\n\n{e}", args.join(" ")), vec![])),
-                    }
-                    self.git_op(GitOp::Refresh);
+                    let name = if matches!(args[0].as_str(), "diff" | "show") { format!("git {}.diff", args[0]) } else { format!("git {}", args.join(" ")) };
+                    self.git_view(name, args);
                 } else {
                     let label = args.first().cloned().unwrap_or_default();
                     self.git_run(&label, vec![args]);
@@ -643,14 +717,8 @@ impl App {
                 }
             }
             GitOp::ShowCommit(h) => {
-                let Some(repo) = self.git.repo.clone() else { return };
-                match git(&repo, &["show", "--stat", "--patch", &h]) {
-                    Ok(text) => {
-                        let short: String = h.chars().take(7).collect();
-                        self.open_scratch(&format!("{short}.diff"), &text);
-                    }
-                    Err(e) => self.say(e, true),
-                }
+                let short: String = h.chars().take(7).collect();
+                self.git_view(format!("{short}.diff"), vec!["show".into(), "--stat".into(), "--patch".into(), h]);
             }
             GitOp::FileHistory(p) => {
                 let p = match p {
@@ -677,10 +745,9 @@ impl App {
                     self.say("Este fichero no está en un repositorio git", true);
                     return;
                 };
-                match git(&repo, &["blame", "--date=short", "--", &rel]) {
-                    Ok(text) => self.open_scratch(&format!("{} (blame)", rel.rsplit('/').next().unwrap_or(&rel)), &text),
-                    Err(e) => self.say(e.lines().next().unwrap_or("").to_string(), true),
-                }
+                let _ = repo;
+                let name = format!("{} (blame)", rel.rsplit('/').next().unwrap_or(&rel));
+                self.git_view(name, vec!["blame".into(), "--date=short".into(), "--".into(), rel]);
             }
             GitOp::CompareHead => {
                 let (Some(rel), Some(doc)) = (self.git_rel(), self.doc()) else {

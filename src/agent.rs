@@ -239,6 +239,11 @@ pub struct AgentState {
     /// El mapa de los agentes y si se ve en lugar de la conversación.
     pub map: crate::agentmap::AgentMap,
     pub map_view: bool,
+    /// Una conversación que se está leyendo del disco (las largas ocupan
+    /// decenas de MB: leída aquí mismo, la ventana se quedaba congelada).
+    loading: Option<(String, Receiver<(Vec<Msg>, Vec<Change>, Vec<Todo>)>)>,
+    /// Las peticiones de permiso que esperan a que se conteste la de ahora.
+    ask_queue: std::collections::VecDeque<Ask>,
     pub msgs: Vec<Msg>,
     pub session: Option<String>,
     pub input: String,
@@ -818,12 +823,12 @@ impl AgentState {
     /// Para la CLI (y lo que haya lanzado) y olvida lo que estuviera pidiendo.
     fn kill(&mut self) {
         if let Some(p) = self.proc.take() {
-            if let Some(ch) = p.child.lock().unwrap().as_mut() {
+            if let Some(ch) = p.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 crate::sys::kill_tree(ch);
             }
         }
         if let Some(slot) = self.req.take() {
-            if let Some(ch) = slot.lock().unwrap().as_mut() {
+            if let Some(ch) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 crate::sys::kill_tree(ch);
             }
         }
@@ -832,6 +837,7 @@ impl AgentState {
         self.activity.clear();
         self.rx = None;
         self.ask = None;
+        self.ask_queue.clear();
         self.running = false;
         for m in &mut self.msgs {
             m.streaming = false;
@@ -1003,10 +1009,13 @@ impl AgentState {
                             let now = std::fs::read_to_string(&path).ok()?;
                             let s = |k: &str| input[k].as_str().unwrap_or("").to_string();
                             let (new, old) = (s("new_string"), s("old_string"));
-                            if new.is_empty() || !now.contains(&new) {
+                            // Solo si no hay duda de dónde fue: el texto nuevo está una
+                            // vez y no era «cambiar todos» (si no, se desharía también
+                            // lo que ya estaba igual en otro sitio y se escribiría mal).
+                            if new.is_empty() || input["replace_all"] == true || now.matches(new.as_str()).count() != 1 {
                                 return None;
                             }
-                            Some(Some(if input["replace_all"] == true { now.replace(&new, &old) } else { now.replacen(&new, &old, 1) }))
+                            Some(Some(now.replacen(&new, &old, 1)))
                         })?
                     });
                     if let Some(before) = before {
@@ -1062,7 +1071,14 @@ impl AgentState {
                             }
                         }
                     }
-                    self.ask = Some(Ask::new(id, r));
+                    // Si ya hay una a la vista, esta espera su turno (antes la
+                    // tapaba y la primera no se contestaba nunca).
+                    let ask = Ask::new(id, r);
+                    if self.ask.is_some() {
+                        self.ask_queue.push_back(ask);
+                    } else {
+                        self.ask = Some(ask);
+                    }
                 } else {
                     self.write_line(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Cid no sabe contestar a esto"}}));
                 }
@@ -1071,6 +1087,7 @@ impl AgentState {
                 if self.ask.as_ref().is_some_and(|a| v["request_id"] == a.id.as_str()) {
                     self.ask = None;
                 }
+                self.ask_queue.retain(|a| v["request_id"] != a.id.as_str());
             }
             Some("result") => {
                 if let Some(c) = v["total_cost_usd"].as_f64() {
@@ -1156,6 +1173,30 @@ fn ask_detail(tool: &str, input: &Value) -> String {
 impl App {
     pub fn agent_tick(&mut self) {
         self.review_tick();
+        // Contestada una petición de permiso, la siguiente que esperaba.
+        if self.agent.ask.is_none() {
+            self.agent.ask = self.agent.ask_queue.pop_front();
+        }
+        // La conversación que se estaba leyendo, si ya está (y sigue siendo
+        // la que se ve). Lo que se haya escrito mientras va detrás.
+        let loaded = match &self.agent.loading {
+            Some((id, rx)) => match rx.try_recv() {
+                Ok(r) => Some((id.clone(), Some(r))),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some((id.clone(), None)),
+            },
+            None => None,
+        };
+        if let Some((id, r)) = loaded {
+            self.agent.loading = None;
+            if let (Some((mut msgs, ch, todos)), true) = (r, self.agent.session.as_deref() == Some(id.as_str())) {
+                let after: Vec<Msg> = self.agent.msgs.drain(..).skip(1).collect();
+                msgs.extend(after);
+                self.agent.msgs = msgs;
+                self.agent.changes = ch;
+                self.agent.todos = todos;
+            }
+        }
         if std::mem::take(&mut self.agent.touched) {
             self.watch.last_check = None;
         }
@@ -1477,10 +1518,16 @@ impl App {
                 (s.msgs, s.turns, s.cost)
             }
             None => {
-                let (m, ch, todos) = load_conversation(&self.root, &id);
-                self.agent.changes = ch;
-                self.agent.todos = todos;
-                (m, vec![], 0.0)
+                let (tx, rx) = channel();
+                let (root, sid, ctx) = (self.root.clone(), id.clone(), self.ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(load_conversation(&root, &sid));
+                    ctx.request_repaint();
+                });
+                self.agent.loading = Some((id.clone(), rx));
+                self.agent.changes.clear();
+                self.agent.todos.clear();
+                (vec![Msg { role: Role::Info, text: tr("Cargando la conversación…").into_owned(), streaming: false }], vec![], 0.0)
             }
         };
         let a = &mut self.agent;
@@ -1740,7 +1787,19 @@ impl App {
                     }
                 }
             }
-            let code = waiter.lock().unwrap().as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+            // Sin quedarse con el cerrojo mientras espera: si la CLI siguiera
+            // viva, pararla (que lo coge) dejaba la ventana esperando.
+            let code = loop {
+                let st = match waiter.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    Some(c) => c.try_wait(),
+                    None => break None,
+                };
+                match st {
+                    Ok(Some(s)) => break s.code(),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(_) => break None,
+                }
+            };
             std::thread::sleep(Duration::from_millis(30));
             let _ = tx.send(Ev::Done(code, errbuf.lock().unwrap().clone()));
             c2.request_repaint();

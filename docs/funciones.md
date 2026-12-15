@@ -568,8 +568,11 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Aviso si cambia en el disco**: si no hay cambios propios se recarga solo;
   si los hay, se elige entre mantener, comparar o recargar.
 - **Guardar solo** al dejar de escribir.
-- **Codificación y fin de línea** desde la línea de estado (UTF-8 / Latin-1,
-  LF / CRLF).
+- **Codificación y fin de línea** desde la línea de estado (UTF-8, Latin-1,
+  UTF-16 LE / BE; LF, CRLF o CR). Los UTF-16 con BOM se abren como texto; lo
+  que no es UTF-8 se lee como Windows-1252 (comillas tipográficas, €); un
+  UTF-8 con algún byte suelto se abre como UTF-8 y avisa. Si al guardar en
+  Latin-1 hay letras que no caben, se guarda en UTF-8 y se avisa.
 - **Visor hexadecimal** para los binarios.
 - **Imprimir** (el botón de la impresora, junto a guardar): una ventana con
   la impresora (o «Guardar como PDF»), las copias, las páginas (`1-3, 5`),
@@ -887,6 +890,8 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/gitline.rs` | Las marcas de git, el blame y los conflictos |
 | `src/tasks.rs` | Tareas, la salida y dar formato |
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
+| `src/encoding.rs` | Leer y escribir UTF-8, Latin-1 / Windows-1252 y UTF-16, y adivinar el fin de línea |
+| `src/fuzz.rs` | Las pruebas a lo bruto (solo en `cargo test`): teclas, órdenes y textos al azar |
 | `src/spell.rs` | El corrector ortográfico |
 | `src/templates.rs` | Las plantillas de los ficheros nuevos |
 | `src/cliphist.rs` | El historial de lo copiado |

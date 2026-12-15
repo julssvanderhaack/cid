@@ -5,6 +5,60 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.9.1 · 15 de diciembre de 2026
+
+### Novedades
+- **Más codificaciones**: los ficheros UTF-16 (LE y BE, con BOM) se abren
+  como texto y se guardan igual; los de Windows-1252 enseñan bien las
+  comillas tipográficas y el €; un UTF-8 con algún byte suelto se abre como
+  UTF-8 y avisa de lo que se arregló; los ficheros con solo CR (Mac antiguo)
+  se guardan con CR. Si al guardar en Latin-1 hay letras que no caben, se
+  guarda en UTF-8 y lo dice, en vez de perderlas.
+- **Pruebas a lo bruto** (`cargo test`): miles de pulsaciones, órdenes de
+  edición y textos al azar contra el editor, el modo Vim, el comparador,
+  Emmet, Markdown, CSV y los ajustes, con semillas fijas y un reductor que
+  deja el caso mínimo cuando algo falla (`CID_FUZZ=30000` para más rondas).
+- **Pruebas de humo** en `pruebas/`: `raros.py` crea ficheros difíciles
+  (binarios, enormes, rotos, en otras codificaciones…) y `humo.sh` los abre
+  uno a uno en un Cid sin pantalla y comprueba que no se cae.
+
+### Arreglos
+- Vim: `:110` no iba a la línea 110; pegar o cortar en Visual dejaba el
+  cursor fuera del texto; un `.` dentro de otro `.` podía colgar Cid; `:q!`
+  y `:wq` podían cerrar otra pestaña.
+- El comparador: «Aceptar todo» podía perder o repetir líneas y algunos
+  cambios hacían caer Cid.
+- Mover líneas al final del fichero dejaba el cursor fuera del texto.
+- Varios cursores que se pisaban no se juntaban y escribían dos veces.
+- Cerrar, cerrar las demás, mover o partir desde el menú de una pestaña
+  actuaba sobre otra si las pestañas cambiaban mientras tanto; «Cerrar» en la
+  paleta no hacía nada; «Guardar y cerrar» podía cerrar otra.
+- Cerrar una ventana con otras abiertas ya pregunta siempre si hay cambios
+  sin guardar.
+- Copias de seguridad: una copia vieja ya no pisa a una más nueva, y las de
+  ficheros grandes solo cuentan como hechas cuando terminan.
+- SSH: al subir un fichero se escribe primero aparte y se comprueba el
+  tamaño, así un corte no deja el fichero remoto a medias; los avisos de
+  cambio anteriores a la subida se ignoran.
+- Guardar ya no vacía el fichero antes de escribirlo cuando no se puede
+  hacer de golpe: si falla, deja lo que había.
+- Migrar las notas ya no pisa ficheros con el mismo nombre.
+- Claude: deshacer un Edit solo usa el atajo cuando el texto es único;
+  abrir una conversación larga ya no congela la ventana; varias peticiones de
+  permiso a la vez se ponen en cola en vez de perderse.
+- Emmet: abreviaturas enormes o muy anidadas (`div*99999`) ya no cuelgan Cid.
+- Servidor de lenguaje: renombrar y los arreglos rápidos van al fichero
+  correcto aunque haya dos con el mismo nombre, en el orden correcto, y se
+  cancelan si el fichero cambió mientras tanto.
+- Las sugerencias de la IA se cancelan de verdad al seguir escribiendo y se
+  paran al minuto.
+- `!orden` en Claude, git, el portapapeles y el depurador tienen tiempo
+  límite y límite de salida: un programa colgado o muy hablador ya no
+  congela Cid. Las vistas de git de solo lectura (log, blame, show) van en
+  segundo plano.
+- El depurador ya no se cae si no puede conectar con el adaptador.
+- Ajustes con números rotos (`NaN`, infinito) vuelven a los de siempre.
+
 ## 0.9.0 · 15 de diciembre de 2026
 
 ### Novedades

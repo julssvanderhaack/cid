@@ -65,9 +65,15 @@ pub enum Action {
     HistoryCompare(PathBuf),
     HistoryRestore(PathBuf),
     CloseTab(usize),
-    ForceClose(usize),
-    SaveAndClose(usize),
+    /// Por el id del fichero, no por su sitio: mientras se pregunta, otra
+    /// pestaña puede cerrarse o moverse y el sitio sería el de otro.
+    ForceClose(u64),
+    SaveAndClose(u64),
     CloseOthers(usize),
+    /// Lo de dentro, con el sitio que tenga ahora la pestaña de ese id (los
+    /// menús de una pestaña: mientras están abiertos las pestañas pueden
+    /// cerrarse o moverse, y el sitio de entonces sería el de otra).
+    ForTab(u64, Box<Action>),
     NextTab,
     PrevTab,
     Settings,
@@ -789,8 +795,11 @@ impl App {
                 })
             };
             match opened {
-                Ok(doc) => {
+                Ok(mut doc) => {
                     self.next_id += 1;
+                    if let Some(note) = doc.enc_note.take() {
+                        self.say(note, true);
+                    }
                     // Una pestaña «sin título» vacía y sin tocar deja su sitio.
                     let replace = self.docs.len() == 1
                         && self.docs[0].path.is_none()
@@ -911,7 +920,10 @@ impl App {
                     crate::history::record(&p, doc.buf.text());
                 }
                 let remote = doc.remote.is_some();
-                self.say(format!("Guardado en {}", crate::chrome::short_path(&p.to_string_lossy())), false);
+                match doc.enc_note.take() {
+                    Some(note) => self.say(note, true),
+                    None => self.say(format!("Guardado en {}", crate::chrome::short_path(&p.to_string_lossy())), false),
+                }
                 if remote {
                     self.remote_upload(i);
                 }
@@ -1258,15 +1270,29 @@ impl App {
                     }
                 }
             }
+            Action::ForTab(id, inner) => {
+                let Some(i) = self.docs.iter().position(|d| d.id == id) else { return };
+                let a = match *inner {
+                    Action::Activate(_) => Action::Activate(i),
+                    Action::SplitWith(_) => Action::SplitWith(i),
+                    Action::CloseTab(_) => Action::CloseTab(i),
+                    Action::CloseOthers(_) => Action::CloseOthers(i),
+                    Action::MoveTab(_, to) => Action::MoveTab(i, to),
+                    other => other,
+                };
+                self.run(a, ctx);
+            }
             Action::CloseTab(i) => {
+                // «La de ahora» (la paleta y los atajos la piden así).
+                let i = if i == usize::MAX { self.active } else { i };
                 if let Some(doc) = self.docs.get(i) {
                     if doc.dirty() {
                         self.active = i;
                         self.dialog = Some(Dialog::confirm(
                             format!("«{}» tiene cambios sin guardar.", doc.name),
                             vec![
-                                ("Guardar".into(), Action::SaveAndClose(i), true),
-                                ("No guardar".into(), Action::ForceClose(i), false),
+                                ("Guardar".into(), Action::SaveAndClose(doc.id), true),
+                                ("No guardar".into(), Action::ForceClose(doc.id), false),
                             ],
                         ));
                     } else {
@@ -1274,10 +1300,19 @@ impl App {
                     }
                 }
             }
-            Action::ForceClose(i) => self.close_doc(i),
-            Action::SaveAndClose(i) => {
-                if self.save_doc(i) {
+            Action::ForceClose(id) => {
+                if let Some(i) = self.docs.iter().position(|d| d.id == id) {
                     self.close_doc(i);
+                }
+            }
+            Action::SaveAndClose(id) => {
+                if let Some(i) = self.docs.iter().position(|d| d.id == id) {
+                    if self.save_doc(i) {
+                        // Guardar puede abrir otra pestaña (dar formato, el diálogo…): otra vez por el id.
+                        if let Some(i) = self.docs.iter().position(|d| d.id == id) {
+                            self.close_doc(i);
+                        }
+                    }
                 }
             }
             Action::CloseOthers(i) => {
@@ -1617,11 +1652,11 @@ impl App {
                 for i in 0..self.docs.len() {
                     self.save_note_doc(i);
                 }
-                // La principal deja lo que está sin guardar en la sesión; las demás preguntan.
-                // Lo rellenado en un PDF no va en la sesión: eso sí se pregunta.
-                let safe = !self.secondary && self.settings.restore_session && !self.pdf_dirty();
+                // Quedan otras ventanas: se pregunta siempre, también en la
+                // principal. Lo que dejara en la sesión no duraría: la ventana
+                // que sigue reescribe la sesión con lo suyo y borra lo demás.
                 let dirty: Vec<&str> = self.docs.iter().filter(|d| d.dirty()).map(|d| d.name.as_str()).collect();
-                if dirty.is_empty() || safe {
+                if dirty.is_empty() {
                     self.run(Action::ForceCloseWindow, ctx);
                 } else {
                     let text = if dirty.len() == 1 {
@@ -1927,8 +1962,9 @@ impl App {
             Action::ReloadDoc(id) => self.reload_doc(id),
             Action::SetEol(crlf) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
-                    if d.crlf != crlf {
+                    if d.crlf != crlf || d.cr_only {
                         d.crlf = crlf;
+                        d.cr_only = false;
                         d.buf.mark_unsaved();
                     }
                 }

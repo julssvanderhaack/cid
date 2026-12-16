@@ -3,7 +3,33 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
-## Sin publicar
+## 0.9.2 · 16 de diciembre de 2026
+
+### Novedades
+- **GitHub Copilot en el panel del agente**, con el mismo cliente que Claude:
+  respuesta en directo, razonamiento, órdenes y ficheros que toca, permisos
+  con los mismos botones, modos (Preguntar, Editar solo, Plan, Todo),
+  esfuerzo, lista de tareas, contexto usado, historial de conversaciones y
+  «Deshacer desde aquí». Habla con `copilot --acp` (el Agent Client
+  Protocol). Se elige pulsando el nombre del agente o en Ajustes → Modelos
+  de IA → Agente.
+- **OpenCode y Codex en el panel del agente**, con el mismo cliente que
+  Claude y Copilot: respuesta en directo, razonamiento, órdenes y ficheros
+  que tocan, permisos con los mismos botones, modos, modelo y esfuerzo,
+  lista de tareas, contexto usado, historial de conversaciones (retomarlas
+  incluido) y «Deshacer desde aquí». OpenCode habla por ACP (`opencode
+  acp`) y Codex por su `codex app-server` (el de su extensión de VS Code).
+  Con OpenCode, los permisos que se piden son los de su configuración (por
+  defecto no pregunta).
+- **Solo trabaja una IA a la vez**: las sugerencias al escribir las da el
+  agente elegido (Claude o Copilot; con OpenCode y Codex quedan en pausa). Al cambiar de agente se para el de antes
+  y lo que estuviera sugiriendo; con un agente de `agentes.json` quedan en
+  pausa.
+
+### Arreglos
+- Las sugerencias de la IA ya no repiten el `)` (o el `]`, la comilla…) que
+  el editor había puesto detrás del cursor: se ven enteras y, al aceptarlas,
+  lo sustituyen.
 
 ## 0.9.1 · 15 de diciembre de 2026
 

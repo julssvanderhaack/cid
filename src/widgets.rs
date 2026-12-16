@@ -62,6 +62,12 @@ pub enum Icon {
     Play,
     Hammer,
     Claude,
+    /// GitHub Copilot: una cabecita con gafas (dibujo propio, no su logo).
+    Copilot,
+    /// OpenCode: un marco con un bloque dentro (dibujo propio, no su logo).
+    OpenCode,
+    /// Codex: el indicador de una terminal, «>_», en un marco (dibujo propio).
+    Codex,
     /// Una hoja con una lupa: los agentes que consultan documentación.
     DocSearch,
     Note,
@@ -176,6 +182,28 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
                 let d = egui::vec2(a.cos(), a.sin());
                 p.line_segment([c + d * r * 0.18, c + d * r * len], egui::Stroke::new((r * 0.22).max(1.4), color));
             }
+        }
+        Icon::Copilot => {
+            // La cabeza (un rectángulo redondeado), dos gafas y la boca.
+            let st = Stroke::new((r * 0.16).max(1.4), color);
+            let head = Rect::from_min_max(at(-0.85, -0.55), at(0.85, 0.8));
+            p.rect_stroke(head, r * 0.4, st, egui::StrokeKind::Middle);
+            p.circle_filled(at(-0.36, -0.05), r * 0.26, color);
+            p.circle_filled(at(0.36, -0.05), r * 0.26, color);
+            p.line_segment([at(-0.25, 0.45), at(0.25, 0.45)], st);
+        }
+        Icon::OpenCode => {
+            // El marco y, dentro, un bloque en la mitad de abajo.
+            let st = Stroke::new((r * 0.16).max(1.4), color);
+            p.rect_stroke(Rect::from_min_max(at(-0.75, -0.85), at(0.75, 0.85)), r * 0.08, st, egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(-0.38, -0.05), at(0.38, 0.5)), 0.0, color);
+        }
+        Icon::Codex => {
+            // Un marco redondeado con «>_» dentro.
+            let st = Stroke::new((r * 0.16).max(1.4), color);
+            p.rect_stroke(Rect::from_min_max(at(-0.9, -0.75), at(0.9, 0.75)), r * 0.35, st, egui::StrokeKind::Middle);
+            p.line(vec![at(-0.5, -0.3), at(-0.12, 0.0), at(-0.5, 0.3)], st);
+            p.line_segment([at(0.08, 0.32), at(0.5, 0.32)], st);
         }
         Icon::DocSearch => {
             // La hoja (con la esquina doblada y dos renglones) y, encima, una lupa.

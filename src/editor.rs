@@ -1136,6 +1136,9 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
     // debajo, sobre un fondo que tapa lo que haya (Tab lo pone).
     if let Some((at, ox, g)) = ghost_at {
         let col = alpha(t.muted, 0.95);
+        // Lo que había detrás del cursor va dentro de lo propuesto: se tapa
+        // (con el fondo de la línea del cursor) para no verlo dos veces.
+        painter.rect_filled(Rect::from_min_max(pos2(at.x + 1.5, at.y), pos2(text_rect.right(), at.y + lh)), 0.0, mix(t.surface, t.raised, 0.55));
         let mut lines = g.split('\n');
         if let Some(first) = lines.next() {
             painter.text(pos2(at.x, at.y + lh * 0.5), Align2::LEFT_CENTER, first.replace('\t', "    "), fonts.italic.clone(), col);

@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.1-linux-x86_64.tar.gz
-cd cid-0.9.1-linux-x86_64
+tar xf cid-0.9.2-linux-x86_64.tar.gz
+cd cid-0.9.2-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -266,9 +266,9 @@ Al empezar una estructura, la lista ofrece también su **esqueleto**: escribes `
 
 ### Sugerencias de la IA
 
-Con un fichero de código abierto, el botón **IA** de la barra de abajo enciende las sugerencias de Claude: cuando paras de escribir al final de una línea, propone cómo sigue y lo ves en gris detrás del cursor. **Tab** lo pone; **Esc** o seguir escribiendo lo quita. Mientras está encendido, la IA ocupa el sitio de la lista de sugerencias (**Ctrl+Espacio** la sigue abriendo).
+Con un fichero de código abierto, el botón **IA** de la barra de abajo enciende las sugerencias del agente que tengas elegido (Claude o GitHub Copilot; con OpenCode o Codex quedan en pausa): cuando paras de escribir al final de una línea, propone cómo sigue y lo ves en gris detrás del cursor. **Tab** lo pone; **Esc** o seguir escribiendo lo quita. Mientras está encendido, la IA ocupa el sitio de la lista de sugerencias (**Ctrl+Espacio** la sigue abriendo).
 
-Usa la CLI de Claude Code con tu cuenta, con un modelo rápido (haiku), sin herramientas y sin guardar nada. El modelo se cambia en **Ajustes → Modelos de IA → Sugerencias al escribir**. Cada sugerencia es una pregunta a Claude: si no la quieres, déjalo apagado.
+Solo trabaja una IA a la vez: las da el agente elegido en el panel. Con Claude se usa su CLI con un modelo rápido (haiku); con Copilot, la suya con el modelo de tu cuenta. En los dos casos van sin herramientas y sin guardar nada. El modelo se cambia en **Ajustes → Modelos de IA → Sugerencias al escribir**. Cada sugerencia es una pregunta a la IA: si no la quieres, déjalo apagado.
 
 ### Varios cursores
 
@@ -673,6 +673,26 @@ El botón de la lista, en la cabecera del panel, cambia la conversación por el 
 - **Ficheros**: los que han leído (punto hueco) o cambiado (punto lleno, en negrita), por carpetas, con el color del agente que los tocó. El que se está leyendo o cambiando ahora se ilumina.
 
 Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic en un fichero lo abre.
+
+### GitHub Copilot
+
+Pulsando el nombre del agente, arriba del panel, se elige **GitHub Copilot** en lugar de Claude (también en **Ajustes → Modelos de IA → Agente**). Hace falta la CLI de Copilot (`copilot`), con tu sesión iniciada (`copilot login`).
+
+El panel es el mismo:
+- la respuesta llega mientras la escribe;
+- se ven las órdenes y los ficheros que toca;
+- pide permiso con los mismos botones y usa los mismos modos (Preguntar, Editar solo, Plan o Todo);
+- tiene lista de tareas, contexto usado, historial de conversaciones y «Deshacer desde aquí».
+
+Solo trabaja una IA a la vez: al elegir Copilot se para Claude, y las sugerencias al escribir pasan a darlas Copilot (y al revés).
+
+### OpenCode y Codex
+
+En la misma lista están **OpenCode** y **Codex** (la CLI de OpenAI), con el mismo panel: respuesta en directo, órdenes y ficheros que tocan, permisos, modos, modelo, esfuerzo, lista de tareas, historial y «Deshacer desde aquí». Hace falta su CLI (`opencode` o `codex`) con tu sesión iniciada (`opencode auth login`, `codex login`); si no está en el `PATH`, se indica en **Ajustes → Modelos de IA → Programa**.
+
+- **Codex** pide permiso antes de cada orden y de cada cambio (con «Preguntar siempre»), o solo para las órdenes (con «Puede editar»).
+- **OpenCode** pregunta lo que diga su propia configuración (`permission` en su `opencode.json`); por defecto no pregunta nada.
+- Con ellos no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
 
 Las **sugerencias de la IA** al escribir código están en el [capítulo del editor](#sugerencias-de-la-ia).
 

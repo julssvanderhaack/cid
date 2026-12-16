@@ -1,9 +1,10 @@
 //! Las sugerencias de la IA mientras se escribe código (el botón de la IA en
 //! la barra de abajo las enciende y las apaga). Al dejar de escribir un
-//! momento con el cursor al final de una línea, se le pasa a Claude Code
-//! (la CLI de los ajustes, con un modelo rápido, sin herramientas y sin
-//! guardar la sesión) lo de alrededor del cursor, y lo que propone se ve en
-//! gris detrás del cursor: Tab lo pone y Esc (o seguir escribiendo) lo quita.
+//! momento con el cursor al final de una línea, se le pasa al agente elegido
+//! en la barra (Claude Code o GitHub Copilot: solo trabaja una IA), sin
+//! herramientas y sin guardar la sesión, lo de alrededor del cursor, y lo
+//! que propone se ve en gris detrás del cursor: Tab lo pone y Esc (o seguir
+//! escribiendo) lo quita.
 //!
 //! Mientras están encendidas, en los ficheros de código hacen el papel de la
 //! lista de sugerencias (que sigue a mano con Ctrl+Espacio).
@@ -21,6 +22,9 @@ const BEFORE: usize = 120;
 const AFTER: usize = 40;
 /// Lo más largo que se enseña de una sugerencia (líneas).
 const MAX_LINES: usize = 12;
+/// A Copilot el código le va en la orden (no lee la entrada): como mucho
+/// esto, que la línea de órdenes tiene tope (en Windows, muy bajo).
+const COPILOT_MAX: usize = if cfg!(windows) { 6_000 } else { 60_000 };
 
 /// Lo propuesto para un sitio de un documento.
 #[derive(Clone, Debug)]
@@ -84,18 +88,35 @@ impl AiSuggest {
         self.ghost.as_ref().filter(|g| g.doc == doc.id && g.version == doc.buf.version() && g.pos == doc.caret && !doc.multi() && doc.selection().is_none())
     }
 
-    /// Pone lo propuesto en el texto (Tab). Devuelve si había algo.
+    /// Lo que se ve en gris: lo propuesto y, si no los trae él, los cierres
+    /// que ya había detrás del cursor (el editor tapa el resto de la línea).
+    pub fn display(&self, doc: &Doc) -> Option<String> {
+        let g = self.shown(doc)?;
+        let rest = rest_of_line(doc);
+        Some(if covers(&g.text, &rest) { g.text.clone() } else { format!("{}{rest}", g.text) })
+    }
+
+    /// Pone lo propuesto en el texto (Tab). Devuelve si había algo. Si ya
+    /// trae los cierres que había detrás del cursor (el `)` que puso el
+    /// editor al abrir), los sustituye: si no, quedaban repetidos.
     pub fn accept(&mut self, doc: &mut Doc) -> bool {
         let Some(g) = self.shown(doc).cloned() else { return false };
         self.ghost = None;
+        let rest = rest_of_line(doc);
         doc.buf.break_group();
-        doc.insert_text(&g.text);
+        if covers(&g.text, &rest) {
+            let (start, end) = (doc.caret, doc.caret + rest.chars().count());
+            doc.replace_range(start, end, &g.text);
+        } else {
+            doc.insert_text(&g.text);
+        }
         doc.buf.break_group();
         true
     }
 
     /// Cada fotograma: pregunta cuando toca y recoge la respuesta.
-    pub fn tick(&mut self, doc: Option<&Doc>, cli: &str, model: &str, root: &std::path::Path, syntax: &str, ctx: &egui::Context) {
+    /// `copilot`: las pide a GitHub Copilot; si no, a Claude Code.
+    pub fn tick(&mut self, doc: Option<&Doc>, copilot: bool, cli: &str, model: &str, root: &std::path::Path, syntax: &str, ctx: &egui::Context) {
         if let Some(p) = &self.pending {
             match p.rx.try_recv() {
                 Ok(r) => {
@@ -132,15 +153,35 @@ impl AiSuggest {
         if !at_line_end(doc) || doc.multi() || doc.selection().is_some() {
             return;
         }
-        let prompt = prompt(doc, syntax);
-        let Some(cli) = crate::agent::find_cli(cli) else {
-            self.error = Some(crate::i18n::tr("No se encuentra Claude Code").into_owned());
+        let found = if copilot { crate::agent::find_copilot_cli(cli) } else { crate::agent::find_cli(cli) };
+        let Some(cli) = found else {
+            self.error = Some(crate::i18n::tr(if copilot { "No se encuentra GitHub Copilot CLI" } else { "No se encuentra Claude Code" }).into_owned());
             return;
         };
         let mut cmd = crate::sys::command(&cli);
-        cmd.args(["-p", "--output-format", "text", "--tools", "", "--no-session-persistence"]);
-        cmd.args(["--model", if model.trim().is_empty() { "haiku" } else { model.trim() }]);
-        cmd.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // La sesión de Copilot que deja la pregunta (se borra al acabar).
+        let mut session_dir = None;
+        let prompt = if copilot {
+            let p = prompt(doc, syntax, COPILOT_MAX);
+            // Sin herramientas, sin sus instrucciones del proyecto y fuera
+            // de él (en una carpeta aparte): solo contesta.
+            let id = crate::agent::new_uuid();
+            cmd.arg("-p").arg(&p).args(["--silent", "--stream", "off", "--available-tools", "--no-custom-instructions", "--no-ask-user", "--session-id", &id]);
+            if !model.trim().is_empty() {
+                cmd.args(["--model", model.trim()]);
+            }
+            let dir = std::env::temp_dir().join("cid-copilot");
+            let _ = std::fs::create_dir_all(&dir);
+            cmd.current_dir(&dir).stdin(Stdio::null());
+            session_dir = crate::sys::home().map(|h| std::env::var_os("COPILOT_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| h.join(".copilot")).join("session-state").join(&id));
+            None
+        } else {
+            cmd.args(["-p", "--output-format", "text", "--tools", "", "--no-session-persistence"]);
+            cmd.args(["--model", if model.trim().is_empty() { "haiku" } else { model.trim() }]);
+            cmd.current_dir(root).stdin(Stdio::piped());
+            Some(prompt(doc, syntax, usize::MAX))
+        };
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let (tx, rx) = channel();
         let c2 = ctx.clone();
         let line_before = {
@@ -152,7 +193,7 @@ impl AiSuggest {
         std::thread::spawn(move || {
             let r = (|| {
                 let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-                if let Some(mut si) = child.stdin.take() {
+                if let (Some(mut si), Some(prompt)) = (child.stdin.take(), prompt) {
                     let _ = si.write_all(prompt.as_bytes());
                 }
                 // La salida, leída aparte (si no, una salida larga la bloquearía).
@@ -187,12 +228,61 @@ impl AiSuggest {
                 }
                 Ok(clean(&String::from_utf8_lossy(&out), &line_before))
             })();
+            if let Some(d) = session_dir {
+                // Que no llene el historial de Copilot (aparte de esperar a
+                // que lo acabe de escribir).
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = std::fs::remove_dir_all(d);
+            }
             let _ = tx.send(r);
             c2.request_repaint();
         });
         // (la de antes, si la había, se para al soltarla aquí)
         self.pending = Some(Pending { doc: doc.id, version: doc.buf.version(), pos: doc.caret, rx, cancel });
     }
+}
+
+/// Lo que hay detrás del cursor en su línea (si se pregunta, solo cierres:
+/// ver `at_line_end`).
+fn rest_of_line(doc: &Doc) -> String {
+    let (line, col) = doc.buf.line_col(doc.caret);
+    doc.buf.line_text(line).chars().skip(col).collect::<String>().trim_end_matches(['\n', '\r']).to_string()
+}
+
+/// La sugerencia ya cierra lo que cierra `rest`: los paréntesis que deja sin
+/// abrir son justo esos, cada comilla va un número impar de veces y lo demás
+/// (`;`, `,`) también lo lleva.
+fn covers(text: &str, rest: &str) -> bool {
+    let need: Vec<char> = rest.chars().filter(|c| !c.is_whitespace()).collect();
+    if need.is_empty() {
+        return false;
+    }
+    let mut stack: Vec<char> = Vec::new();
+    let mut unmatched: Vec<char> = Vec::new();
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => stack.push(c),
+            ')' | ']' | '}' => {
+                let open = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if stack.last() == Some(&open) {
+                    stack.pop();
+                } else {
+                    unmatched.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    let brackets: Vec<char> = need.iter().copied().filter(|c| matches!(c, ')' | ']' | '}')).collect();
+    brackets == unmatched && need.iter().all(|c| match c {
+        ')' | ']' | '}' => true,
+        '"' | '\'' => text.matches(*c).count() % 2 == 1,
+        _ => text.contains(*c),
+    })
 }
 
 /// El cursor está al final de la línea (o solo le siguen cierres: `)`, `]`…);
@@ -205,12 +295,32 @@ fn at_line_end(doc: &Doc) -> bool {
     (line > 0 || !before.trim().is_empty()) && rest.chars().all(|c| c.is_whitespace() || matches!(c, ')' | ']' | '}' | ';' | ',' | '"' | '\''))
 }
 
-fn prompt(doc: &Doc, syntax: &str) -> String {
+/// Lo que se le pregunta: como mucho `max` bytes de código (lo de antes del
+/// cursor pesa más que lo de después).
+fn prompt(doc: &Doc, syntax: &str, max: usize) -> String {
     let (line, _) = doc.buf.line_col(doc.caret);
     let first = line.saturating_sub(BEFORE);
     let last = (line + AFTER).min(doc.buf.len_lines().saturating_sub(1));
-    let before = doc.buf.slice(doc.buf.line_start(first), doc.caret);
-    let after = doc.buf.slice(doc.caret, doc.buf.line_end(last));
+    let mut before = doc.buf.slice(doc.buf.line_start(first), doc.caret);
+    let mut after = doc.buf.slice(doc.caret, doc.buf.line_end(last));
+    if before.len() + after.len() > max {
+        let keep_after = (max / 4).min(after.len());
+        let keep_before = max - keep_after;
+        if before.len() > keep_before {
+            let mut cut = before.len() - keep_before;
+            while !before.is_char_boundary(cut) {
+                cut += 1;
+            }
+            before = before[cut..].to_string();
+        }
+        if after.len() > keep_after {
+            let mut cut = keep_after;
+            while !after.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            after.truncate(cut);
+        }
+    }
     let name = doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| doc.name.clone());
     format!(
         "Eres el autocompletado de un editor de código. Fichero: {name} ({syntax}).\n\
@@ -257,6 +367,19 @@ fn clean(raw: &str, line_before: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cierres_que_ya_estan() {
+        // println!(|) y propone «"{}", total);»: el `)` ya va en ella.
+        assert!(covers("\"{}\", total);", ")"));
+        // bar(|) y propone «foo(a)»: el `)` de bar falta.
+        assert!(!covers("foo(a)", ")"));
+        assert!(covers("a[0]);", ");"));
+        assert!(!covers("x + 1", ""));
+        // "|" y propone «hola"»: la comilla va en ella.
+        assert!(covers("hola\"", "\""));
+        assert!(!covers("hola", "\""));
+    }
 
     #[test]
     fn limpiar_la_respuesta() {

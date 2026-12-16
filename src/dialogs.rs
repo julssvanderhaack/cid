@@ -946,7 +946,7 @@ impl App {
                     2 => {
                         label(ui, y, "Panel de agentes");
                         let st = &mut self.settings;
-                        changed |= check(ui, &mut y, "agent", "Mostrar el botón de Claude en la barra de abajo", &mut st.agent_panel);
+                        changed |= check(ui, &mut y, "agent", "Mostrar el botón del agente en la barra de abajo", &mut st.agent_panel);
                         y += 6.0;
                         self.ai_settings(ui, &mut y, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
                     }
@@ -1436,9 +1436,13 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (1, "Al salir", "Preguntar si se confía en una carpeta antes de arrancar sus herramientas"),
     (1, "La terminal se abre", "La terminal se abre"),
     (2, "Panel de agentes", "Panel de agentes"),
-    (2, "Panel de agentes", "Mostrar el botón de Claude en la barra de abajo"),
+    (2, "Panel de agentes", "Mostrar el botón del agente en la barra de abajo"),
+    (2, "Agente", "Agente"),
+    (2, "Agente", "GitHub Copilot"),
+    (2, "Agente", "OpenCode"),
+    (2, "Agente", "Codex"),
     (2, "Modelo", "Modelo"),
-    (2, "Permisos de Claude", "Permisos de Claude"),
+    (2, "Permisos del agente", "Permisos del agente"),
     (2, "Contexto", "Contexto"),
     (2, "Contexto", "Decirle qué fichero y líneas tienes abiertos"),
     (2, "Última instrucción", "Última instrucción"),

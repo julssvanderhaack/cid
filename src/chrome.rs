@@ -165,9 +165,11 @@ impl App {
         })
     }
 
-    /// Las sugerencias de la IA están encendidas para lo que se ve.
+    /// Las sugerencias de la IA están encendidas para lo que se ve. Las da
+    /// el agente elegido (Claude o Copilot: solo trabaja una IA); con otro
+    /// de `agentes.json`, que no sabe, quedan en pausa.
     pub fn ai_on(&self) -> bool {
-        self.settings.ai_suggest && self.is_ai_code()
+        self.settings.ai_suggest && self.is_ai_code() && self.agent.suggests()
     }
 
     /// Lo que se ve tiene por dónde navegar: código, una nota (sus títulos) o
@@ -1952,10 +1954,15 @@ impl App {
             }
             if self.ai_on() {
                 let syntax = self.syn.name(self.docs[self.active].syn.syntax).to_string();
-                let (cli, model) = (self.settings.agent_cli.clone(), self.settings.ai_suggest_model.clone());
-                self.ai.tick(Some(&self.docs[self.active]), &cli, &model, &self.root, &syntax, &ctx);
+                let copilot = self.agent.is_copilot();
+                let (cli, model) = if copilot {
+                    (self.settings.copilot_cli.clone(), self.settings.copilot_suggest_model.clone())
+                } else {
+                    (self.settings.agent_cli.clone(), self.settings.ai_suggest_model.clone())
+                };
+                self.ai.tick(Some(&self.docs[self.active]), copilot, &cli, &model, &self.root, &syntax, &ctx);
             }
-            let ghost = if self.ai_on() && editor_keys { self.ai.shown(&self.docs[self.active]).map(|g| g.text.clone()) } else { None };
+            let ghost = if self.ai_on() && editor_keys { self.ai.display(&self.docs[self.active]) } else { None };
             { let _t = crate::prof::t("refresh_search"); self.refresh_search(); }
             let show_matches = self.search_active();
             let hints = self.eol_hints();
@@ -2699,7 +2706,9 @@ impl App {
             }
         }
         if let Some(ax) = ai_at {
-            let on = self.settings.ai_suggest;
+            // Con OpenCode, Codex o uno de agentes.json no hay sugerencias (en pausa).
+            let paused = !self.agent.suggests();
+            let on = self.settings.ai_suggest && !paused;
             let label = tr("IA");
             let isz = s * 1.2;
             let w = text_w(&p, &label, ui_bold(s * 0.9)) + isz + 22.0;
@@ -2709,7 +2718,8 @@ impl App {
             if on || resp.hovered() {
                 p.rect_filled(r, 4.0, alpha(col, if resp.hovered() { 0.28 } else { 0.18 }));
             }
-            draw_icon(&p, Rect::from_center_size(pos2(r.left() + 7.0 + isz * 0.5, y), vec2(isz, isz)), Icon::Claude, col, col);
+            let icon = if self.agent.suggests() { self.agent.icon() } else { Icon::Claude };
+            draw_icon(&p, Rect::from_center_size(pos2(r.left() + 7.0 + isz * 0.5, y), vec2(isz, isz)), icon, col, col);
             p.text(pos2(r.left() + 11.0 + isz, y), Align2::LEFT_CENTER, &label, ui_bold(s * 0.9), col);
             if on && self.ai.busy() {
                 // Pensando: un punto que late.
@@ -2721,8 +2731,9 @@ impl App {
                 self.actions.push(Action::ToggleAiSuggest);
             }
             let tip = match (&self.ai.error, on) {
-                (Some(e), true) => format!("{} · {e}", tr("Sugerencias de la IA")),
-                (_, true) => tr("Sugerencias de la IA: encendidas (Tab pone lo propuesto)").into_owned(),
+                _ if paused && self.settings.ai_suggest => tr(&format!("Sugerencias de la IA: en pausa ({} no sugiere; las dan Claude o GitHub Copilot)", self.agent.name())).into_owned(),
+                (Some(e), true) => format!("{} ({}) · {e}", tr("Sugerencias de la IA"), self.agent.name()),
+                (_, true) => format!("{} · {}", tr("Sugerencias de la IA: encendidas (Tab pone lo propuesto)"), self.agent.name()),
                 _ => tr("Sugerencias de la IA: apagadas").into_owned(),
             };
             resp.on_hover_text(tip);
@@ -2743,7 +2754,7 @@ impl App {
             if self.agent.running {
                 p.circle_filled(pos2(r.right() - 4.0, r.top() + 4.0), 3.0, t.warn);
             }
-            let claude = self.agent.other().is_none();
+            let claude = self.agent.is_claude();
             if resp.clicked() {
                 self.actions.push(Action::ToggleAgent);
             }

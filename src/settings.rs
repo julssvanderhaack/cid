@@ -47,6 +47,17 @@ pub struct Settings {
     /// y el modelo con el que se piden («haiku» si está vacío).
     pub ai_suggest: bool,
     pub ai_suggest_model: String,
+    /// GitHub Copilot: su CLI (vacío: la del `PATH`), el modelo de la
+    /// conversación y el de las sugerencias al escribir (vacío: el de la cuenta).
+    pub copilot_cli: String,
+    pub copilot_model: String,
+    pub copilot_suggest_model: String,
+    /// OpenCode y Codex: su CLI (vacío: la del `PATH`) y el modelo de la
+    /// conversación (vacío: el que tengan configurado).
+    pub opencode_cli: String,
+    pub opencode_model: String,
+    pub codex_cli: String,
+    pub codex_model: String,
     /// Cerrar solos los paréntesis, corchetes, llaves y comillas.
     pub auto_pairs: bool,
     /// Quitar los espacios del final de las líneas al guardar.
@@ -117,7 +128,10 @@ pub struct Settings {
     pub agent_context: bool,
     pub agent_cli: String,
     pub agent_width: f32,
-    /// El agente de la barra: «» Claude; si no, el id de uno de agentes.json.
+    /// El agente de la barra: «» Claude, «copilot» GitHub Copilot,
+    /// «opencode» OpenCode, «codex» Codex; si no, el
+    /// id de uno de agentes.json. Solo trabaja uno: el elegido es también el
+    /// que da las sugerencias al escribir.
     pub agent_active: String,
     /// Las conexiones remotas (ssh).
     pub remotes: Vec<crate::remote::RemoteConn>,
@@ -250,6 +264,13 @@ impl Default for Settings {
             suggest_words: true,
             ai_suggest: false,
             ai_suggest_model: "haiku".into(),
+            copilot_cli: String::new(),
+            copilot_model: String::new(),
+            copilot_suggest_model: String::new(),
+            opencode_cli: String::new(),
+            opencode_model: String::new(),
+            codex_cli: String::new(),
+            codex_model: String::new(),
             logo_style: "both".into(),
             window_buttons: "gnome_caja".into(),
             win_buttons: String::new(),

@@ -27,6 +27,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// El color de Claude.
 pub const CLAUDE: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57);
+/// El azul de GitHub Copilot.
+pub const COPILOT: Color32 = Color32::from_rgb(0x58, 0xa6, 0xff);
+/// El id de GitHub Copilot en `agent_active` (en `agentes.json` no vale).
+pub const COPILOT_ID: &str = "copilot";
+/// OpenCode (su color, el melocotón de su tema) y su id.
+pub const OPENCODE: Color32 = Color32::from_rgb(0xfa, 0xb2, 0x83);
+pub const OPENCODE_ID: &str = "opencode";
+/// Codex (el verde de OpenAI) y su id.
+pub const CODEX: Color32 = Color32::from_rgb(0x10, 0xa3, 0x7f);
+pub const CODEX_ID: &str = "codex";
+/// Los agentes de programar con su CLI además de Claude: (id, nombre, lo
+/// que se ve al elegirlo). Sus ids no valen en `agentes.json`.
+pub const CLIS: &[(&str, &str, &str)] = &[
+    (COPILOT_ID, "GitHub Copilot", "GitHub Copilot CLI, en la carpeta del proyecto"),
+    (OPENCODE_ID, "OpenCode", "OpenCode, en la carpeta del proyecto"),
+    (CODEX_ID, "Codex", "Codex CLI de OpenAI, en la carpeta del proyecto"),
+];
+
+mod acp;
+mod codex;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Role {
@@ -217,6 +237,19 @@ struct Proc {
     child: Arc<Mutex<Option<Child>>>,
     stdin: ChildStdin,
     pub(crate) key: Key,
+    /// Cómo se le habla.
+    proto: Proto,
+}
+
+/// El idioma de cada CLI.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Proto {
+    /// El stream-json de Claude Code.
+    Claude,
+    /// El Agent Client Protocol (Copilot y OpenCode, ver `acp.rs`).
+    Acp,
+    /// El app-server de Codex (ver `codex.rs`).
+    Codex,
 }
 
 /// Una pregunta aparte (`/btw`): se contesta con una copia de la
@@ -349,6 +382,10 @@ pub struct AgentState {
     pub(crate) shell_rx: Option<Receiver<(String, String)>>,
     /// La última instrucción, fija arriba, se ve entera (se ha pulsado «Mostrar más»).
     pub(crate) pin_open: bool,
+    /// La conversación con la CLI de Copilot u OpenCode (ver `acp.rs`).
+    pub(crate) acp: acp::Acp,
+    /// La conversación con Codex (ver `codex.rs`).
+    pub(crate) codex: codex::Codex,
 }
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
@@ -393,7 +430,7 @@ fn btw_question(text: &str) -> Option<String> {
 }
 
 /// Un UUID v4 para los mensajes (la CLI los devuelve con ese mismo).
-fn new_uuid() -> String {
+pub(crate) fn new_uuid() -> String {
     use std::hash::{BuildHasher, Hasher};
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut words = [0u64; 2];
@@ -447,6 +484,39 @@ pub fn find_cli(setting: &str) -> Option<PathBuf> {
         }
     }
     best.map(|b| b.1)
+}
+
+/// El programa de GitHub Copilot: el de Ajustes; si no, `copilot` del
+/// `PATH` o el instalado en la carpeta del usuario.
+pub fn find_copilot_cli(setting: &str) -> Option<PathBuf> {
+    find_agent_cli("copilot", setting)
+}
+
+/// El programa de un agente (`copilot`, `opencode`, `codex`): el de
+/// Ajustes; si no, el del `PATH` o el instalado en la carpeta del usuario
+/// (`~/.local/bin`, `~/.<nombre>/bin`, los de npm).
+pub fn find_agent_cli(name: &str, setting: &str) -> Option<PathBuf> {
+    let s = setting.trim();
+    if !s.is_empty() {
+        let s = crate::dialogs::expand_home(s);
+        return Some(crate::sys::which(&s).unwrap_or_else(|| PathBuf::from(s)));
+    }
+    if let Some(p) = crate::sys::which(name) {
+        return Some(p);
+    }
+    let home = crate::sys::home()?;
+    let mut places = Vec::new();
+    for exe in if cfg!(windows) { vec![format!("{name}.cmd"), format!("{name}.exe")] } else { vec![name.to_string()] } {
+        places.push(home.join(".local").join("bin").join(&exe));
+        places.push(home.join(format!(".{name}")).join("bin").join(&exe));
+        places.push(home.join(".npm-global").join("bin").join(&exe));
+        if cfg!(windows) {
+            if let Some(a) = std::env::var_os("APPDATA") {
+                places.push(PathBuf::from(a).join("npm").join(&exe));
+            }
+        }
+    }
+    places.into_iter().find(|p| p.is_file())
 }
 
 /// El texto de un mensaje de usuario guardado (sin los resultados de herramientas).
@@ -726,21 +796,90 @@ impl AgentState {
         self.defs.iter().find(|d| d.id == self.cur)
     }
 
+    /// La conversación es con Claude Code.
+    pub fn is_claude(&self) -> bool {
+        self.cur.is_empty()
+    }
+
+    /// La conversación es con GitHub Copilot.
+    pub fn is_copilot(&self) -> bool {
+        self.cur == COPILOT_ID
+    }
+
+    /// La conversación es con OpenCode.
+    pub fn is_opencode(&self) -> bool {
+        self.cur == OPENCODE_ID
+    }
+
+    /// La conversación es con Codex.
+    pub fn is_codex(&self) -> bool {
+        self.cur == CODEX_ID
+    }
+
+    /// Se le habla por el Agent Client Protocol (Copilot u OpenCode).
+    pub fn is_acp(&self) -> bool {
+        self.is_copilot() || self.is_opencode()
+    }
+
+    /// Es un agente de programar con su CLI (Claude, Copilot, OpenCode o
+    /// Codex): trabaja en el proyecto y pide permisos. Los de
+    /// `agentes.json` solo contestan.
+    pub fn is_cli(&self) -> bool {
+        self.is_claude() || CLIS.iter().any(|c| c.0 == self.cur)
+    }
+
+    /// Da las sugerencias al escribir (Claude o Copilot: OpenCode y Codex
+    /// arrancan un agente entero para cada una, demasiado lentos para eso).
+    pub fn suggests(&self) -> bool {
+        self.is_claude() || self.is_copilot()
+    }
+
+    /// Los modelos que se sabe que ofrece el agente de ahora: (id, nombre, descripción).
+    pub fn cli_models(&self) -> &[(String, String, String)] {
+        if self.is_codex() {
+            &self.codex.models
+        } else if self.is_acp() {
+            &self.acp.models
+        } else {
+            &self.models
+        }
+    }
+
     /// El nombre, el color y el icono del agente de ahora.
     pub fn name(&self) -> String {
+        if let Some(c) = CLIS.iter().find(|c| c.0 == self.cur) {
+            return c.1.to_string();
+        }
         self.other().map(|d| d.nombre.clone()).unwrap_or_else(|| "Claude".to_string())
     }
 
     pub fn color(&self) -> Color32 {
-        self.other().map(|d| d.color).unwrap_or(CLAUDE)
+        match self.cur.as_str() {
+            COPILOT_ID => COPILOT,
+            OPENCODE_ID => OPENCODE,
+            CODEX_ID => CODEX,
+            _ => self.other().map(|d| d.color).unwrap_or(CLAUDE),
+        }
     }
 
     pub fn icon(&self) -> crate::widgets::Icon {
-        if self.other().is_some() {
-            crate::widgets::Icon::DocSearch
-        } else {
-            crate::widgets::Icon::Claude
+        match self.cur.as_str() {
+            COPILOT_ID => crate::widgets::Icon::Copilot,
+            OPENCODE_ID => crate::widgets::Icon::OpenCode,
+            CODEX_ID => crate::widgets::Icon::Codex,
+            _ if self.other().is_some() => crate::widgets::Icon::DocSearch,
+            _ => crate::widgets::Icon::Claude,
         }
+    }
+
+    /// Habla con la CLI de Copilot u OpenCode.
+    fn acp_live(&self) -> bool {
+        self.proc.as_ref().is_some_and(|p| p.proto == Proto::Acp)
+    }
+
+    /// Habla con Codex.
+    fn codex_live(&self) -> bool {
+        self.proc.as_ref().is_some_and(|p| p.proto == Proto::Codex)
     }
 
     /// Lee (otra vez) `agentes.json`.
@@ -770,6 +909,14 @@ impl AgentState {
 
     fn answer(&mut self, act: AskAct) {
         let Some(mut ask) = self.ask.take() else { return };
+        if self.acp_live() {
+            self.acp_answer(ask, act);
+            return;
+        }
+        if self.codex_live() {
+            self.codex_answer(ask, act);
+            return;
+        }
         match act {
             AskAct::Allow | AskAct::Always => {
                 let mut r = json!({"behavior": "allow", "updatedInput": ask.input});
@@ -805,6 +952,14 @@ impl AgentState {
     /// No al plan, con lo que hay que cambiar (Claude sigue planeando).
     pub fn plan_answer(&mut self, text: &str) {
         let Some(ask) = self.ask.take() else { return };
+        if self.acp_live() {
+            self.acp_plan_answer(ask, text);
+            return;
+        }
+        if self.codex_live() {
+            self.codex_plan_answer(ask, text);
+            return;
+        }
         self.respond(&ask.id, json!({"behavior": "deny", "message": format!("El usuario quiere cambios en el plan antes de empezar: {text}")}));
         self.msgs.push(Msg { role: Role::User, text: format!("{} {text}", tr("Cambios en el plan:")), streaming: false });
     }
@@ -813,6 +968,16 @@ impl AgentState {
     /// lo aceptado), `None` lo rechaza. `note` queda en la conversación.
     pub fn review_answer(&mut self, input: Option<Value>, note: String) {
         let Some(ask) = self.ask.take() else { return };
+        if self.acp_live() || self.codex_live() {
+            let act = if input.is_some() { AskAct::Allow } else { AskAct::Deny };
+            if self.acp_live() {
+                self.acp_answer(ask, act);
+            } else {
+                self.codex_answer(ask, act);
+            }
+            self.msgs.push(Msg { role: Role::Info, text: note, streaming: false });
+            return;
+        }
         match input {
             Some(input) => self.respond(&ask.id, json!({"behavior": "allow", "updatedInput": input})),
             None => self.respond(&ask.id, json!({"behavior": "deny", "message": "El usuario ha revisado el cambio en Cid y lo ha rechazado."})),
@@ -838,6 +1003,8 @@ impl AgentState {
         self.rx = None;
         self.ask = None;
         self.ask_queue.clear();
+        self.acp.reset();
+        self.codex.reset();
         self.running = false;
         for m in &mut self.msgs {
             m.streaming = false;
@@ -883,6 +1050,13 @@ impl AgentState {
     }
 
     fn handle(&mut self, v: &Value) {
+        // Copilot y OpenCode hablan otro idioma (ACP), y Codex el suyo.
+        match self.proc.as_ref().map(|p| p.proto) {
+            Some(Proto::Codex) => return self.handle_codex(v),
+            Some(Proto::Acp) => return self.handle_acp(v),
+            _ if v.get("jsonrpc").is_some() => return self.handle_acp(v),
+            _ => {}
+        }
         self.map.on_event(v);
         match v["type"].as_str() {
             Some("system") if v["subtype"] == "init" => {
@@ -1201,11 +1375,12 @@ impl App {
             self.watch.last_check = None;
         }
         // El agente elegido (en Ajustes, que comparten las ventanas): si ya
-        // no está en agentes.json, Claude.
+        // no está en agentes.json (ni es Copilot, OpenCode o Codex), Claude.
         if !self.agent.defs_read && (self.agent.open || !self.settings.agent_active.is_empty()) {
             self.agent.read_defs();
         }
-        let want = if self.agent.defs.iter().any(|d| d.id == self.settings.agent_active) { self.settings.agent_active.clone() } else { String::new() };
+        let active = &self.settings.agent_active;
+        let want = if CLIS.iter().any(|c| c.0 == active) || self.agent.defs.iter().any(|d| d.id == *active) { active.clone() } else { String::new() };
         if want != self.agent.cur {
             self.switch_agent(&want);
         }
@@ -1290,11 +1465,16 @@ impl App {
     pub fn refresh_history(&mut self) {
         let root = self.root.clone();
         let other = self.agent.other().map(|d| d.id.clone());
+        let cur = self.agent.cur.clone();
+        let (oc_cli, cx_cli) = (self.settings.opencode_cli.clone(), self.settings.codex_cli.clone());
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(match other {
-                Some(id) => crate::agents::list(&id, &root),
-                None => list_history(&root),
+            let _ = tx.send(match (other, cur.as_str()) {
+                (Some(id), _) => crate::agents::list(&id, &root),
+                (None, COPILOT_ID) => acp::list_history(&root),
+                (None, OPENCODE_ID) => acp::list_opencode_history(&oc_cli, &root),
+                (None, CODEX_ID) => codex::list_history(&cx_cli, &root),
+                _ => list_history(&root),
             });
         });
         self.agent.history_rx = Some(rx);
@@ -1303,7 +1483,11 @@ impl App {
     /// Pasa la barra a otro agente («» Claude): lo que estuviera haciendo se
     /// para, y su conversación se guarda para cuando se vuelva a él.
     fn switch_agent(&mut self, to: &str) {
+        // Solo trabaja una IA: el agente de antes se para, y con él lo que
+        // estuviera sugiriendo al escribir (ahora sugiere el nuevo).
         self.stop_agent();
+        self.ai.clear();
+        self.ai.error = None;
         let a = &mut self.agent;
         let old = Stash {
             msgs: std::mem::take(&mut a.msgs),
@@ -1329,6 +1513,13 @@ impl App {
         a.md.clear();
         a.sel.clear();
         a.keys = false;
+        // Lo que contó el agente de antes (sus órdenes «/», su modelo, su contexto).
+        a.slash.clear();
+        a.comp_cache = None;
+        a.model_seen.clear();
+        a.ctx_used = 0;
+        a.ctx_max = 0;
+        a.ctx_pct = 0.0;
         a.focus_input = a.open;
         if a.open && (a.history_view || a.history.is_empty()) {
             self.refresh_history();
@@ -1339,7 +1530,12 @@ impl App {
     pub fn pick_agent(&mut self) {
         self.agent.read_defs();
         let mark = |on: bool| if on { "• " } else { "" };
-        let mut items: Vec<(String, Action)> = vec![(format!("{}Claude\t{}", mark(self.agent.cur.is_empty()), tr("Claude Code, en la carpeta del proyecto")), Action::SetAgent(String::new()))];
+        let mut items: Vec<(String, Action)> = vec![
+            (format!("{}Claude\t{}", mark(self.agent.is_claude()), tr("Claude Code, en la carpeta del proyecto")), Action::SetAgent(String::new())),
+        ];
+        for (id, name, desc) in CLIS {
+            items.push((format!("{}{name}\t{}", mark(self.agent.cur == *id), tr(desc)), Action::SetAgent(id.to_string())));
+        }
         for d in &self.agent.defs {
             let desc = if d.descripcion.is_empty() { d.url.clone() } else { d.descripcion.clone() };
             items.push((format!("{}{}\t{desc}", mark(self.agent.cur == d.id), d.nombre), Action::SetAgent(d.id.clone())));
@@ -1474,6 +1670,21 @@ impl App {
     }
 
     pub fn pick_agent_model(&mut self) {
+        if self.agent.is_cli() && !self.agent.is_claude() {
+            // Los que ofrece la cuenta (los dice el agente al abrir la sesión).
+            let name = self.agent.name();
+            let cur = self.agent_model_mut().clone();
+            let mut items: Vec<(String, Action)> = vec![(format!("{}{}\t", if cur.is_empty() { "• " } else { "" }, tr(&format!("El de {name} por defecto"))), Action::SetAgentModel(String::new()))];
+            for (id, mname, desc) in self.agent.cli_models() {
+                let mark = if *id == cur { "• " } else { "" };
+                items.push((format!("{mark}{}\t{desc}", if mname.is_empty() { id } else { mname }), Action::SetAgentModel(id.clone())));
+            }
+            if self.agent.cli_models().is_empty() {
+                self.say(tr(&format!("Los modelos de tu cuenta se ven al empezar una conversación con {name}")).into_owned(), false);
+            }
+            self.dialog = Some(crate::dialogs::Dialog::picker_raw(&tr(&format!("Modelo de {name}")), items));
+            return;
+        }
         if self.agent.models.is_empty() {
             self.agent.models = load_models();
         }
@@ -1517,6 +1728,18 @@ impl App {
                 let s = crate::agents::load_conv(&d.id, &id).unwrap_or_default();
                 (s.msgs, s.turns, s.cost)
             }
+            // Copilot, OpenCode y Codex la cuentan ellos al retomarla (ver
+            // `acp.rs` y `codex.rs`).
+            None if self.agent.is_acp() || self.agent.is_codex() => {
+                self.agent.changes.clear();
+                self.agent.todos.clear();
+                if self.agent.is_codex() {
+                    self.agent.codex.show_replay = true;
+                } else {
+                    self.agent.acp.show_replay = true;
+                }
+                (vec![Msg { role: Role::Info, text: tr("Cargando la conversación…").into_owned(), streaming: false }], vec![], 0.0)
+            }
             None => {
                 let (tx, rx) = channel();
                 let (root, sid, ctx) = (self.root.clone(), id.clone(), self.ctx.clone());
@@ -1550,6 +1773,10 @@ impl App {
         a.cost = cost;
         a.history_view = false;
         a.focus_input = true;
+        if a.acp.show_replay || a.codex.show_replay {
+            let (key, ctx) = (self.agent_key(), self.ctx.clone());
+            self.start_agent(&key, &ctx);
+        }
     }
 
     /// Para lo que esté haciendo (y la CLI: la siguiente vez se retoma la
@@ -1730,11 +1957,43 @@ impl App {
 
     /// Lanza la CLI, que se queda leyendo mensajes por su entrada.
     fn start_agent(&mut self, key: &Key, ctx: &egui::Context) -> bool {
-        let Some(cli) = find_cli(&key.2) else {
-            self.agent.msgs.push(Msg { role: Role::Error, text: tr("No se encuentra Claude Code: instálalo (o la extensión de VS Code) o indica el programa en Ajustes → Modelos de IA").into_owned(), streaming: false });
+        let copilot = self.agent.is_copilot();
+        let cur = self.agent.cur.clone();
+        let cli = if self.agent.is_claude() { find_cli(&key.2) } else { find_agent_cli(&cur, &key.2) };
+        let Some(cli) = cli else {
+            let e = match cur.as_str() {
+                COPILOT_ID => tr("No se encuentra GitHub Copilot CLI: instálalo («copilot») o indica el programa en Ajustes → Modelos de IA"),
+                OPENCODE_ID => tr("No se encuentra OpenCode: instálalo («opencode») o indica el programa en Ajustes → Modelos de IA"),
+                CODEX_ID => tr("No se encuentra Codex: instálalo («codex») o indica el programa en Ajustes → Modelos de IA"),
+                _ => tr("No se encuentra Claude Code: instálalo (o la extensión de VS Code) o indica el programa en Ajustes → Modelos de IA"),
+            };
+            self.agent.msgs.push(Msg { role: Role::Error, text: e.into_owned(), streaming: false });
             return false;
         };
         let mut cmd = crate::sys::command(&cli);
+        if cur == OPENCODE_ID {
+            // Por el Agent Client Protocol; el modelo y el esfuerzo se le
+            // dicen al abrir la sesión (ver `acp.rs`).
+            cmd.arg("acp");
+            return self.spawn_agent(cmd, &cli, key, ctx, Proto::Acp);
+        }
+        if cur == CODEX_ID {
+            // Su app-server: JSON-RPC por la entrada y la salida (ver `codex.rs`).
+            cmd.arg("app-server");
+            return self.spawn_agent(cmd, &cli, key, ctx, Proto::Codex);
+        }
+        if copilot {
+            // Por el Agent Client Protocol: se queda abierta y pide los
+            // permisos aquí. Sin su formulario de preguntas (pregunta al contestar).
+            cmd.args(["--acp", "--no-ask-user"]);
+            if !key.0.is_empty() {
+                cmd.args(["--model", &key.0]);
+            }
+            if !key.3.is_empty() {
+                cmd.args(["--reasoning-effort", &key.3]);
+            }
+            return self.spawn_agent(cmd, &cli, key, ctx, Proto::Acp);
+        }
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages"]);
         // Los permisos se piden aquí, por la entrada y la salida.
         cmd.args(["--permission-prompt-tool", "stdio", "--permission-mode", &key.1]);
@@ -1750,6 +2009,11 @@ impl App {
         if let Some(s) = &self.agent.session {
             cmd.args(["--resume", s]);
         }
+        self.spawn_agent(cmd, &cli, key, ctx, Proto::Claude)
+    }
+
+    /// Lanza la CLI y lee lo que dice, una línea de JSON por mensaje.
+    fn spawn_agent(&mut self, mut cmd: std::process::Command, cli: &Path, key: &Key, ctx: &egui::Context, proto: Proto) -> bool {
         cmd.current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -1806,7 +2070,12 @@ impl App {
         });
         let a = &mut self.agent;
         a.rx = Some(rx);
-        a.proc = Some(Proc { child: shared, stdin, key: key.clone() });
+        a.proc = Some(Proc { child: shared, stdin, key: key.clone(), proto });
+        match proto {
+            Proto::Acp => a.acp_begin(self.root.clone(), key),
+            Proto::Codex => a.codex_begin(self.root.clone(), key),
+            Proto::Claude => {}
+        }
         true
     }
 
@@ -1814,10 +2083,10 @@ impl App {
     /// que contesta.
     pub fn send_to_agent(&mut self, ctx: &egui::Context) {
         let mut text = self.agent.input.trim().to_string();
-        let claude = self.agent.other().is_none();
-        // «/btw …»: una pregunta aparte, sin parar ni tocar la conversación.
-        if claude {
-            if let Some(q) = btw_question(&text) {
+        let cli = self.agent.is_cli();
+        // «/btw …»: una pregunta aparte, sin parar ni tocar la conversación (con Claude).
+        if cli {
+            if let Some(q) = btw_question(&text).filter(|_| self.agent.is_claude()) {
                 self.agent.input.clear();
                 self.remember_prompt(&text);
                 self.ask_btw(q, ctx);
@@ -1833,10 +2102,11 @@ impl App {
         if !text.is_empty() {
             self.remember_prompt(&text);
         }
-        // Con Claude se puede escribir mientras trabaja (se le añade al turno);
-        // los demás agentes contestan de una vez.
+        // Con los agentes de programar se puede escribir mientras trabajan
+        // (Claude lo añade al turno; a los demás se les manda al acabarlo);
+        // los de agentes.json contestan de una vez.
         let busy = self.agent.running;
-        if (text.is_empty() && self.agent.attached.is_empty() && self.agent.pasted.is_empty() && self.agent.snippets.is_empty()) || (busy && !claude) {
+        if (text.is_empty() && self.agent.attached.is_empty() && self.agent.pasted.is_empty() && self.agent.snippets.is_empty()) || (busy && !cli) {
             return;
         }
         self.agent.input.clear();
@@ -1931,6 +2201,38 @@ impl App {
             return;
         }
         let a = &mut self.agent;
+        if a.is_acp() || a.is_codex() {
+            let ok = if a.is_codex() {
+                // Las imágenes, como `data:` (Codex las admite así).
+                let mut input: Vec<Value> = pasted.iter().map(|(_, mime, bytes)| json!({"type": "image", "url": format!("data:{mime};base64,{}", b64(bytes))})).collect();
+                if let Some(c) = ctx_block {
+                    input.push(json!({"type": "text", "text": c}));
+                }
+                input.push(json!({"type": "text", "text": text}));
+                a.codex_prompt(uuid, input)
+            } else {
+                let mut blocks: Vec<Value> = pasted.iter().map(|(_, mime, bytes)| json!({"type": "image", "mimeType": mime, "data": b64(bytes)})).collect();
+                if let Some(c) = ctx_block {
+                    blocks.push(json!({"type": "text", "text": c}));
+                }
+                blocks.push(json!({"type": "text", "text": text}));
+                a.acp_prompt(uuid, blocks)
+            };
+            if !ok {
+                a.kill();
+                let e = tr(&format!("No se pudo hablar con {}", a.name())).into_owned();
+                a.msgs.push(Msg { role: Role::Error, text: e, streaming: false });
+                return;
+            }
+            if !busy {
+                a.running = true;
+                a.turn_done = false;
+                a.got_delta = false;
+                a.turn_t0 = Some(Instant::now());
+                a.activity.clear();
+            }
+            return;
+        }
         let content = if pasted.is_empty() && ctx_block.is_none() {
             json!(text)
         } else {
@@ -1959,7 +2261,24 @@ impl App {
     /// Con qué se lanza la CLI: si cambia (salvo el modo, que se le dice en
     /// marcha), se vuelve a lanzar retomando la conversación.
     pub(crate) fn agent_key(&self) -> Key {
-        (self.settings.agent_model.clone(), self.settings.agent_permission.clone(), self.settings.agent_cli.trim().to_string(), self.settings.agent_effort.clone())
+        let st = &self.settings;
+        let (model, cli) = match self.agent.cur.as_str() {
+            COPILOT_ID => (st.copilot_model.trim(), st.copilot_cli.trim()),
+            OPENCODE_ID => (st.opencode_model.trim(), st.opencode_cli.trim()),
+            CODEX_ID => (st.codex_model.trim(), st.codex_cli.trim()),
+            _ => (st.agent_model.as_str(), st.agent_cli.trim()),
+        };
+        (model.to_string(), st.agent_permission.clone(), cli.to_string(), st.agent_effort.clone())
+    }
+
+    /// El modelo elegido en Ajustes para el agente de ahora (vacío: el suyo).
+    pub(crate) fn agent_model_mut(&mut self) -> &mut String {
+        match self.agent.cur.as_str() {
+            COPILOT_ID => &mut self.settings.copilot_model,
+            OPENCODE_ID => &mut self.settings.opencode_model,
+            CODEX_ID => &mut self.settings.codex_model,
+            _ => &mut self.settings.agent_model,
+        }
     }
 
     /// Cambia el modo de permisos: a la CLI en marcha se le dice sin pararla.
@@ -1970,6 +2289,17 @@ impl App {
         }
         let a = &mut self.agent;
         a.mode_live = None;
+        if a.acp_live() || a.codex_live() {
+            if a.acp_live() {
+                a.acp_set_mode(mode);
+            } else {
+                a.codex_set_mode(mode);
+            }
+            if let Some(p) = &mut a.proc {
+                p.key.1 = mode.to_string();
+            }
+            return;
+        }
         if a.proc.as_ref().is_some_and(|p| p.key.1 != mode) {
             a.ctx_n += 1;
             let id = format!("cid-mode-{}", a.ctx_n);
@@ -2006,12 +2336,14 @@ impl App {
         // La cabecera.
         let head = Rect::from_min_size(rect.min, vec2(rect.width(), (s * 2.6).round()));
         let bw = (s * 2.0).round();
-        let claude = self.agent.other().is_none();
+        let claude = self.agent.is_claude();
+        // Los agentes de programar: con modelo, modos, esfuerzo, órdenes «/» y tareas.
+        let cli = self.agent.is_cli();
         let color = self.agent.color();
         // El nombre del agente: se pulsa para elegir otro. Los tres botones
         // de la derecha (y, con Claude, el del modelo) ocupan su sitio.
         let buttons_x = head.right() - 8.0 - if claude { 4.0 } else { 3.0 } * (bw + 4.0);
-        let name_room = (buttons_x - head.left() - 36.0 - 22.0 - if claude { 90.0 } else { 0.0 }).max(40.0);
+        let name_room = (buttons_x - head.left() - 36.0 - 22.0 - if cli { 90.0 } else { 0.0 }).max(40.0);
         let name = crate::widgets::elide(&p, &self.agent.name(), ui_bold(s), name_room);
         let nr = Rect::from_min_max(pos2(head.left() + 6.0, head.center().y - s * 0.95), pos2(head.left() + 36.0 + text_w(&p, &name, ui_bold(s)) + 20.0, head.center().y + s * 0.95));
         let pick = ui.interact(nr, Id::unique("agent-pick"), egui::Sense::click());
@@ -2024,12 +2356,15 @@ impl App {
         if pick.clicked() {
             self.actions.push(Action::PickAgent);
         }
-        pick.on_hover_text(tr("Elegir el agente (Claude o los de agentes.json)"));
-        if claude {
-            let model = if self.settings.agent_model.is_empty() {
-                if self.agent.model_seen.is_empty() { tr("modelo por defecto").into_owned() } else { self.agent.model_seen.clone() }
+        pick.on_hover_text(tr("Elegir el agente (Claude, GitHub Copilot, OpenCode, Codex o los de agentes.json)"));
+        if cli {
+            let chosen = self.agent_model_mut().clone();
+            let known = self.agent.cli_models();
+            let model = if chosen.is_empty() {
+                let seen = &self.agent.model_seen;
+                if seen.is_empty() { tr("modelo por defecto").into_owned() } else { known.iter().find(|m| m.0 == *seen && !m.1.is_empty()).map(|m| m.1.clone()).unwrap_or_else(|| seen.clone()) }
             } else {
-                self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone())
+                known.iter().find(|m| m.0 == chosen && !m.1.is_empty()).map(|m| m.1.clone()).unwrap_or_else(|| chosen.clone())
             };
             // El nombre del modelo se acorta si no cabe.
             let mx = (head.left() + 100.0).max(nr.right() + 8.0);
@@ -2091,14 +2426,14 @@ impl App {
         let max_h = (body.height() * 0.45).max(min_h);
         // Debajo de la caja, una fila (contexto y enviar) y, con Claude, otra
         // (modo, esfuerzo y contexto usado).
-        let foot = 34.0 + if claude { (s * 1.7).round() + 4.0 } else { 0.0 };
+        let foot = 34.0 + if cli { (s * 1.7).round() + 4.0 } else { 0.0 };
         let input_h = (self.agent.input_h + pad * 2.0).clamp(min_h, max_h).min((body.height() - foot - 80.0).max(s * 3.0)).round();
         let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - foot), pos2(body.right() - 10.0, body.bottom() - foot));
         // Encima, los ficheros adjuntos (soltados en el panel).
         let chips_h = if self.agent.attached.is_empty() && self.agent.pasted.is_empty() && self.agent.snippets.is_empty() && self.agent.changes.is_empty() { 0.0 } else { (s * 2.1).round() };
         let chips = Rect::from_min_max(pos2(input.left(), input.top() - chips_h), pos2(input.right(), input.top() - 4.0));
         // Y encima de ellos, la lista de tareas de Claude.
-        let todos_h = if claude { self.todos_height(s).min((body.height() - foot - input_h - chips_h - 120.0).max(0.0)) } else { 0.0 };
+        let todos_h = if cli { self.todos_height(s).min((body.height() - foot - input_h - chips_h - 120.0).max(0.0)) } else { 0.0 };
         let todos = Rect::from_min_max(pos2(input.left(), chips.top() - if todos_h > 0.0 { todos_h + 6.0 } else { 0.0 }), pos2(input.right(), chips.top() - if todos_h > 0.0 { 6.0 } else { 0.0 }));
         let list = Rect::from_min_max(body.min, pos2(body.right(), todos.top() - 8.0));
         if self.agent.map_view && claude {
@@ -2149,14 +2484,14 @@ impl App {
         // (Shift+Tab) y parar (Esc). Las teclas se cogen antes que la caja.
         use crate::agentbox::take_key;
         let ectx = ui.ctx().clone();
-        let comp = if has_focus && claude {
+        let comp = if has_focus && cli {
             let cur = crate::agentbox::cursor_of(&ectx, id, &self.agent.input);
             self.agent_completion(cur)
         } else {
             None
         };
         let mut pick: Option<(usize, bool)> = None;
-        if has_focus && claude && take_key(&child, egui::Key::Tab, true) {
+        if has_focus && cli && take_key(&child, egui::Key::Tab, true) {
             self.cycle_agent_mode();
         }
         if let Some(c) = &comp {
@@ -2173,7 +2508,7 @@ impl App {
             } else if take_key(&child, egui::Key::Escape, false) {
                 self.agent.comp_closed = Some(self.agent.input.clone());
             }
-        } else if has_focus && claude {
+        } else if has_focus && cli {
             // Sin menú, Tab no hace nada (ni mete un tabulador).
             take_key(&child, egui::Key::Tab, false);
             let browsing = self.agent.hist_i.is_some();
@@ -2196,6 +2531,8 @@ impl App {
             self.agent.focus_input = true;
         }
         let hint = match (self.agent.other().map(|d| d.nombre.clone()), self.agent.running) {
+            (None, true) if !claude => tr("Añade o aclara algo mientras trabaja (Enter): va en cuanto acabe"),
+            (None, false) if !claude => tr(&format!("Pregunta o pide algo a {}: / órdenes, @ ficheros, ! una orden (Enter envía, Shift+Enter: otra línea)", self.agent.name())).into_owned().into(),
             (None, true) => tr("Añade o aclara algo mientras trabaja (Enter), o /btw para una pregunta aparte"),
             (None, false) => tr("Pregunta o pide algo a Claude: / órdenes, @ ficheros, ! una orden (Enter envía, Shift+Enter: otra línea)"),
             (Some(n), true) => tr(&format!("{n} está buscando…")).into_owned().into(),
@@ -2212,13 +2549,13 @@ impl App {
                     .desired_width(w)
                     .desired_rows(2)
                     // Con Claude, Tab es del menú y Shift+Tab del modo: no pasa al siguiente control.
-                    .lock_focus(claude)
+                    .lock_focus(cli)
                     .frame(egui::Frame::new()),
             );
         });
         // Con el menú abierto o Claude trabajando, Esc es de aquí (cierra el
         // menú o le para): que egui no le quite el teclado a la caja.
-        if has_focus && claude && (comp.is_some() || self.agent.running) {
+        if has_focus && cli && (comp.is_some() || self.agent.running) {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
         // Lo que mide el texto: con eso se da el alto a la caja en el próximo fotograma.
@@ -2237,13 +2574,13 @@ impl App {
         }
         // Debajo: el contexto y enviar / parar.
         let row = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, input.bottom() + 30.0));
-        if claude {
+        if cli {
             let row2 = Rect::from_min_max(pos2(row.left(), row.bottom() + 4.0), pos2(row.right(), body.bottom() - 4.0));
             self.agent_status_row(ui, row2, lk);
         }
         let mut ctxv = self.settings.agent_context;
         // A Claude se le dice el fichero; a los demás, lo elegido en él.
-        let ctx_label = if !claude {
+        let ctx_label = if !cli {
             if self.doc().and_then(|d| d.selection()).is_some() { tr("Con la selección").into_owned() } else { tr("Sin selección").into_owned() }
         } else {
             match self.doc().and_then(|d| d.path.as_ref()).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()) {
@@ -2254,7 +2591,7 @@ impl App {
         // El nombre largo se acorta para no quedar debajo de Enviar (y del coste).
         let cost_w = if self.agent.cost > 0.0 { 70.0 } else { 0.0 };
         let side = (s * 1.15).round() + 8.0;
-        let both = self.agent.running && claude && !self.agent.input.trim().is_empty();
+        let both = self.agent.running && cli && !self.agent.input.trim().is_empty();
         let ctx_room = (row.width() - 90.0 - if both { 96.0 } else { 0.0 } - cost_w - 12.0 - side).max(40.0);
         let ctx_label = crate::widgets::elide(&p, &ctx_label, ui_font(s), ctx_room);
         if checkbox(ui, row.left_top(), row.height(), Id::unique("agent-ctx"), &ctx_label, &mut ctxv, lk).0 {
@@ -2267,7 +2604,7 @@ impl App {
                 self.stop_agent();
             }
             // Con Claude, lo escrito se le manda sin pararlo.
-            if claude && !self.agent.input.trim().is_empty() {
+            if cli && !self.agent.input.trim().is_empty() {
                 let sr = br.translate(vec2(-(br.width() + 6.0), 0.0));
                 if outline_button(ui, sr, Id::unique("agent-send-more"), "Enviar", lk, true).clicked() {
                     let ctx = ui.ctx().clone();
@@ -2338,7 +2675,7 @@ impl App {
             }
             let r = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
             x += w + 6.0;
-            p.rect_filled(r, lk.radius.min(r.height() * 0.5), alpha(CLAUDE, 0.18));
+            p.rect_filled(r, lk.radius.min(r.height() * 0.5), alpha(self.agent.color(), 0.18));
             p.text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, name, font.clone(), t.fg);
             let cr = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(16.0, 16.0));
             let c = ui.interact(cr, Id::unique(("agent-chip", i)), egui::Sense::click());
@@ -2426,6 +2763,7 @@ impl App {
         let base = self.root.clone();
         let running = self.agent.running;
         let mut clicked: Option<String> = None;
+        let (who, tint) = (self.agent.name(), self.agent.color());
         let (msgs, md, pictures) = (&self.agent.msgs, &self.agent.md, &mut self.agent.pictures);
         let mut ask_act: Option<AskAct> = None;
         let mut show_review = false;
@@ -2535,16 +2873,16 @@ impl App {
                     }
                 }
             }
-            // Lo que Claude pide antes de seguir, al final de la conversación.
+            // Lo que pide el agente antes de seguir, al final de la conversación.
             if let Some(ask) = &self.agent.ask {
                 let reviewing = self.agent.review.as_ref().is_some_and(|r| r.ask_id == ask.id);
                 let btn = |ui: &mut Ui, label: &str, fill: Color32, fg: Color32| ui.add(egui::Button::new(egui::RichText::new(tr(label)).font(prop.clone()).color(fg)).fill(fill).corner_radius(6.0)).clicked();
-                let asked = egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, CLAUDE)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                let asked = egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, tint)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if ask.questions.is_empty() {
-                        let head = if ask.tool == "ExitPlanMode" { tr("Claude propone un plan").into_owned() } else { format!("{} {}", tr("Claude quiere usar"), ask.tool) };
-                        ui.label(egui::RichText::new(head).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(CLAUDE));
+                        let head = if ask.tool == "ExitPlanMode" { tr(&format!("{who} propone un plan")).into_owned() } else { format!("{} {}", tr(&format!("{who} quiere usar")), ask.tool) };
+                        ui.label(egui::RichText::new(head).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(tint));
                         if ask.tool != "ExitPlanMode" {
                             ui.label(egui::RichText::new(ask.title.replace(&root_slash, "")).font(egui::FontId::new(s * 0.9, egui::FontFamily::Monospace)).color(t.fg));
                         }
@@ -2567,7 +2905,7 @@ impl App {
                             } else {
                                 ("Permitir", "Denegar")
                             };
-                            if btn(ui, yes, CLAUDE, Color32::WHITE) {
+                            if btn(ui, yes, tint, Color32::WHITE) {
                                 ask_act = Some(AskAct::Allow);
                             }
                             if crate::review::reviewable(&ask.tool) && btn(ui, "Ver los cambios", t.surface, t.fg) {
@@ -2584,13 +2922,13 @@ impl App {
                             }
                         });
                     } else {
-                        ui.label(egui::RichText::new(tr("Claude pregunta")).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(CLAUDE));
+                        ui.label(egui::RichText::new(tr(&format!("{who} pregunta"))).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(tint));
                         for (i, q) in ask.questions.iter().enumerate() {
                             ui.label(egui::RichText::new(&q.text).font(prop.clone()).color(t.fg));
                             ui.horizontal_wrapped(|ui| {
                                 for (label, desc) in &q.options {
                                     let on = q.answer.as_deref() == Some(label.as_str());
-                                    let r = ui.add(egui::Button::new(egui::RichText::new(label).font(prop.clone()).color(if on { Color32::WHITE } else { t.fg })).fill(if on { CLAUDE } else { t.surface }).corner_radius(6.0));
+                                    let r = ui.add(egui::Button::new(egui::RichText::new(label).font(prop.clone()).color(if on { Color32::WHITE } else { t.fg })).fill(if on { tint } else { t.surface }).corner_radius(6.0));
                                     let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
                                     if r.clicked() {
                                         ask_act = Some(AskAct::Answer(i, label.clone()));
@@ -2907,17 +3245,40 @@ impl App {
         let label = |ui: &Ui, y: f32, text: &str| {
             ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
         };
+        // El agente que trabaja (el de la barra). Los permisos y el
+        // contexto valen para todos.
+        label(ui, *y, "Agente");
+        let mut x = x_ctl;
+        for (who, text) in std::iter::once(("", "Claude")).chain(CLIS.iter().map(|c| (c.0, c.1))) {
+            let w = text_w(ui.painter(), text, ui_bold(s)) + 30.0;
+            let on = self.agent.cur == who;
+            if button(ui, Rect::from_min_size(pos2(x, *y), vec2(w, bh)), id.with(("ai-agent", who)), text, lk, true, on).clicked() && !on {
+                self.actions.push(Action::SetAgent(who.to_string()));
+            }
+            x += w + 10.0;
+        }
+        if !self.agent.is_cli() {
+            ui.painter().text(pos2(x + 6.0, *y + bh * 0.5), Align2::LEFT_CENTER, format!("{} {}", tr("Ahora:"), self.agent.name()), ui_font(s * 0.9), t.muted);
+        }
+        *y += row_h;
         label(ui, *y, "Modelo");
         if self.agent.models.is_empty() {
             self.agent.models = load_models();
         }
-        let name = if self.settings.agent_model.is_empty() { tr("El de Claude Code por defecto").into_owned() } else { self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone()) };
+        let name = if self.agent.is_cli() && !self.agent.is_claude() {
+            let m = self.agent_model_mut().clone();
+            if m.is_empty() { tr(&format!("El de {} por defecto", self.agent.name())).into_owned() } else { self.agent.cli_models().iter().find(|x| x.0 == m && !x.1.is_empty()).map(|x| x.1.clone()).unwrap_or(m) }
+        } else if self.settings.agent_model.is_empty() {
+            tr("El de Claude Code por defecto").into_owned()
+        } else {
+            self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone())
+        };
         let w = text_w(ui.painter(), &name, ui_bold(s)) + 40.0;
         if button(ui, Rect::from_min_size(pos2(x_ctl, *y), vec2(w, bh)), id.with("ai-model"), &name, lk, true, false).clicked() {
             self.actions.push(Action::PickAgentModel);
         }
         *y += row_h;
-        label(ui, *y, "Permisos de Claude");
+        label(ui, *y, "Permisos del agente");
         let mut x = x_ctl;
         // Como en la extensión de VS Code: lo que no esté permitido se pregunta en la conversación.
         for (mode, text) in [("plan", "Solo mirar (plan)"), ("default", "Preguntar siempre"), ("acceptEdits", "Puede editar"), ("bypassPermissions", "Todo, sin preguntar")] {
@@ -2967,22 +3328,55 @@ impl App {
             *changed = true;
         }
         *y += row_h;
+        // El modelo de las sugerencias, el del agente elegido (OpenCode y
+        // Codex no las dan).
         let fr = Rect::from_min_size(pos2(x_ctl + 28.0, *y), vec2(200.0, bh));
-        if crate::widgets::field(ui, fr, id.with("ai-sug-model"), &mut self.settings.ai_suggest_model, "haiku", lk, false).changed() {
+        if self.agent.is_cli() && !self.agent.suggests() {
+            let note = tr(&format!("{} no las da: con él quedan en pausa (las dan Claude o GitHub Copilot)", self.agent.name())).into_owned();
+            ui.painter().text(pos2(x_ctl + 28.0, *y + bh * 0.5), Align2::LEFT_CENTER, note, ui_font(s * 0.9), t.muted);
+        } else {
+        let (field, hint, note) = if self.agent.is_copilot() {
+            (&mut self.settings.copilot_suggest_model, "auto", tr("modelo de Copilot (vacío: el de tu cuenta)"))
+        } else {
+            (&mut self.settings.ai_suggest_model, "haiku", tr("modelo de Claude (uno rápido: haiku)"))
+        };
+        if crate::widgets::field(ui, fr, id.with(("ai-sug-model", self.agent.is_copilot())), field, hint, lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("modelo (uno rápido: haiku)"), ui_font(s * 0.9), t.muted);
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, note, ui_font(s * 0.9), t.muted);
+        }
+        *y += row_h;
+        ui.painter().text(pos2(x_ctl + 28.0, *y + bh * 0.5), Align2::LEFT_CENTER, tr("Las da el agente elegido: solo trabaja una IA a la vez."), ui_font(s * 0.9), t.muted);
         *y += row_h;
         label(ui, *y, "Programa");
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-cli"), &mut self.settings.agent_cli, "claude", lk, false).changed() {
             *changed = true;
         }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Claude Code", ui_font(s * 0.9), t.muted);
+        *y += row_h;
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-copilot-cli"), &mut self.settings.copilot_cli, "copilot", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "GitHub Copilot CLI", ui_font(s * 0.9), t.muted);
+        *y += row_h;
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-opencode-cli"), &mut self.settings.opencode_cli, "opencode", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "OpenCode", ui_font(s * 0.9), t.muted);
+        *y += row_h;
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-codex-cli"), &mut self.settings.codex_cli, "codex", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Codex CLI", ui_font(s * 0.9), t.muted);
         *y += row_h;
         ui.painter().text(
             pos2(x_label, *y + bh * 0.5),
             Align2::LEFT_CENTER,
-            tr("Usa la CLI de Claude Code con tu cuenta; las conversaciones son las suyas."),
+            tr("Usan sus CLI con tu cuenta; las conversaciones son las suyas."),
             ui_font(s * 0.9),
             t.muted,
         );

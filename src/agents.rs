@@ -100,8 +100,8 @@ pub fn parse(text: &str) -> (Vec<AgentDef>, Option<String>) {
         if id.is_empty() {
             id = slug(if nombre.is_empty() { &url } else { &nombre });
         }
-        // «» y «claude» son de Claude.
-        if id.is_empty() || id.eq_ignore_ascii_case("claude") || out.iter().any(|d| d.id == id) {
+        // «» y «claude» son de Claude, y «copilot», «opencode» y «codex», de esos agentes.
+        if id.is_empty() || id.eq_ignore_ascii_case("claude") || crate::agent::CLIS.iter().any(|c| id.eq_ignore_ascii_case(c.0)) || out.iter().any(|d| d.id == id) {
             err = Some(format!("agentes.json: el id «{id}» no vale o está repetido"));
             continue;
         }

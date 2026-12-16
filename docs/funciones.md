@@ -154,10 +154,22 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   `Doc::insert_snippet`. Ajuste `suggest_snippets`.
 - **Sugerencias de la IA** (`aisuggest.rs`, botón «IA» de la barra de abajo,
   solo con código): tras 650 ms sin teclear al final de una línea se le pasa
-  a `claude -p --tools "" --no-session-persistence --model haiku` lo de
-  alrededor del cursor (120 líneas antes y 40 después, por su entrada), y lo
-  que contesta se dibuja en gris detrás del cursor; Tab lo pone. Ajustes
-  `ai_suggest` y `ai_suggest_model`.
+  lo de alrededor del cursor (120 líneas antes y 40 después) al **agente
+  elegido en la barra**, porque solo trabaja una IA a la vez:
+  - Con Claude: `claude -p --tools "" --no-session-persistence --model haiku`,
+    con el código por su entrada.
+  - Con GitHub Copilot: `copilot -p … --silent --available-tools
+    --no-custom-instructions --session-id <uuid>`, con el código en la orden
+    (Copilot no lee la entrada), recortado a 60 KB (6 KB en Windows). Se lanza
+    en una carpeta temporal y su sesión se borra al acabar, para que no llene
+    su historial.
+  - Con OpenCode, Codex o un agente de `agentes.json` quedan en pausa (sin tocar el ajuste).
+
+  Lo que contesta se dibuja en gris detrás del cursor, tapando los cierres que
+  ya había (el `)` que pone el editor). Tab lo pone y, si ya traía esos
+  cierres, los sustituye en vez de repetirlos. Ajustes `ai_suggest`,
+  `ai_suggest_model` (Claude) y `copilot_suggest_model` (Copilot, vacío: el
+  de la cuenta).
 - **Mapa de los agentes** (`agentmap.rs`, botón de la cabecera del panel de
   Claude): se construye con los mensajes `stream-json` de la CLI (cada uno
   pasa por `AgentMap::on_event` en `AgentState::handle`). Un `tool_use` de
@@ -709,6 +721,106 @@ Editar solo, Plan o Todo; también con `Shift+Tab`, sin pararle) y el
 conversación** (Markdown o nota) y **revisar todos sus cambios juntos**. Con el
 teclado en la caja, **`Esc` le para**.
 
+### GitHub Copilot
+
+En la lista de agentes (pulsando el nombre del agente arriba de la barra, o
+en Ajustes → Modelos de IA → Agente) está **GitHub Copilot**, con el mismo
+panel que Claude (`src/agent/acp.rs`). Cid habla con
+`copilot --acp --no-ask-user` por el **Agent Client Protocol** (JSON-RPC, una
+línea por mensaje), que se queda abierta entre mensajes:
+
+- `initialize` y `session/new`, o `session/load` para retomar una
+  conversación del historial (Copilot la vuelve a contar y se enseña; si se
+  relanza la CLI en mitad de una, lo repetido se calla).
+- El texto y el razonamiento llegan trozo a trozo (`agent_message_chunk`,
+  `agent_thought_chunk`); las herramientas (`tool_call`) salen como «Orden
+  cargo build», «Editar src/main.rs»…; el `plan` es la lista de tareas; y
+  `usage_update` es el contexto usado.
+- Los permisos (`session/request_permission`) usan los botones de Claude:
+  Permitir, Permitir siempre o Denegar. Varios a la vez esperan en cola.
+- Los modos de Cid se traducen con `session/set_config_option`: Preguntar es
+  el modo agente; Plan, el modo plan; Todo, «permitir todo»; y con Editar solo,
+  Cid permite él mismo las ediciones. Si Copilot cambia de modo solo (al
+  aprobar un plan), pasa a Ajustes.
+- Lo escrito mientras trabaja se le manda en cuanto acaba el turno.
+- Antes de cada edición se guarda cómo estaba el fichero, de lo que dice la
+  herramienta o del parche (`*** Update File: …`), y así funciona «Deshacer
+  desde aquí». Si no hay foto, se saca del diff del resultado.
+- El historial se lee de `~/.copilot/session-state/*/workspace.yaml` (las de
+  esta carpeta). Los modelos son los que ofrece la cuenta al abrir la sesión.
+- Ajustes: `copilot_cli` (vacío: `copilot` del `PATH`), `copilot_model`, y el
+  esfuerzo de Claude, que va como `--reasoning-effort`.
+
+Solo trabaja una IA: al cambiar de agente se para el de antes, y con él lo
+que estuviera sugiriendo al escribir.
+
+### OpenCode
+
+También en la lista, con el mismo código que Copilot (`src/agent/acp.rs`):
+Cid lanza `opencode acp` y le habla por el **Agent Client Protocol**. Lo que
+cambia:
+
+- El modelo, el esfuerzo y el modo van en las opciones de la sesión
+  (`configOptions` al abrirla, `session/set_config_option` para cambiarlas):
+  los modelos que se ofrecen son los de esa opción; el esfuerzo se elige
+  entre los del modelo (el más parecido al de Cid: «medio» es su
+  `default`), y por eso se pide después de cambiar de modelo.
+- Sus modos son `build` y `plan` (Plan → `plan`, los demás → `build`). No
+  tiene «permitir todo»: con «Todo, sin preguntar» Cid contesta que sí él
+  mismo a lo que pida. Contesta a cada `set_config_option` con cómo han
+  quedado las opciones, y Cid lo lee como un `config_option_update`.
+- Pide permiso según su configuración (`permission` en `opencode.json`); por
+  defecto no pregunta. Cid no puede cambiarlo: la sesión la lleva su
+  servicio de fondo, que no lee el entorno de quien lo lanza.
+- De cada herramienta, `tool_call` trae solo el nombre («shell», «write»), y
+  lo que hace llega en el `tool_call_update` siguiente: la línea se rehace, y
+  la foto de los ficheros para «Deshacer desde aquí» se saca entonces.
+- El historial se le pide a él: `session/list` con la carpeta, en un
+  `opencode acp` aparte que se cierra al acabar (las que se llaman «New
+  session - …» no se han llegado a usar y no salen).
+- Ajustes: `opencode_cli` (vacío: `opencode` del `PATH`) y `opencode_model`.
+
+### Codex
+
+Codex (la CLI de OpenAI) no habla ACP: Cid usa su **`codex app-server`**, el
+mismo que su extensión de VS Code (JSON-RPC, una línea por mensaje y sin el
+campo `jsonrpc`; `src/agent/codex.rs`):
+
+- `initialize` y la notificación `initialized`; `model/list` (los modelos de
+  la cuenta); `thread/start`, o `thread/resume` para retomar una
+  conversación. Al abrirla del historial, lo hablado se pide con
+  `thread/items/list` y se pinta antes de mandar nada.
+- Cada mensaje es un `turn/start` (con las imágenes pegadas como `data:`).
+  Mientras trabaja cuenta `item/started`/`item/completed` (mensajes,
+  razonamiento, órdenes, cambios de ficheros, herramientas MCP, búsquedas),
+  el texto trozo a trozo (`item/agentMessage/delta`), el razonamiento
+  (`item/reasoning/summaryTextDelta`), el plan (`turn/plan/updated`, la lista
+  de tareas) y el contexto (`thread/tokenUsage/updated`); el turno acaba con
+  `turn/completed`. Lo escrito mientras trabaja va al acabar.
+- Las órdenes salen sin el `bash -lc '…'` con que las envuelve (de
+  `commandActions` si las trae).
+- Permisos: `item/commandExecution/requestApproval` e
+  `item/fileChange/requestApproval` con los botones de siempre («Permitir
+  siempre» es `acceptForSession` o, si no lo ofrece, la regla de órdenes
+  que propone); `item/tool/requestUserInput`, con las preguntas de
+  AskUserQuestion; `item/permissions/requestApproval`, como un permiso más.
+- Los modos de Cid son sus permisos, que van en cada `turn/start`
+  (`approvalPolicy` y `sandboxPolicy`): Plan y Preguntar → `untrusted` sin
+  escribir (`readOnly`); Puede editar → `untrusted` escribiendo en el
+  proyecto (`workspaceWrite`), y Cid permite él mismo los cambios de
+  ficheros; Todo → `never` sin caja (`dangerFullAccess`). En Plan se le pide
+  además, en el mensaje, que solo proponga un plan. El esfuerzo va como
+  `effort`.
+- «Deshacer desde aquí»: al empezar un `fileChange` se guarda cómo están sus
+  ficheros, y al acabar se apunta lo que ha cambiado.
+- El historial se le pide a él: `thread/list` con la carpeta, en un
+  `codex app-server` aparte que se cierra al acabar.
+- Ajustes: `codex_cli` (vacío: `codex` del `PATH`) y `codex_model`.
+
+Con OpenCode y Codex no hay sugerencias al escribir (quedan en pausa, como
+con los de `agentes.json`): `opencode run` y `codex exec` arrancan un agente
+entero para cada una.
+
 ### Otros agentes (`agentes.json`)
 
 La barra no es solo de Claude: **pulsando el nombre del agente**, arriba a la
@@ -834,7 +946,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/doc.rs` | Un fichero abierto: cargar, guardar, cursor, selección y órdenes de edición |
 | `src/editor.rs` | La vista del editor: dibujo, ratón y teclado |
 | `src/vim.rs` | El modo Vim: modos, movimientos, operadores, objetos de texto y la línea de órdenes |
-| `src/aisuggest.rs` | Las sugerencias de la IA al escribir código (lo que se pide a Claude y cómo se limpia) |
+| `src/aisuggest.rs` | Las sugerencias de la IA al escribir código (lo que se pide a Claude o a Copilot y cómo se limpia) |
 | `src/show.rs` | Los interruptores del botón «Mostrar» y sus atajos |
 | `src/agentmap.rs` | El mapa de los agentes: árbol de subagentes y ficheros que tocan |
 | `src/syntax.rs` | Coloreado de sintaxis (syntect + two-face) |
@@ -904,7 +1016,9 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |
 | `src/pdfexport.rs` | Exportar un PDF a Word, PowerPoint, texto, HTML e imágenes |
-| `src/agent.rs` | El panel de Claude |
+| `src/agent.rs` | El panel del agente (Claude y, con `acp.rs` y `codex.rs`, GitHub Copilot, OpenCode y Codex) |
+| `src/agent/acp.rs` | GitHub Copilot y OpenCode por el Agent Client Protocol (`copilot --acp`, `opencode acp`): sesión, mensajes, permisos, modos e historial |
+| `src/agent/codex.rs` | Codex por su `codex app-server`: conversación, mensajes, permisos, modos e historial |
 | `src/agentbox.rs` | La caja de escribir del panel: «/», «@», «!», tareas, modo y esfuerzo |
 | `src/agents.rs` | Los otros agentes del panel: `agentes.json` y las consultas por MCP |
 | `src/notes.rs`, `src/agenda.rs` | El panel de notas con sus carpetas; la agenda |

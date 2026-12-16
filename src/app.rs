@@ -2078,7 +2078,7 @@ impl App {
             }
             Action::PickAgentModel => self.pick_agent_model(),
             Action::SetAgentModel(m) => {
-                self.settings.agent_model = m;
+                *self.agent_model_mut() = m;
                 self.settings.save();
             }
             Action::SetAgentMode(m) => self.set_agent_mode(&m),

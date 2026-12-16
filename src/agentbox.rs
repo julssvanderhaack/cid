@@ -159,7 +159,9 @@ impl App {
         if self.agent.comp_cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut scored: Vec<(i32, (String, String, String))> = Vec::new();
             if sign == '/' {
-                let mut names: Vec<(String, String)> = LOCAL.iter().map(|(n, d)| (n.to_string(), tr(d).into_owned())).collect();
+                // «/btw» es de Claude (los demás no saben contestar aparte).
+                let claude = self.agent.is_claude();
+                let mut names: Vec<(String, String)> = LOCAL.iter().filter(|(n, _)| claude || *n != "btw").map(|(n, d)| (n.to_string(), tr(d).into_owned())).collect();
                 for c in &self.agent.slash {
                     if !names.iter().any(|(n, _)| n == c) {
                         names.push((c.clone(), String::new()));
@@ -364,7 +366,7 @@ impl App {
             "clear" | "new" => self.new_conversation(),
             "model" if arg.is_empty() => self.pick_agent_model(),
             "model" => {
-                self.settings.agent_model = arg.to_string();
+                *self.agent_model_mut() = arg.to_string();
                 self.settings.save();
                 info(self, format!("{} {arg}", tr("Modelo:")));
             }
@@ -391,8 +393,8 @@ impl App {
     /// Elegir el esfuerzo de una lista.
     pub fn pick_agent_effort(&mut self) {
         let cur = self.settings.agent_effort.clone();
-        let items = EFFORTS.iter().map(|(id, name)| (format!("{}{}\t{}", if *id == cur { "• " } else { "" }, tr(name), if id.is_empty() { tr("El de Claude Code").into_owned() } else { id.to_string() }), Action::SetAgentEffort(id.to_string()))).collect();
-        self.dialog = Some(crate::dialogs::Dialog::picker_raw(&tr("Esfuerzo de Claude"), items));
+        let items = EFFORTS.iter().map(|(id, name)| (format!("{}{}\t{}", if *id == cur { "• " } else { "" }, tr(name), if id.is_empty() { if self.agent.is_claude() { tr("El de Claude Code").into_owned() } else { tr(&format!("El de {} por defecto", self.agent.name())).into_owned() } } else { id.to_string() }), Action::SetAgentEffort(id.to_string()))).collect();
+        self.dialog = Some(crate::dialogs::Dialog::picker_raw(&tr(&format!("Esfuerzo de {}", self.agent.name())), items));
     }
 
     /// «!orden»: se lanza en la carpeta del proyecto y su salida va con el
@@ -644,10 +646,10 @@ impl App {
             "bypassPermissions" => t.warn,
             _ => t.fg,
         };
-        let mode_at = chip(ui, &mut x, "mode", &format!("{} {}", tr("Permisos:"), tr(mode.1).to_lowercase()), None, mode_col, "Lo que Claude puede hacer sin preguntar (Shift+Tab lo cambia)");
+        let mode_at = chip(ui, &mut x, "mode", &format!("{} {}", tr("Permisos:"), tr(mode.1).to_lowercase()), None, mode_col, "Lo que puede hacer sin preguntar (Shift+Tab lo cambia)");
         let effort = EFFORTS.iter().find(|e| e.0 == self.settings.agent_effort).copied().unwrap_or(EFFORTS[0]);
         let effort_label = if effort.0.is_empty() { tr("Esfuerzo").into_owned() } else { format!("{} {}", tr("Esfuerzo:"), tr(effort.1).to_lowercase()) };
-        let effort_at = chip(ui, &mut x, "effort", &effort_label, None, t.muted, "Cuánto piensa Claude antes de contestar");
+        let effort_at = chip(ui, &mut x, "effort", &effort_label, None, t.muted, "Cuánto piensa antes de contestar");
         let more_at = chip(ui, &mut x, "more", "", Some(Icon::Export), t.muted, "Exportar la conversación y revisar sus cambios");
         // A la derecha, el contexto usado.
         if self.agent.ctx_max > 0 {
@@ -661,7 +663,7 @@ impl App {
                 p.text(pos2(row.right(), row.center().y), Align2::RIGHT_CENTER, &label, font.clone(), col);
                 let tokens = |n: u64| if n >= 1_000_000 { format!("{:.1} M", n as f64 / 1e6) } else { format!("{} k", n / 1000) };
                 let mut tip = format!("{} {} {} {} tokens", tokens(self.agent.ctx_used), tr("de"), tokens(self.agent.ctx_max), tr("de contexto usados:"));
-                tip = format!("{tip}\n{}", if near { tr("Queda poco: Claude resumirá pronto la conversación (o hazlo ya con /compact)") } else { tr("Al llenarse, Claude resume la conversación (/compact lo hace ya)") });
+                tip = format!("{tip}\n{}", if near { tr("Queda poco: pronto se resumirá la conversación (o hazlo ya con /compact)") } else { tr("Al llenarse, se resume la conversación (/compact lo hace ya)") });
                 ui.interact(r, Id::unique("agent-ctx-used"), egui::Sense::hover()).on_hover_text(tip);
             }
         }

@@ -206,6 +206,13 @@ impl AgentState {
         self.codex.init_id = self.cx_send("initialize", json!({"clientInfo": {"name": "cid", "title": "Cid", "version": env!("CARGO_PKG_VERSION")}}));
     }
 
+    /// Quita de la cola un mensaje que aún no se le ha mandado.
+    pub(crate) fn codex_unqueue(&mut self, uuid: &str) -> bool {
+        let n = self.codex.queue.len();
+        self.codex.queue.retain(|q| q.0 != uuid);
+        self.codex.queue.len() != n
+    }
+
     /// Un mensaje para Codex: se manda ya o, si aún se abre la conversación
     /// o está trabajando, en cuanto pueda. False si no lo coge.
     pub(crate) fn codex_prompt(&mut self, uuid: String, input: Vec<Value>) -> bool {
@@ -477,6 +484,7 @@ impl AgentState {
         self.ask_queue.clear();
         self.touched = true;
         while let Some((uuid, input)) = self.codex.queue.pop_front() {
+            self.drafts.remove(&uuid);
             if let Some(k) = self.queued.iter().position(|q| q.0 == uuid) {
                 let (_, text) = self.queued.remove(k);
                 self.msgs.push(Msg { role: Role::User, text, streaming: false });

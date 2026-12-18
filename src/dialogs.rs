@@ -72,6 +72,8 @@ pub enum FileMode {
     PdfPick(crate::pdftools::PdfPick),
     /// Dónde guardar algo del PDF (unas páginas, los datos del formulario).
     PdfSave(crate::pdftools::PdfSave),
+    /// Ficheros que darle al agente con el mensaje.
+    AgentAttach,
 }
 
 impl FileMode {
@@ -947,6 +949,7 @@ impl App {
                         label(ui, y, "Panel de agentes");
                         let st = &mut self.settings;
                         changed |= check(ui, &mut y, "agent", "Mostrar el botón del agente en la barra de abajo", &mut st.agent_panel);
+                        changed |= check(ui, &mut y, "pdfmcp", "Darle al agente las herramientas de PDF de Cid (leer, anotar, rellenar, juntar…)", &mut st.agent_pdf_tools);
                         y += 6.0;
                         self.ai_settings(ui, &mut y, x_label, x_ctl, bh, row_h, &lk, id, &mut changed);
                     }
@@ -1437,6 +1440,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (1, "La terminal se abre", "La terminal se abre"),
     (2, "Panel de agentes", "Panel de agentes"),
     (2, "Panel de agentes", "Mostrar el botón del agente en la barra de abajo"),
+    (2, "Panel de agentes", "Darle al agente las herramientas de PDF de Cid (leer, anotar, rellenar, juntar…)"),
     (2, "Agente", "Agente"),
     (2, "Agente", "GitHub Copilot"),
     (2, "Agente", "OpenCode"),

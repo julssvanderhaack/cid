@@ -129,6 +129,9 @@ pub fn kind_label(k: &str) -> &'static str {
 impl Drop for PdfView {
     fn drop(&mut self) {
         self.stop_speaking();
+        if self.editable {
+            self.drop_recovery();
+        }
         if self.work.exists() {
             let _ = std::fs::remove_dir_all(&self.work);
         }
@@ -149,14 +152,14 @@ impl PdfView {
         })
     }
 
-    fn next_path(&mut self) -> PathBuf {
+    pub(super) fn next_path(&mut self) -> PathBuf {
         let _ = std::fs::create_dir_all(&self.work);
         self.serial += 1;
         self.work.join(format!("v{}.pdf", self.serial))
     }
 
     /// Lo rellenado y las firmas, dentro del PDF (como una versión más).
-    fn bake(&mut self) -> Result<(), String> {
+    pub(super) fn bake(&mut self) -> Result<(), String> {
         if self.changed.is_empty() && self.stamps.is_empty() {
             return Ok(());
         }
@@ -200,7 +203,7 @@ impl PdfView {
         self.annot_sel = None;
         self.sigs = None;
         self.sig_rx = None;
-        match crate::pdf::info(&self.path) {
+        match crate::pdf::info_rot(&self.path, self.view_rot) {
             Ok((n, r)) => {
                 self.pages = n;
                 self.ratio = r;
@@ -326,6 +329,23 @@ impl PdfView {
             let _ = std::fs::remove_file(v);
         }
         self.protect = None;
+    }
+
+    /// Guarda en `to` el fichero de ahora con lo que cambia `full` añadido al
+    /// final (actualización incremental), de forma atómica.
+    pub(super) fn save_incremental(&self, full: &Path, to: &Path) -> Result<(), String> {
+        let orig = std::fs::read(&self.file).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(full).map_err(|e| e.to_string())?;
+        #[allow(deprecated)]
+        let new = Document::load_mem(&bytes).map_err(|e| e.to_string())?;
+        if new.is_encrypted() {
+            return Err("cifrado".into());
+        }
+        match crate::pdfops::incremental(&orig, self.password.as_deref(), &new)? {
+            Some(out) => crate::fsutil::write_atomic(to, &out).map_err(|e| e.to_string()),
+            None if to == self.file => Ok(()),
+            None => crate::fsutil::write_atomic(to, &orig).map_err(|e| e.to_string()),
+        }
     }
 
     /// El cifrado que hay que poner al guardar en `to` (lo escrito ya está ahí).
@@ -458,7 +478,9 @@ impl PdfView {
             let mut total = 0;
             for f in &files {
                 let other = crate::pdfops::load(f, None).map_err(|e| format!("{}: {e}", f.display()))?;
-                let n = crate::pdfops::insert_doc(d, other, at)?;
+                // Su índice, dentro de una entrada con su nombre.
+                let title = (!crate::pdfmeta::read_outline(&other).is_empty()).then(|| f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+                let n = crate::pdfops::insert_doc(d, other, at, title.as_deref())?;
                 at += n;
                 total += n;
             }
@@ -479,22 +501,6 @@ impl PdfView {
         let d = crate::pdfops::load(&self.path, None)?;
         let mut out = crate::pdfops::extract(&d, &which)?;
         crate::pdfops::write(&mut out, &to)
-    }
-
-    /// Parte el PDF en trozos de `every` páginas, en la carpeta `dir`.
-    pub fn split_every(&mut self, every: usize, dir: &Path) -> Result<usize, String> {
-        self.bake()?;
-        let d = crate::pdfops::load(&self.path, None)?;
-        let stem = self.file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "documento".into());
-        let n = crate::pdfops::pages(&d).len();
-        let mut k = 0;
-        for start in (1..=n).step_by(every.max(1)) {
-            k += 1;
-            let which: Vec<usize> = (start..=(start + every - 1).min(n)).collect();
-            let mut out = crate::pdfops::extract(&d, &which)?;
-            crate::pdfops::write(&mut out, &dir.join(format!("{stem}-{k}.pdf")))?;
-        }
-        Ok(k)
     }
 
     // ---- anotar ---------------------------------------------------------------------
@@ -711,6 +717,16 @@ impl PdfView {
         self.queue_op("Quitando la anotación…", move |_, d, _| crate::pdfops::delete_annot(d, a.page, a.id).map(|_| String::new()));
     }
 
+    /// Responde a un comentario (con tu nombre).
+    pub fn reply_annot(&mut self, i: usize, text: String) {
+        let Some(a) = self.annots.get(i).cloned() else { return };
+        if text.is_empty() {
+            return;
+        }
+        let author = self.author.clone();
+        self.queue_op("Respondiendo…", move |_, d, _| crate::pdfops::add_reply(d, a.page, a.id, &text, &author).map(|_| String::new()));
+    }
+
     pub fn set_annot_text(&mut self, i: usize, text: String) {
         let Some(a) = self.annots.get(i).cloned() else { return };
         self.queue_op("Cambiando el comentario…", move |_, d, _| crate::pdfops::set_annot_text(d, a.page, a.id, &text).map(|_| String::new()));
@@ -735,72 +751,6 @@ impl PdfView {
             self.stamps.push(s);
             self.stamp_sel = Some(self.stamps.len() - 1);
         }
-        Ok(())
-    }
-
-    // ---- reconocer texto (OCR) ---------------------------------------------------------
-
-    /// Los idiomas de tesseract que hay (los que se usan: español e inglés si están).
-    pub fn ocr_langs() -> Option<String> {
-        let out = std::process::Command::new("tesseract").arg("--list-langs").output().ok()?;
-        let s = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-        let have: Vec<&str> = s.lines().map(str::trim).collect();
-        let mut pick: Vec<&str> = ["spa", "eng", "cat", "glg", "eus", "fra", "por", "deu", "ita"].into_iter().filter(|l| have.contains(l)).take(3).collect();
-        if pick.is_empty() {
-            pick = have.iter().copied().filter(|l| l.len() == 3 && *l != "osd").take(1).collect();
-        }
-        (!pick.is_empty()).then(|| pick.join("+"))
-    }
-
-    /// Reconoce el texto de las páginas sin texto (o de todas) y lo pone
-    /// como capa invisible: así se puede buscar, elegir y copiar.
-    pub fn ocr(&mut self, all: bool) -> Result<(), String> {
-        let langs = Self::ocr_langs().ok_or_else(|| tr("Para reconocer texto hace falta tesseract (en Arch: sudo pacman -S tesseract tesseract-data-spa)").into_owned())?;
-        let work = self.work.clone();
-        self.queue_op("Reconociendo el texto…", move |src, doc, pr| {
-            let n = crate::pdfops::pages(doc).len();
-            pr.total.store(n, Ordering::Relaxed);
-            let mut done_pages = 0;
-            let mut words_total = 0;
-            for page in 1..=n {
-                pr.done.store(page - 1, Ordering::Relaxed);
-                let (w, _, words) = crate::pdf::page_words(src, page).unwrap_or((0.0, 0.0, vec![]));
-                if !all && !words.is_empty() {
-                    continue;
-                }
-                let pw = if w > 0.0 { w } else { crate::pdfops::Frame::of(doc, crate::pdfops::pages(doc)[page - 1]).w as f32 };
-                let px = ((pw / 72.0) * 300.0).clamp(600.0, 4000.0) as u32;
-                let img = crate::pdf::render_page(src, page, px)?;
-                let png = work.join(format!("ocr-{page}.png"));
-                let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                image::save_buffer(&png, &rgba, img.resolution()[0] as u32, img.resolution()[1] as u32, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
-                let out = std::process::Command::new("tesseract").arg(&png).arg("stdout").args(["-l", &langs, "tsv"]).output().map_err(|e| e.to_string())?;
-                let _ = std::fs::remove_file(&png);
-                let k = pw as f64 / img.resolution()[0] as f64;
-                let mut list = Vec::new();
-                for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
-                    let c: Vec<&str> = line.split('\t').collect();
-                    if c.len() < 12 || c[0] != "5" {
-                        continue;
-                    }
-                    let text = c[11].trim();
-                    let conf: f64 = c[10].parse().unwrap_or(-1.0);
-                    if text.is_empty() || conf < 20.0 {
-                        continue;
-                    }
-                    let n = |i: usize| c[i].parse::<f64>().unwrap_or(0.0) * k;
-                    list.push(([n(6), n(7), n(6) + n(8), n(7) + n(9)], text.to_string()));
-                }
-                words_total += list.len();
-                crate::pdfops::add_text_layer(doc, page, &list)?;
-                done_pages += 1;
-            }
-            pr.done.store(n, Ordering::Relaxed);
-            if done_pages == 0 {
-                return Err(tr("Todas las páginas tienen ya texto (para reconocerlas igual, elige «en todas las páginas»)").into_owned());
-            }
-            Ok(if done_pages == 1 { tr(&format!("Texto reconocido: {words_total} palabras")).into_owned() } else { tr(&format!("Texto reconocido: {words_total} palabras en {done_pages} páginas")).into_owned() })
-        });
         Ok(())
     }
 
@@ -858,7 +808,7 @@ impl PdfView {
             return s;
         }
         let last = (self.current + 30).min(self.pages);
-        page_texts(&self.path, self.current.max(1), last.max(1)).map(|v| v.iter().map(|pt| pt.text(0, usize::MAX)).collect::<Vec<_>>().join("\n\n")).unwrap_or_default()
+        page_texts(&self.path, self.current.max(1), last.max(1), self.view_rot).map(|v| v.iter().map(|pt| pt.text(0, usize::MAX)).collect::<Vec<_>>().join("\n\n")).unwrap_or_default()
     }
 
     pub fn speaking(&self) -> bool {
@@ -1361,10 +1311,36 @@ impl PdfView {
         let mut go = None;
         let mut delete = None;
         let mut save = None;
+        let mut reply = None;
         let sel = self.annot_sel;
+        // Las conversaciones: cada comentario con sus respuestas (y las de estas) debajo.
+        let ids: HashMap<lopdf::ObjectId, usize> = self.annots.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
+        let parent = |i: usize| self.annots[i].reply_to.and_then(|p| ids.get(&p).copied()).filter(|p| *p != i);
+        let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
+        for i in 0..self.annots.len() {
+            if let Some(p) = parent(i) {
+                kids.entry(p).or_default().push(i);
+            }
+        }
+        let thread = |root: usize| {
+            let mut out = Vec::new();
+            let mut stack: Vec<(usize, usize)> = kids.get(&root).map(|k| k.iter().rev().map(|c| (*c, 1)).collect()).unwrap_or_default();
+            while let Some((i, depth)) = stack.pop() {
+                if out.len() > 500 || out.iter().any(|(j, _)| *j == i) {
+                    break;
+                }
+                out.push((i, depth));
+                if let Some(k) = kids.get(&i) {
+                    stack.extend(k.iter().rev().map(|c| (*c, depth + 1)));
+                }
+            }
+            out
+        };
+        let roots: Vec<(usize, Vec<(usize, usize)>)> = (0..self.annots.len()).filter(|i| parent(*i).is_none()).map(|i| (i, thread(i))).collect();
         egui::ScrollArea::vertical().id_salt(("pdf-comments", &self.file)).auto_shrink([false, false]).show(&mut child, |ui| {
             let mut page = 0;
-            for (i, a) in self.annots.iter().enumerate() {
+            for (i, replies) in &roots {
+                let (i, a) = (*i, &self.annots[*i]);
                 if a.page != page {
                     page = a.page;
                     ui.add_space(6.0);
@@ -1396,6 +1372,35 @@ impl PdfView {
                             let short: String = a.text.chars().take(160).collect();
                             ui.label(egui::RichText::new(short).color(t.fg));
                         }
+                        // Las respuestas, sangradas según a cuál contestan.
+                        for (j, depth) in replies {
+                            let r = &self.annots[*j];
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0 * *depth as f32);
+                                let (bar, _) = ui.allocate_exact_size(vec2(3.0, lk.size * 1.4), Sense::hover());
+                                ui.painter().rect_filled(bar, 1.0, alpha(t.accent, 0.5));
+                                ui.vertical(|ui| {
+                                    let who = if r.author.is_empty() { r.date.clone() } else { format!("{} · {}", r.author, r.date) };
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(who).color(t.muted).size(lk.size * 0.85));
+                                        if on && ui.small_button(tr("Quitar")).clicked() {
+                                            delete = Some(*j);
+                                        }
+                                    });
+                                    ui.add(egui::Label::new(egui::RichText::new(r.text.as_str()).color(t.fg)).wrap());
+                                });
+                            });
+                        }
+                        if on {
+                            ui.add_space(4.0);
+                            ui.add(egui::TextEdit::multiline(&mut self.reply_text).desired_rows(2).desired_width(ui.available_width()).hint_text(tr("Responder…")));
+                            if ui.add_enabled(!self.reply_text.trim().is_empty(), egui::Button::new(tr("Responder"))).clicked() {
+                                reply = Some(i);
+                            }
+                        } else if !replies.is_empty() && replies.len() > 3 {
+                            ui.label(egui::RichText::new(tr(&format!("{} respuestas", replies.len()))).color(t.muted).size(lk.size * 0.85));
+                        }
                     })
                     .response;
                 if !on && ui.interact(resp.rect, Id::unique(("pdf-comment", &self.file, i)), Sense::click()).clicked() {
@@ -1419,6 +1424,10 @@ impl PdfView {
         }
         if let Some(i) = delete {
             self.delete_annot(i);
+        }
+        if let Some(i) = reply {
+            let text = std::mem::take(&mut self.reply_text);
+            self.reply_annot(i, text.trim().to_string());
         }
         clicked
     }

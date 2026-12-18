@@ -99,6 +99,14 @@ pub enum Icon {
     Print,
     /// Una flecha que sale de una bandeja: exportar.
     Export,
+    /// Dos hojas, una sobre otra: copiar.
+    Copy,
+    /// Un clip: adjuntar.
+    Attach,
+    /// Un cuadrado lleno: parar.
+    Stop,
+    /// Una hoja con la esquina doblada: un fichero.
+    File,
 }
 
 pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Color32) {
@@ -299,6 +307,31 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             p.rect_stroke(Rect::from_min_max(at(-0.45, -0.55), at(0.45, 0.55)), 1.0, rs, egui::StrokeKind::Middle);
             line(at(-0.75, -0.85), at(0.75, -0.85));
             line(at(-0.75, 0.85), at(0.75, 0.85));
+        }
+        Icon::Copy => {
+            p.rect_stroke(Rect::from_min_max(at(-0.25, -0.25), at(0.8, 0.8)), 2.0, s, StrokeKind::Middle);
+            p.line(vec![at(0.3, -0.5), at(0.3, -0.8), at(-0.8, -0.8), at(-0.8, 0.3), at(-0.5, 0.3)], s);
+        }
+        Icon::Attach => {
+            // Un clip: dos tramos rectos unidos por arcos.
+            let arc = |cx: f32, cy: f32, rr: f32, a0: f32, a1: f32| -> Vec<Pos2> { (0..=10).map(|i| { let a = a0 + (a1 - a0) * i as f32 / 10.0; at(cx + rr * a.cos(), cy + rr * a.sin()) }).collect() };
+            let pi = std::f32::consts::PI;
+            let mut pts = vec![at(0.35, -0.2), at(0.35, 0.45)];
+            pts.extend(arc(0.0, 0.45, 0.35, 0.0, pi));
+            pts.push(at(-0.35, -0.5));
+            pts.extend(arc(0.05, -0.5, 0.4, pi, 2.0 * pi));
+            pts.push(at(0.45, 0.25));
+            p.line(pts, s);
+            let mut inner = vec![at(-0.12, -0.45), at(-0.12, 0.35)];
+            inner.extend(arc(0.0, 0.35, 0.12, pi, 0.0));
+            inner.push(at(0.12, -0.2));
+            p.line(inner, s);
+        }
+        Icon::Stop => {
+            p.rect_filled(Rect::from_min_max(at(-0.55, -0.55), at(0.55, 0.55)), 2.0, color);
+        }
+        Icon::File => {
+            p.line(vec![at(0.25, -0.85), at(-0.65, -0.85), at(-0.65, 0.85), at(0.65, 0.85), at(0.65, -0.45), at(0.25, -0.85), at(0.25, -0.45), at(0.65, -0.45)], s);
         }
         Icon::Check => {
             p.line(vec![at(-0.7, 0.05), at(-0.2, 0.55), at(0.75, -0.5)], Stroke::new(2.0, color));

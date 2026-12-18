@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.2-linux-x86_64.tar.gz
-cd cid-0.9.2-linux-x86_64
+tar xf cid-0.9.3-linux-x86_64.tar.gz
+cd cid-0.9.3-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -465,26 +465,45 @@ Cid lee los PDF él mismo, sin instalar nada: índice y miniaturas en la barra l
 
 ![Un PDF abierto en Cid](docs/capturas/manual-pdf.png)
 
+**Para leer**: la barra lateral tiene **Páginas** (miniaturas, de 50 a 150 % de tamaño), **Índice** (con su buscador), **Notas**, **Firmas**, **Capas** y **Adjuntos**. Abajo se ve la **numeración propia** del PDF si la tiene («iv (4 de 120)»; se puede escribir «iv» para ir a esa página), se **gira la vista** sin cambiar el PDF, se pone el **modo lectura** (dos páginas a pantalla completa, `Esc` para salir) y, con mucho zoom, la página se dibuja **por trozos**, nítida a cualquier aumento. En **Capas** se encienden y apagan las del PDF (solo cambia lo que se ve); en **Adjuntos** se abren, guardan, añaden y quitan los ficheros que lleva dentro.
+
+![Los adjuntos de un PDF](docs/capturas/manual-pdf-adjuntos.png)
+
 El botón **Exportar** de la barra de arriba pasa el PDF a Word, OpenDocument, PowerPoint, texto, HTML o imágenes, sin subirlo a ninguna web.
 
 ### Anotar y cambiar un PDF
 
 El botón **Anotar** (arriba) saca una barra encima de las páginas: resaltar, subrayar y tachar (elige el texto arrastrando), nota, texto, dibujo a mano, rectángulo, elipse, línea y flecha; luego los colores, el grosor y deshacer/rehacer. Con el botón derecho sobre un texto elegido también se resalta, se comenta o se lee en voz alta. Todo se deshace con Ctrl+Z y se guarda con Ctrl+S, como anotaciones que ven Acrobat y los demás lectores.
 
-En la barra lateral del PDF hay tres pestañas:
+Cada cambio se guarda **por partes** al final del fichero (rápido, y sin tocar firmas ni lo que ya había) o entero si no se puede, siempre pasando por un temporal comprobado. Lo que no se ha guardado se copia cada minuto y, si Cid se cierra, al volver a abrir el PDF ofrece **recuperarlo**. Si el PDF cambia en el disco, se vuelve a leer (o avisa si hay cambios aquí).
+
+En la barra lateral del PDF hay estas pestañas:
 
 - **Páginas**: las miniaturas y, encima, girar, borrar, insertar una página en blanco o las de otro PDF y guardar las elegidas en otro PDF. Ctrl+clic y Mayús+clic eligen varias; se arrastran para cambiarlas de sitio.
-- **Notas**: los comentarios del PDF. Al pulsar uno se va a él, y se puede cambiar o quitar.
+- **Índice**: los marcadores del PDF, con su buscador.
+- **Notas**: los comentarios del PDF. Al pulsar uno se va a él, y se puede cambiar, **responder** o quitar.
 - **Firmas**: quién ha firmado, cuándo y si la firma vale. Desde aquí también se firma.
+- **Capas**: las capas del PDF se encienden y apagan (solo cambia lo que se ve).
+- **Adjuntos**: los ficheros que lleva dentro el PDF; se abren, se guardan, se añaden y se quitan.
 
 El botón **Herramientas** (el engranaje) tiene el resto:
 
 - **Editar**: editar texto (pulsa en una línea y escribe lo nuevo), insertar una imagen, marca de agua, encabezado, pie, números de página y Bates, y **tachar de verdad**, que borra del PDF lo que hay debajo.
-- **Reconocer texto (OCR)** en los escaneos (hace falta tesseract): luego se puede buscar y copiar.
+- **Páginas**: **Partir el PDF** en trozos (cada tantas páginas o delante de las que se digan, viendo antes los trozos) y **Juntar con otros PDF**, cada uno con su marcador en el índice. Al partir, juntar o sacar páginas se conservan los enlaces, el índice, los campos, las capas y los adjuntos.
+- **Propiedades del documento**: título, autor, asunto y palabras clave (se cambian), versión, tamaño, fuentes y si van incrustadas, cifrado y permisos.
+- **Reconocer texto (OCR)** en los escaneos (hace falta tesseract): luego se puede buscar y copiar. Antes limpia el escaneo si se pide (lo pone derecho, lo endereza, quita las motas y lo pasa a blanco y negro). Si se marca **Revisarlo antes de ponerlo en el PDF**, se revisa: cada palabra va coloreada por lo segura que es, `Tab` salta a la siguiente dudosa, se corrige, se guarda un diccionario propio y se puede volver a leer una zona o la página.
 - **Firmar con certificado**: con un `.p12`/`.pfx` o con el DNIe (hace falta OpenSC). Eliges dónde se ve la firma y se guarda como otro PDF, «-firmado».
 - **Proteger con contraseña** (y los permisos: imprimir, copiar, cambiar, comentar), o quitar la protección.
 - **Formulario**: exportar e importar los datos en XFDF o FDF. Los totales y los formatos de número se calculan solos al escribir.
 - **Comparar con otro PDF**, **comprobar la accesibilidad**, **medir** y **leer en voz alta**.
+
+![Las propiedades del documento](docs/capturas/manual-pdf-propiedades.png)
+
+![Partir el PDF](docs/capturas/manual-pdf-partir.png)
+
+![Revisando el texto reconocido por OCR](docs/capturas/manual-ocr-revisar.png)
+
+![Las opciones del OCR](docs/capturas/manual-ocr-opciones.png)
 
 ![Las opciones de Exportar un PDF](docs/capturas/manual-pdf-exportar.png)
 
@@ -654,25 +673,38 @@ El asterisco naranja de abajo a la derecha abre el panel de **Claude**, el asist
 
 ![Una pregunta a Claude sobre el código y su respuesta](docs/capturas/manual-claude.png)
 
-- Escribe la pregunta abajo y pulsa **Enviar** (o Intro).
-- Con «Con inventario.c» marcado, Claude sabe qué fichero y qué líneas tienes delante.
-- Arriba va lo que Claude hace (por ejemplo, leer un fichero) y su respuesta, con tablas y código.
+- Escribe la pregunta abajo y pulsa **Enviar** (o Intro). La caja lleva dentro su barra: el **clip** para adjuntar ficheros, el **fichero abierto** como contexto (se pulsa para darlo o no; tachado, no se da) y, a la derecha, la **flecha de enviar** o el **cuadrado de parar** mientras trabaja. Al lado se ve el coste.
+- Arriba va lo que Claude hace, con su icono y la ruta del fichero desde el proyecto (un clic la abre), y su respuesta, con tablas y código. Al final de cada respuesta, un botón la **copia** entera; en tus mensajes, al pasar el ratón, se pueden **copiar** o **editar**.
 - **Permisos** dice qué puede hacer sin preguntarte: **Preguntar** antes de cambiar nada, **Editar solo** los ficheros, **Plan** (solo mirar y proponer) o **Todo**. Shift+Tab pasa de uno a otro.
+
+Con el panel vacío salen unas **ideas para empezar** que llenan la caja:
+
+![El panel vacío con ideas para empezar](docs/capturas/manual-claude-nuevo.png)
 
 Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, elegir el modelo, exportarla…
 
 ![Las órdenes de Claude](docs/capturas/manual-claude-ordenes.png)
 
+**Editar un mensaje y la cola**: al pasar el ratón por un mensaje tuyo sale el **lápiz**; al editarlo y volver a mandarlo, con Claude la conversación sigue desde antes de ese mensaje en una conversación nueva (la de antes queda intacta) y, si desde ahí se cambiaron ficheros, se pueden **deshacer sus cambios**. Lo que escribas mientras trabaja queda **en cola** y se puede editar, quitar o, con Claude, **mandárselo ya**. El botón del **reloj** en la cabecera del panel abre el **historial** de conversaciones de la carpeta, con **buscador** y agrupado por fechas (Hoy, Ayer, Esta semana, Este mes y Antes):
+
+![Editar un mensaje y la cola](docs/capturas/manual-claude-editar.png)
+
+![El historial de conversaciones, con buscador y por fechas](docs/capturas/manual-claude-historial.png)
+
 Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
 
 ### El mapa de los agentes
 
-El botón de la lista, en la cabecera del panel, cambia la conversación por el **mapa de los agentes**; la caja de escribir sigue abajo.
+El botón del mapa, en la cabecera del panel (a la izquierda de «+»), cambia la conversación por el **mapa de los agentes**; la caja de escribir sigue abajo.
 
 - **Agentes**: Claude y los subagentes que lanza para buscar, planear o hacer partes de la tarea, en árbol. Cada uno con lo que le encargaron (o lo que hace en ese momento), el tiempo que lleva y cuántos ficheros ha tocado. El punto late mientras trabaja, queda lleno al acabar y en rojo si falla.
 - **Ficheros**: los que han leído (punto hueco) o cambiado (punto lleno, en negrita), por carpetas, con el color del agente que los tocó. El que se está leyendo o cambiando ahora se ilumina.
 
 Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic en un fichero lo abre.
+
+### Herramientas de PDF para el agente
+
+Claude, Codex, Copilot y OpenCode reciben las herramientas de PDF de Cid como servidor MCP (`cid --mcp-pdf`): leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y mover páginas, sacar, partir y juntar, las propiedades, anotar y responder comentarios, rellenar formularios, proteger y los adjuntos. Se quita en **Ajustes → Modelos de IA → Agente** («Darle al agente las herramientas de PDF de Cid»).
 
 ### GitHub Copilot
 

@@ -98,6 +98,10 @@ pub struct Structure {
     pub encrypted: bool,
     /// El orden en que se calculan los campos (/CO del formulario).
     pub calc_order: Vec<ObjectId>,
+    /// Cómo llama el PDF a cada página (i, ii, 1…); vacío si no lo dice.
+    pub labels: Vec<String>,
+    pub layers: Vec<crate::pdfmeta::Layer>,
+    pub attachments: Vec<crate::pdfmeta::Attachment>,
 }
 
 /// Una imagen (la firma) puesta encima de una página.
@@ -165,7 +169,15 @@ pub fn read(path: &Path) -> Result<Structure, String> {
     let mut doc = load(path)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     let index: HashMap<ObjectId, usize> = pages.iter().enumerate().map(|(i, id)| (*id, i + 1)).collect();
-    let mut s = Structure { outline: outline(&doc, &index), annots: crate::pdfops::read_annots(&doc), encrypted: doc.encryption_state.is_some(), ..Default::default() };
+    let mut s = Structure {
+        outline: outline(&doc, &index),
+        annots: crate::pdfops::read_annots(&doc),
+        encrypted: doc.encryption_state.is_some(),
+        labels: crate::pdfmeta::page_labels(&doc),
+        layers: crate::pdfmeta::layers(&doc),
+        attachments: crate::pdfmeta::attachments(&doc),
+        ..Default::default()
+    };
     // Los enlaces y en qué página está cada anotación.
     let mut annot_page: HashMap<ObjectId, usize> = HashMap::new();
     for (i, pid) in pages.iter().enumerate() {
@@ -422,7 +434,7 @@ fn link_target(doc: &Document, d: &Dictionary, index: &HashMap<ObjectId, usize>,
 }
 
 /// Un destino: [página /XYZ x y zoom], [página /FitH y]…, o su nombre.
-fn dest_target(doc: &Document, o: &Object, index: &HashMap<ObjectId, usize>) -> Option<Target> {
+pub(crate) fn dest_target(doc: &Document, o: &Object, index: &HashMap<ObjectId, usize>) -> Option<Target> {
     match deref(doc, o) {
         Object::Array(a) => {
             let page = match a.first()? {
@@ -448,7 +460,7 @@ fn dest_target(doc: &Document, o: &Object, index: &HashMap<ObjectId, usize>) -> 
 }
 
 /// Un destino con nombre: en /Dests del catálogo o en el árbol /Names /Dests.
-fn named_dest(doc: &Document, name: &[u8]) -> Option<Object> {
+pub(crate) fn named_dest(doc: &Document, name: &[u8]) -> Option<Object> {
     let cat = doc.catalog().ok()?;
     if let Some(d) = dict(doc, cat, b"Dests").and_then(|d| d.get(name).ok()) {
         return Some(deref(doc, d).clone());
@@ -457,7 +469,7 @@ fn named_dest(doc: &Document, name: &[u8]) -> Option<Object> {
     name_tree(doc, tree, name, 0)
 }
 
-fn name_tree(doc: &Document, node: &Dictionary, name: &[u8], depth: usize) -> Option<Object> {
+pub(crate) fn name_tree(doc: &Document, node: &Dictionary, name: &[u8], depth: usize) -> Option<Object> {
     if depth > 30 {
         return None;
     }

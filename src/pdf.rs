@@ -8,7 +8,7 @@ use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask};
 use hayro::hayro_syntax::Pdf;
-use hayro::kurbo::{BezPath, Point, Rect};
+use hayro::kurbo::{Affine, BezPath, Point, Rect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use std::path::{Path, PathBuf};
@@ -54,22 +54,73 @@ fn open(path: &Path) -> Result<Arc<Pdf>, String> {
     Ok(pdf)
 }
 
+/// Girar la vista `rot` cuartos de vuelta a la derecha (sin cambiar el
+/// PDF): lo que lleva de la página tal como es a como se ve, y su tamaño.
+fn turn(w: f64, h: f64, rot: u8) -> (Affine, f64, f64) {
+    match rot % 4 {
+        1 => (Affine::new([0.0, 1.0, -1.0, 0.0, h, 0.0]), h, w),
+        2 => (Affine::new([-1.0, 0.0, 0.0, -1.0, w, h]), w, h),
+        3 => (Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, w]), h, w),
+        _ => (Affine::IDENTITY, w, h),
+    }
+}
+
 /// Cuántas páginas tiene y la proporción (alto / ancho) de la primera.
 pub fn info(path: &Path) -> Result<(usize, f32), String> {
+    info_rot(path, 0)
+}
+
+/// Lo mismo, con la vista girada `rot` cuartos de vuelta.
+pub fn info_rot(path: &Path, rot: u8) -> Result<(usize, f32), String> {
     let pdf = open(path)?;
     let pages = pdf.pages();
     let ratio = pages.first().map(|p| p.render_dimensions()).filter(|(w, _)| *w > 0.0).map(|(w, h)| h / w).unwrap_or(1.414);
-    Ok((pages.len(), ratio))
+    Ok((pages.len(), if rot % 2 == 1 { 1.0 / ratio } else { ratio }))
 }
 
 /// De cada página: su tamaño tal como se ve (en puntos) y lo que lleva de
 /// sus coordenadas de PDF a esas (origen arriba a la izquierda, ya girada).
 pub fn page_transforms(path: &Path) -> Result<Vec<(f32, f32, [f64; 6])>, String> {
+    page_transforms_rot(path, 0)
+}
+
+/// Lo mismo, con la vista girada `rot` cuartos de vuelta.
+pub fn page_transforms_rot(path: &Path, rot: u8) -> Result<Vec<(f32, f32, [f64; 6])>, String> {
     let pdf = open(path)?;
     Ok(pdf.pages().iter().map(|p| {
         let (w, h) = p.render_dimensions();
-        (w, h, p.initial_transform(true).to_kurbo().as_coeffs())
+        let (t, vw, vh) = turn(w as f64, h as f64, rot);
+        (vw as f32, vh as f32, (t * p.initial_transform(true).to_kurbo()).as_coeffs())
     }).collect())
+}
+
+/// Un trozo de la página `n` (o entera), con la vista girada `rot` cuartos
+/// de vuelta: `width` es el ancho en píxeles de la página entera y
+/// `region`, el trozo (de 0 a 1, como x0, y0, x1, y1). Para ver nítido con
+/// mucho aumento sin dibujar la página entera, que no cabría.
+pub fn render_view(path: &Path, n: usize, width: u32, rot: u8, region: Option<[f32; 4]>) -> Result<egui::ColorImage, String> {
+    if rot % 4 == 0 && region.is_none() {
+        return render_page(path, n, width);
+    }
+    let pdf = open(path)?;
+    let pages = pdf.pages();
+    let page = pages.get(n.wrapping_sub(1)).ok_or_else(|| format!("no hay página {n}"))?;
+    let (w, h) = page.render_dimensions();
+    let (t, vw, vh) = turn(w as f64, h as f64, rot);
+    let scale = (width as f64 / vw.max(1.0)).clamp(0.05, 64.0);
+    let (fw, fh) = (vw * scale, vh * scale);
+    let u = region.unwrap_or([0.0, 0.0, 1.0, 1.0]).map(|x| x.clamp(0.0, 1.0) as f64);
+    let (ox, oy) = ((u[0] * fw).floor(), (u[1] * fh).floor());
+    let tw = (((u[2] * fw).ceil() - ox).max(1.0)).min(16_000.0) as u16;
+    let th = (((u[3] * fh).ceil() - oy).max(1.0)).min(16_000.0) as u16;
+    let cache = RenderCache::new();
+    let mut ctx = hayro::vello_cpu::RenderContext::new(tw, th);
+    let transform = Affine::translate((-ox, -oy)) * Affine::scale(scale) * t * page.initial_transform(true).to_kurbo();
+    hayro::render_into(page, &cache, &InterpreterSettings::default(), &RenderSettings::default(), &mut ctx, transform);
+    ctx.flush();
+    let mut px = hayro::vello_cpu::Pixmap::new(ctx.width(), ctx.height());
+    ctx.render_with(&mut px, &mut hayro::vello_cpu::Resources::default(), hayro::vello_cpu::RasterizerSettings { target_init: hayro::vello_cpu::TargetInit::Clear(WHITE), ..Default::default() });
+    Ok(egui::ColorImage::from_rgba_unmultiplied([px.width() as usize, px.height() as usize], px.data_as_u8_slice()))
 }
 
 /// La página `n` (desde 1), `width` píxeles de ancho, sobre blanco.
@@ -126,6 +177,12 @@ impl<'a> Device<'a> for TextDev {
 /// Las palabras de una página (en el orden en que se dibujan, que suele ser
 /// el de lectura) y el tamaño de la página en puntos.
 pub fn page_words(path: &Path, n: usize) -> Option<(f32, f32, Vec<(egui::Rect, String)>)> {
+    page_words_rot(path, n, 0)
+}
+
+/// Lo mismo, con la vista girada `rot` cuartos de vuelta (las palabras se
+/// juntan en la página sin girar y luego se giran sus cajas).
+pub fn page_words_rot(path: &Path, n: usize, rot: u8) -> Option<(f32, f32, Vec<(egui::Rect, String)>)> {
     let pdf = open(path).ok()?;
     let pages = pdf.pages();
     let page = pages.get(n.wrapping_sub(1))?;
@@ -134,7 +191,20 @@ pub fn page_words(path: &Path, n: usize) -> Option<(f32, f32, Vec<(egui::Rect, S
     let mut ctx = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, w as f64, h as f64), &cache, page.xref(), InterpreterSettings::default());
     let mut dev = TextDev::default();
     interpret_page(page, &mut ctx, &mut dev);
-    Some((w, h, words(&dev.glyphs)))
+    let ws = words(&dev.glyphs);
+    if rot % 4 == 0 {
+        return Some((w, h, ws));
+    }
+    let (t, vw, vh) = turn(w as f64, h as f64, rot);
+    let ws = ws
+        .into_iter()
+        .map(|(r, s)| {
+            let a = t * Point::new(r.min.x as f64, r.min.y as f64);
+            let b = t * Point::new(r.max.x as f64, r.max.y as f64);
+            (egui::Rect::from_two_pos(egui::pos2(a.x as f32, a.y as f32), egui::pos2(b.x as f32, b.y as f32)), s)
+        })
+        .collect();
+    Some((vw as f32, vh as f32, ws))
 }
 
 /// Letras → palabras: se parte en los espacios, en los huecos (hay PDF que
@@ -190,6 +260,27 @@ pub fn plain_text(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn girar_la_vista_y_trozos() {
+        let dir = std::env::temp_dir().join(format!("cid-pdfrot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.pdf");
+        std::fs::write(&p, crate::pdfdoc::tests::sample()).unwrap();
+        let (_, r0) = info_rot(&p, 0).unwrap();
+        let (_, r1) = info_rot(&p, 1).unwrap();
+        assert!((r0 * r1 - 1.0).abs() < 1e-4);
+        let g = page_transforms_rot(&p, 1).unwrap();
+        assert!(g[0].0 > g[0].1);
+        let full = render_view(&p, 1, 400, 1, None).unwrap();
+        assert!(full.resolution()[0] == 400 && full.resolution()[1] < 400);
+        let half = render_view(&p, 1, 400, 1, Some([0.5, 0.0, 1.0, 1.0])).unwrap();
+        assert_eq!(half.resolution()[0], 200);
+        // Las palabras, giradas, dentro de la página girada.
+        let (w, h, ws) = page_words_rot(&p, 1, 1).unwrap();
+        assert!(ws.iter().all(|(r, _)| r.min.x >= -1.0 && r.max.x <= w + 1.0 && r.max.y <= h + 1.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn letras_a_palabras() {

@@ -3,6 +3,48 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## 0.9.3 · 18 de diciembre de 2026
+
+### Novedades
+- **El panel del agente, más como el de VS Code**: la caja lleva dentro su
+  barra (clip para adjuntar, el fichero que se le da como contexto, que se
+  pulsa para darlo o no, y la flecha de enviar o el cuadrado de parar); las
+  herramientas salen con su icono y la ruta desde el proyecto, que se abre
+  con un clic; botón de copiar al final de cada respuesta y en tus mensajes;
+  ideas para empezar con el panel vacío; y el historial con buscador y
+  agrupado por fechas (Hoy, Ayer, Esta semana…).
+- **Editar un mensaje ya mandado** (el lápiz al pasar el ratón): al
+  mandarlo, la conversación sigue desde antes de él (con Claude, en una
+  conversación nueva sacada de la de antes, que queda intacta) y, si se
+  quiere, se deshacen los cambios que hizo desde ahí. Con Copilot, OpenCode
+  y Codex, solo el primero (se empieza de cero).
+- **La cola, editable**: lo escrito mientras el agente trabaja espera a que
+  acabe el turno y, hasta entonces, se puede editar, quitar o (con Claude)
+  mandárselo ya.
+- **PDF: guardar por partes y recuperar**: lo cambiado se añade al final del
+  fichero (rápido, y sin tocar firmas ni lo que había) y siempre pasando por
+  un temporal comprobado; lo no guardado se copia cada minuto y, si Cid se
+  cierra, se ofrece recuperarlo. Si el PDF cambia en el disco, se vuelve a leer.
+- **PDF: partir y juntar mejor**: partir cada tantas páginas o delante de
+  las que se digan; juntar con otros PDF, cada uno con su marcador. Al
+  partir, juntar o sacar páginas se conservan enlaces, índice, campos, capas
+  y adjuntos.
+- **PDF: propiedades del documento**: título, autor, asunto y palabras
+  clave (se cambian), versión, tamaño, fuentes, cifrado y permisos.
+- **PDF: para leer**: la numeración propia de las páginas («iv (4 de
+  120)»), buscador en el índice, tamaño de las miniaturas, girar la vista sin
+  cambiar el PDF, modo lectura a pantalla completa y nitidez a cualquier zoom
+  (se dibuja por trozos).
+- **PDF: capas y adjuntos** en la barra lateral (encender y apagar capas;
+  abrir, guardar, añadir y quitar adjuntos) y **respuestas** a los comentarios.
+- **OCR revisado**: antes limpia el escaneo (derecho, enderezado, sin motas,
+  en blanco y negro) y, si se quiere, se revisa antes de aceptarlo: cada
+  palabra coloreada por lo segura que es, `Tab` a la siguiente dudosa, un
+  diccionario propio y volver a leer una zona.
+- **Herramientas de PDF para el agente**: Claude, Codex, Copilot y OpenCode
+  pueden leer, anotar, rellenar, partir y juntar PDF con las de Cid (un
+  servidor MCP). Se quita en Ajustes → Modelos de IA.
+
 ## 0.9.2 · 16 de diciembre de 2026
 
 ### Novedades

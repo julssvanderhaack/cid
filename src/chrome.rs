@@ -2806,7 +2806,24 @@ impl App {
                 }
                 rf.on_hover_text(tr(if two { "Ver las dos páginas enteras" } else { "Ver la página entera" }));
                 rt.on_hover_text(tr(if two { "Una página cada vez" } else { "Dos páginas, una al lado de la otra" }));
-                right_edge = pair.left() - 8.0;
+                // Girar lo que se ve (el PDF no cambia) y leer sin nada más.
+                let turned = self.doc().and_then(|d| d.pdf.as_ref()).is_some_and(|p| p.view_rot != 0);
+                let turn = pair.translate(vec2(-(h + 3.0), 0.0));
+                let read = turn.translate(vec2(-(h + 3.0), 0.0));
+                let ro = icon_button(ui, turn, Id::unique("status-pdf-turn"), Icon::Redo, lk, turned, true);
+                let rr = icon_button(ui, read, Id::unique("status-pdf-read"), Icon::Fullscreen, lk, false, true);
+                if ro.clicked() {
+                    self.actions.push(Action::Pdf(crate::pdftools::PdfCmd::TurnView(1)));
+                }
+                if ro.secondary_clicked() {
+                    self.actions.push(Action::Pdf(crate::pdftools::PdfCmd::TurnView(-1)));
+                }
+                if rr.clicked() {
+                    self.actions.push(Action::PdfReadMode);
+                }
+                ro.on_hover_text(tr("Girar la vista (clic derecho: al otro lado); el PDF no cambia"));
+                rr.on_hover_text(tr("Modo lectura: a pantalla completa, sin nada más (Esc para salir)"));
+                right_edge = read.left() - 8.0;
             }
             right_edge -= 4.0;
         }

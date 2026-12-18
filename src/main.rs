@@ -63,8 +63,11 @@ mod keys;
 mod pdf;
 mod pdfdoc;
 mod pdfexport;
+mod ocrprep;
 mod pdfops;
 mod pdfjs;
+mod pdfmcp;
+mod pdfmeta;
 mod pdfredact;
 mod pdfsign;
 mod pdftools;
@@ -570,6 +573,10 @@ fn main() -> eframe::Result {
     let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if raw.first().is_some_and(|a| a == "--cid-cobertura") {
         std::process::exit(coverage::helper(&raw[1..]));
+    }
+    // Las herramientas de PDF para los agentes de IA (servidor MCP, sin ventana).
+    if raw.first().is_some_and(|a| a == "--mcp-pdf") {
+        std::process::exit(pdfmcp::run(&raw[1..]));
     }
     // Un solo Cid (si se compila con la característica `una-instancia`).
     let (new, args) = cli(std::env::args_os().skip(1));

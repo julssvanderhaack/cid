@@ -391,6 +391,13 @@ impl AgentState {
         );
     }
 
+    /// Quita de la cola un mensaje que aún no se le ha mandado.
+    pub(crate) fn acp_unqueue(&mut self, uuid: &str) -> bool {
+        let n = self.acp.queue.len();
+        self.acp.queue.retain(|q| q.0 != uuid);
+        self.acp.queue.len() != n
+    }
+
     /// Un mensaje para Copilot: se manda ya o, si aún se abre la sesión o
     /// está trabajando, en cuanto pueda. False si la CLI no lo coge.
     pub(crate) fn acp_prompt(&mut self, uuid: String, blocks: Vec<Value>) -> bool {
@@ -534,13 +541,15 @@ impl AgentState {
     /// Abre la sesión: retoma la de ahora o empieza una.
     fn acp_open(&mut self) {
         let cwd = self.acp.cwd.to_string_lossy().into_owned();
+        // Las herramientas de PDF de Cid, si están activadas.
+        let servers: Vec<Value> = self.pdf_mcp.iter().map(|exe| json!({"name": "cid-pdf", "command": exe, "args": ["--mcp-pdf"], "env": []})).collect();
         self.acp.open_id = match self.session.clone() {
             Some(s) => {
                 self.acp.loading = true;
                 self.acp.replay_shown = self.acp.show_replay;
-                self.acp_send("session/load", json!({"sessionId": s, "cwd": cwd, "mcpServers": []}))
+                self.acp_send("session/load", json!({"sessionId": s, "cwd": cwd, "mcpServers": servers}))
             }
-            None => self.acp_send("session/new", json!({"cwd": cwd, "mcpServers": []})),
+            None => self.acp_send("session/new", json!({"cwd": cwd, "mcpServers": servers})),
         };
     }
 
@@ -634,6 +643,7 @@ impl AgentState {
         self.touched = true;
         while let Some((uuid, blocks)) = self.acp.queue.pop_front() {
             // Lo que esperaba en la cola pasa ya a la conversación.
+            self.drafts.remove(&uuid);
             if let Some(k) = self.queued.iter().position(|q| q.0 == uuid) {
                 let (_, text) = self.queued.remove(k);
                 self.msgs.push(Msg { role: Role::User, text, streaming: false });

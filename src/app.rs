@@ -91,6 +91,8 @@ pub enum Action {
     /// En un PDF: dos páginas una al lado de la otra, y ver la página entera.
     PdfTwoPages,
     PdfFitPage,
+    /// En un PDF: leer a pantalla completa (dos páginas, sin nada más), o salir.
+    PdfReadMode,
     /// La imagen de la firma, elegida para ponerla en el PDF.
     PdfSignature(PathBuf),
     /// Elegir la imagen de la firma (el diálogo de ficheros).
@@ -1541,6 +1543,26 @@ impl App {
             Action::PdfFitPage => {
                 if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
                     pdf.fit = true;
+                }
+            }
+            Action::PdfReadMode => {
+                let on = !self.doc().and_then(|d| d.pdf.as_ref()).is_some_and(|p| p.read_mode);
+                if let Some(pdf) = self.doc_mut().and_then(|d| d.pdf.as_mut()) {
+                    pdf.read_mode = on;
+                    pdf.two = on && pdf.pages > 1;
+                    pdf.fit = true;
+                    if on {
+                        pdf.tools_bar = false;
+                    }
+                }
+                // Solo el PDF, a pantalla completa (como F11 en «solo el editor»).
+                if self.zen != on {
+                    self.zen = on;
+                    self.zen_side = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+                }
+                if on {
+                    self.say("Modo lectura · Esc para salir", false);
                 }
             }
             Action::Complete => self.update_completion(ctx, true),

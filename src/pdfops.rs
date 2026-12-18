@@ -68,6 +68,85 @@ pub fn write(doc: &mut Document, to: &Path) -> Result<(), String> {
     crate::fsutil::write_atomic(to, &out).map_err(|e| e.to_string())
 }
 
+/// Dos objetos iguales (los flujos, sin mirar dónde estaban en el fichero).
+fn same(a: &Object, b: &Object) -> bool {
+    match (a, b) {
+        (Object::Stream(x), Object::Stream(y)) => x.dict == y.dict && x.content == y.content,
+        _ => a == b,
+    }
+}
+
+/// Los bytes de `orig` con lo cambiado en `new` añadido al final (una
+/// actualización incremental): lo de antes queda tal cual, byte a byte (y
+/// con ello las firmas). Con contraseña, lo añadido se cifra con las mismas
+/// claves. Devuelve `None` si no ha cambiado nada; un error si no se puede
+/// (un PDF reparado al leerlo, sin tabla de referencias fiable).
+#[allow(deprecated)]
+pub fn incremental(orig: &[u8], password: Option<&str>, new: &Document) -> Result<Option<Vec<u8>>, String> {
+    let prev = match password {
+        Some(p) => Document::load_mem_with_password(orig, p),
+        None => Document::load_mem(orig),
+    }
+    .map_err(|e| e.to_string())?;
+    if prev.is_encrypted() {
+        return Err("hace falta la contraseña".into());
+    }
+    if prev.xref_start == 0 {
+        return Err("el PDF estaba dañado".into());
+    }
+    let mut inc = lopdf::IncrementalDocument::create_from(orig.to_vec(), prev);
+    let mut changed = 0;
+    for (id, obj) in &new.objects {
+        let old = inc.get_prev_documents().objects.get(id);
+        if old.is_some_and(|o| same(o, obj)) {
+            continue;
+        }
+        // Lo que se regenera al guardar (las tablas en flujo) no se copia.
+        if let Object::Stream(s) = obj {
+            if matches!(s.dict.get(b"Type").ok(), Some(Object::Name(n)) if n == b"XRef" || n == b"ObjStm") {
+                continue;
+            }
+        }
+        inc.new_document.objects.insert(*id, obj.clone());
+        changed += 1;
+    }
+    for key in [b"Root".as_slice(), b"Info"] {
+        let (a, b) = (inc.get_prev_documents().trailer.get(key).ok().cloned(), new.trailer.get(key).ok().cloned());
+        if a != b {
+            match b {
+                Some(o) => inc.new_document.trailer.set(key, o),
+                None => {
+                    inc.new_document.trailer.remove(key);
+                }
+            }
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        return Ok(None);
+    }
+    inc.new_document.max_id = inc.new_document.max_id.max(new.max_id);
+    inc.new_document.trailer.set("Size", Object::Integer(inc.new_document.max_id as i64 + 1));
+    let mut out = Vec::new();
+    inc.save_to(&mut out).map_err(|e| e.to_string())?;
+    // Comprobado: se vuelve a leer y tiene lo mismo.
+    let back = match password {
+        Some(p) => Document::load_mem_with_password(&out, p),
+        None => Document::load_mem(&out),
+    }
+    .map_err(|e| format!("la actualización no se lee: {e}"))?;
+    if back.is_encrypted() || back.get_pages().len() != new.get_pages().len() {
+        return Err("la actualización no se lee bien".into());
+    }
+    if password.is_none() && inc.get_prev_documents().encryption_state.is_none() {
+        let pdf = hayro::hayro_syntax::Pdf::new(out.clone()).map_err(|e| format!("{e:?}"))?;
+        if pdf.pages().len() != new.get_pages().len() {
+            return Err("la actualización no se dibuja bien".into());
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Pide contraseña para abrirlo.
 pub fn needs_password(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else { return false };
@@ -88,7 +167,7 @@ pub fn pages(doc: &Document) -> Vec<ObjectId> {
 }
 
 /// Lo que una página tiene o hereda de sus padres.
-fn inherited(doc: &Document, pid: ObjectId, key: &[u8]) -> Option<Object> {
+pub(crate) fn inherited(doc: &Document, pid: ObjectId, key: &[u8]) -> Option<Object> {
     let mut id = Some(pid);
     for _ in 0..40 {
         let d = doc.get_dictionary(id?).ok()?;
@@ -100,7 +179,7 @@ fn inherited(doc: &Document, pid: ObjectId, key: &[u8]) -> Option<Object> {
     None
 }
 
-fn box_of(doc: &Document, pid: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
+pub(crate) fn box_of(doc: &Document, pid: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
     let o = inherited(doc, pid, key)?;
     let a = deref(doc, &o).as_array().ok()?;
     let v: Vec<f64> = a.iter().filter_map(|o| num(doc, o)).collect();
@@ -165,7 +244,7 @@ impl Frame {
 
 /// Deja todas las páginas colgando del nodo raíz, cada una con lo que
 /// heredaba: así se pueden reordenar. Devuelve el nodo raíz.
-fn flatten(doc: &mut Document) -> Result<ObjectId, String> {
+pub(crate) fn flatten(doc: &mut Document) -> Result<ObjectId, String> {
     let root = doc.catalog().map_err(|e| e.to_string())?.get(b"Pages").and_then(Object::as_reference).map_err(|e| e.to_string())?;
     for pid in pages(doc) {
         let own: Vec<(&[u8], Object)> = [&b"Resources"[..], b"MediaBox", b"CropBox", b"Rotate"]
@@ -302,7 +381,9 @@ pub fn rotate(doc: &mut Document, which: &[usize], by: i64) -> Result<(), String
 pub fn delete(doc: &mut Document, which: &[usize]) -> Result<(), String> {
     let all = pages(doc);
     let keep: Vec<ObjectId> = all.iter().enumerate().filter(|(i, _)| !which.contains(&(i + 1))).map(|(_, p)| *p).collect();
+    let gone: HashSet<ObjectId> = all.iter().copied().filter(|p| !keep.contains(p)).collect();
     set_order(doc, &keep)?;
+    crate::pdfmeta::forget_pages(doc, &gone)?;
     prune_fields(doc);
     doc.prune_objects();
     Ok(())
@@ -345,12 +426,15 @@ pub fn insert_blank(doc: &mut Document, after: usize) -> Result<(), String> {
 }
 
 /// Mete las páginas de `other` detrás de la `after` (0: al principio), con
-/// sus campos. Devuelve cuántas son.
-pub fn insert_doc(doc: &mut Document, mut other: Document, after: usize) -> Result<usize, String> {
+/// sus campos, sus destinos con nombre, sus capas, sus adjuntos y su índice
+/// (dentro de una entrada `title`, si se da). Devuelve cuántas son.
+pub fn insert_doc(doc: &mut Document, mut other: Document, after: usize, title: Option<&str>) -> Result<usize, String> {
     flatten(&mut other)?;
     other.renumber_objects_with(doc.max_id + 1);
     doc.max_id = doc.max_id.max(other.max_id);
+    let extras = crate::pdfmeta::take_extras(&other);
     let theirs = pages(&other);
+    let first = theirs.first().copied();
     let fields: Vec<Object> = other
         .catalog()
         .ok()
@@ -371,8 +455,27 @@ pub fn insert_doc(doc: &mut Document, mut other: Document, after: usize) -> Resu
     if !fields.is_empty() {
         add_fields(doc, fields)?;
     }
+    crate::pdfmeta::put_extras(doc, extras, title, first)?;
     doc.prune_objects();
     Ok(n)
+}
+
+/// Junta varios PDF en uno: cada uno con una entrada en el índice (su
+/// nombre), y su propio índice dentro.
+pub fn combine(docs: Vec<(String, Document)>) -> Result<Document, String> {
+    let mut it = docs.into_iter();
+    let (name, mut doc) = it.next().ok_or("no hay PDF que juntar")?;
+    flatten(&mut doc)?;
+    let own = crate::pdfmeta::read_outline(&doc);
+    let first = pages(&doc).first().copied().ok_or("el PDF no tiene páginas")?;
+    let outline = vec![crate::pdfmeta::Node { title: name, dest: Some(Object::Array(vec![first.into(), "Fit".into()])), action: None, open: false, kids: own }];
+    crate::pdfmeta::write_outline(&mut doc, &outline)?;
+    for (name, other) in it {
+        let at = pages(&doc).len();
+        insert_doc(&mut doc, other, at, Some(&name))?;
+    }
+    doc.prune_objects();
+    Ok(doc)
 }
 
 /// Un PDF nuevo con solo las páginas `which` (desde 1), en ese orden.
@@ -380,11 +483,10 @@ pub fn extract(doc: &Document, which: &[usize]) -> Result<Document, String> {
     let mut d = doc.clone();
     let all = pages(&d);
     let keep: Vec<ObjectId> = which.iter().filter_map(|n| all.get(n.wrapping_sub(1)).copied()).collect();
+    let gone: HashSet<ObjectId> = all.iter().copied().filter(|p| !keep.contains(p)).collect();
     set_order(&mut d, &keep)?;
-    // El índice llevaría a páginas que no están.
-    if let Ok(c) = d.catalog_mut() {
-        c.remove(b"Outlines");
-    }
+    // Lo que llevaba a páginas que no están (el índice, enlaces, destinos) se quita.
+    crate::pdfmeta::forget_pages(&mut d, &gone)?;
     prune_fields(&mut d);
     d.prune_objects();
     Ok(d)
@@ -709,7 +811,7 @@ pub fn add_annot(doc: &mut Document, a: &NewAnnot) -> Result<ObjectId, String> {
 }
 
 /// Añade la anotación a la lista de la página.
-fn push_annot(doc: &mut Document, pid: ObjectId, id: ObjectId) -> Result<(), String> {
+pub(crate) fn push_annot(doc: &mut Document, pid: ObjectId, id: ObjectId) -> Result<(), String> {
     let cur = doc.get_dictionary(pid).map_err(|e| e.to_string())?.get(b"Annots").ok().cloned();
     match cur {
         Some(Object::Reference(aid)) => {
@@ -729,11 +831,11 @@ fn push_annot(doc: &mut Document, pid: ObjectId, id: ObjectId) -> Result<(), Str
 }
 
 /// Las anotaciones de una página (sus referencias).
-fn annot_refs(doc: &Document, pid: ObjectId) -> Vec<ObjectId> {
+pub(crate) fn annot_refs(doc: &Document, pid: ObjectId) -> Vec<ObjectId> {
     doc.get_dictionary(pid).ok().and_then(|d| d.get(b"Annots").ok()).map(|a| deref(doc, a)).and_then(|a| a.as_array().ok()).map(|a| a.iter().filter_map(|o| o.as_reference().ok()).collect()).unwrap_or_default()
 }
 
-fn set_annot_refs(doc: &mut Document, pid: ObjectId, list: Vec<ObjectId>) -> Result<(), String> {
+pub(crate) fn set_annot_refs(doc: &mut Document, pid: ObjectId, list: Vec<ObjectId>) -> Result<(), String> {
     let arr = Object::Array(list.into_iter().map(Object::Reference).collect());
     match doc.get_dictionary(pid).map_err(|e| e.to_string())?.get(b"Annots").ok().cloned() {
         Some(Object::Reference(aid)) => {
@@ -744,15 +846,53 @@ fn set_annot_refs(doc: &mut Document, pid: ObjectId, list: Vec<ObjectId>) -> Res
     Ok(())
 }
 
+/// Responde a una anotación: otra nota (sin dibujo, como en Acrobat) que
+/// dice a cuál contesta (/IRT).
+pub fn add_reply(doc: &mut Document, page: usize, to: ObjectId, text_: &str, author: &str) -> Result<ObjectId, String> {
+    let pid = *pages(doc).get(page.wrapping_sub(1)).ok_or("no existe la página")?;
+    let parent = doc.get_dictionary(to).map_err(|e| e.to_string())?;
+    let rect = parent.get(b"Rect").ok().cloned().unwrap_or_else(|| Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
+    let mut d = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => rect,
+        "IRT" => to,
+        "RT" => "R",
+        "Contents" => lopdf::text_string(text_),
+        "M" => Object::string_literal(pdf_date()),
+        "CreationDate" => Object::string_literal(pdf_date()),
+        "P" => pid,
+        "Name" => "Comment",
+        "F" => 4,
+    };
+    if !author.is_empty() {
+        d.set("T", lopdf::text_string(author));
+    }
+    let id = doc.add_object(d);
+    push_annot(doc, pid, id)?;
+    Ok(id)
+}
+
 /// Quita una anotación (y su ventanita, si la tiene).
 pub fn delete_annot(doc: &mut Document, page: usize, id: ObjectId) -> Result<(), String> {
     let pid = *pages(doc).get(page.wrapping_sub(1)).ok_or("no existe la página")?;
-    let popup = doc.get_dictionary(id).ok().and_then(|d| d.get(b"Popup").ok()).and_then(|p| p.as_reference().ok());
-    let list: Vec<ObjectId> = annot_refs(doc, pid).into_iter().filter(|a| *a != id && Some(*a) != popup).collect();
+    // Con ella se van sus respuestas (y las respuestas a esas) y sus ventanitas.
+    let all = annot_refs(doc, pid);
+    let irt = |a: &ObjectId| doc.get_dictionary(*a).ok().and_then(|d| d.get(b"IRT").ok()).and_then(|r| r.as_reference().ok());
+    let mut gone: HashSet<ObjectId> = [id].into();
+    loop {
+        let more: Vec<ObjectId> = all.iter().filter(|a| !gone.contains(a) && irt(a).is_some_and(|p| gone.contains(&p))).copied().collect();
+        if more.is_empty() {
+            break;
+        }
+        gone.extend(more);
+    }
+    let popups: Vec<ObjectId> = gone.iter().filter_map(|a| doc.get_dictionary(*a).ok().and_then(|d| d.get(b"Popup").ok()).and_then(|p| p.as_reference().ok())).collect();
+    gone.extend(popups);
+    let list: Vec<ObjectId> = all.into_iter().filter(|a| !gone.contains(a)).collect();
     set_annot_refs(doc, pid, list)?;
-    doc.objects.remove(&id);
-    if let Some(p) = popup {
-        doc.objects.remove(&p);
+    for g in gone {
+        doc.objects.remove(&g);
     }
     Ok(())
 }
@@ -823,6 +963,8 @@ pub struct Annot {
     pub author: String,
     pub date: String,
     pub color: Option<[f32; 3]>,
+    /// Es una respuesta a otra (/IRT).
+    pub reply_to: Option<ObjectId>,
 }
 
 const MARKUP: &[&str] = &["Text", "FreeText", "Highlight", "Underline", "StrikeOut", "Squiggly", "Ink", "Square", "Circle", "Line", "Polygon", "PolyLine", "Stamp", "Caret", "FileAttachment", "Sound", "Redact"];
@@ -848,7 +990,10 @@ pub fn read_annots(doc: &Document) -> Vec<Annot> {
                     _ => None,
                 }
             });
-            out.push(Annot { page: i + 1, id, kind, rect, text: get(b"Contents"), author: get(b"T"), date: show_date(&get(b"M")), color });
+            // Las respuestas (no las agrupadas, que son parte de la otra).
+            let group = d.get(b"RT").and_then(Object::as_name).ok() == Some(b"Group");
+            let reply_to = d.get(b"IRT").ok().and_then(|r| r.as_reference().ok()).filter(|_| !group);
+            out.push(Annot { page: i + 1, id, kind, rect, text: get(b"Contents"), author: get(b"T"), date: show_date(&get(b"M")), color, reply_to });
         }
     }
     out
@@ -1583,11 +1728,43 @@ mod tests {
         assert_eq!(pages(&ex).len(), 1);
         // Combinar: las dos del otro, al final.
         let mut d = sample();
-        assert_eq!(insert_doc(&mut d, sample(), 2).unwrap(), 2);
+        assert_eq!(insert_doc(&mut d, sample(), 2, None).unwrap(), 2);
         assert_eq!(pages(&d).len(), 4);
         let mut out = Vec::new();
         d.save_to(&mut out).unwrap();
         assert_eq!(pages(&Document::load_mem(&out).unwrap()).len(), 4);
+    }
+
+    #[test]
+    fn juntar_sin_perder_nada() {
+        // Un PDF con índice, un destino con nombre, un enlace a él y un adjunto.
+        let mut b = sample();
+        let bp = pages(&b);
+        crate::pdfmeta::write_outline(&mut b, &[crate::pdfmeta::Node { title: "Anexo".into(), dest: Some(Object::Array(vec![bp[1].into(), "Fit".into()])), action: None, open: false, kids: vec![] }]).unwrap();
+        crate::pdfmeta::set_names(&mut b, "Dests", vec![(b"fin".to_vec(), Object::Array(vec![bp[1].into(), "Fit".into()]))]).unwrap();
+        let link = b.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "Dest" => Object::string_literal("fin") });
+        push_annot(&mut b, bp[0], link).unwrap();
+        crate::pdfmeta::add_attachment(&mut b, "datos.csv", b"a;b").unwrap();
+        let d = combine(vec![("uno".into(), sample()), ("dos".into(), b)]).unwrap();
+        let all = pages(&d);
+        assert_eq!(all.len(), 4);
+        let o = crate::pdfmeta::read_outline(&d);
+        assert_eq!(o.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), vec!["uno", "dos"]);
+        assert_eq!(o[1].kids[0].title, "Anexo");
+        // El enlace de la página 3 sigue llevando a la 4.
+        let l = annot_refs(&d, all[2]).into_iter().find(|a| d.get_dictionary(*a).unwrap().get(b"Subtype").unwrap().as_name().unwrap() == b"Link").unwrap();
+        let to = d.get_dictionary(l).unwrap().get(b"Dest").unwrap().clone();
+        assert_eq!(crate::pdfmeta::dest_page(&d, &to, 0), Some(all[3]));
+        assert_eq!(crate::pdfmeta::attachments(&d).len(), 1);
+        // Al sacar solo la 3, el enlace (a la 4, que no está) se quita; el adjunto se queda.
+        let ex = extract(&d, &[3]).unwrap();
+        let p = pages(&ex);
+        assert!(annot_refs(&ex, p[0]).iter().all(|a| ex.get_dictionary(*a).unwrap().get(b"Subtype").unwrap().as_name().unwrap() != b"Link"));
+        assert!(crate::pdfmeta::read_outline(&ex).iter().all(|n| n.title != "Anexo"));
+        assert_eq!(crate::pdfmeta::attachments(&ex).len(), 1);
+        let mut out = Vec::new();
+        ex.clone().save_to(&mut out).unwrap();
+        assert!(out.len() < 20_000);
     }
 
     #[test]
@@ -1635,6 +1812,28 @@ mod tests {
         let w = words.iter().find(|w| w.1 == "invisible").expect("la capa de texto");
         assert!((w.0.left() - 100.0).abs() < 1.0 && (w.0.right() - 180.0).abs() < 2.0 && (w.0.top() - 200.0).abs() < 2.0, "{:?}", w.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guardar_al_final() {
+        // Clásico y con tablas en flujo (los PDF modernos).
+        for modern in [false, true] {
+            let mut d = sample();
+            let mut orig = Vec::new();
+            if modern { d.save_modern(&mut orig).unwrap() } else { d.save_to(&mut orig).unwrap() }
+            #[allow(deprecated)]
+            let mut new = Document::load_mem(&orig).unwrap();
+            assert!(incremental(&orig, None, &new).unwrap().is_none());
+            rotate(&mut new, &[2], 90).unwrap();
+            let out = incremental(&orig, None, &new).unwrap().unwrap();
+            assert!(out.starts_with(&orig));
+            #[allow(deprecated)]
+            let back = Document::load_mem(&out).unwrap();
+            let p2 = pages(&back)[1];
+            assert_eq!(back.get_dictionary(p2).unwrap().get(b"Rotate").unwrap().as_i64().unwrap(), 90);
+            let pdf = hayro::hayro_syntax::Pdf::new(out).unwrap();
+            assert_eq!(pdf.pages().len(), 2);
+        }
     }
 
     #[test]

@@ -160,6 +160,7 @@ impl App {
         let s = lk.size;
         let title = match fd.mode {
             FileMode::OpenFile => "Abrir archivo",
+            FileMode::AgentAttach => "Adjuntar a la conversación (Ctrl+clic para varios)",
             FileMode::OpenFolder => "Abrir carpeta",
             FileMode::SaveAs => "Guardar como",
             FileMode::Export(crate::print::Export::Html) => "Exportar a HTML",
@@ -174,8 +175,12 @@ impl App {
             FileMode::PdfPick(PdfPick::Data) => "Los datos del formulario (XFDF o FDF)",
             FileMode::PdfPick(PdfPick::Compare) => "El PDF con el que comparar",
             FileMode::PdfPick(PdfPick::Cert) => "El certificado (.p12 o .pfx)",
+            FileMode::PdfPick(PdfPick::Combine) => "Los PDF que juntar detrás de este (Ctrl+clic para varios)",
+            FileMode::PdfPick(PdfPick::Attach) => "El fichero que adjuntar al PDF",
             FileMode::PdfSave(PdfSave::Extract) => "Guardar las páginas en otro PDF",
             FileMode::PdfSave(PdfSave::Data) => "Exportar los datos del formulario (.xfdf o .fdf)",
+            FileMode::PdfSave(PdfSave::Combine) => "Guardar los PDF juntos",
+            FileMode::PdfSave(PdfSave::Attachment) => "Guardar el adjunto",
         };
         let size = vec2(920.0f32.min(full.width() - 40.0), 640.0f32.min(full.height() - 40.0));
         let rect = dialog_frame(ui, full, size, lk, id, title);
@@ -209,7 +214,7 @@ impl App {
             let p = PathBuf::from(expand_home(fd.path_text.trim()));
             if p.is_dir() {
                 go = Some(p);
-            } else if p.is_file() && matches!(fd.mode, FileMode::OpenFile | FileMode::Image | FileMode::Signature | FileMode::ImportNotes | FileMode::PdfPick(_)) {
+            } else if p.is_file() && matches!(fd.mode, FileMode::OpenFile | FileMode::AgentAttach | FileMode::Image | FileMode::Signature | FileMode::ImportNotes | FileMode::PdfPick(_)) {
                 accept.push(p);
             } else if let (Some(parent), true) = (p.parent().filter(|d| d.is_dir()), fd.mode.saves()) {
                 // Una ruta entera al guardar: su carpeta y su nombre.
@@ -409,7 +414,7 @@ impl App {
                 fd.sel = Some(k);
                 open_sel = true;
             } else if resp.clicked() {
-                if ctrl && matches!(fd.mode, FileMode::OpenFile | FileMode::Image | FileMode::Signature | FileMode::ImportNotes | FileMode::PdfPick(_)) && !e.dir {
+                if ctrl && matches!(fd.mode, FileMode::OpenFile | FileMode::AgentAttach | FileMode::Image | FileMode::Signature | FileMode::ImportNotes | FileMode::PdfPick(_)) && !e.dir {
                     // Ctrl+clic: varios ficheros a la vez.
                     if let Some(prev) = fd.sel.take().and_then(|k| view.get(k)).map(|i| &fd.entries[*i]).filter(|e| !e.dir) {
                         fd.picked.insert(prev.name.clone());
@@ -448,11 +453,13 @@ impl App {
             FileMode::ImportNotes => "Importar",
             FileMode::OpenFile if fd.picked.len() > 1 => "Abrir todos",
             FileMode::OpenFile => "Abrir",
+            FileMode::AgentAttach => "Adjuntar",
             FileMode::OpenFolder => "Abrir esta carpeta",
             FileMode::SaveAs => "Guardar",
             FileMode::Export(_) => "Exportar",
             FileMode::PdfPick(PdfPick::Insert) => "Insertar",
             FileMode::PdfPick(PdfPick::Compare) => "Comparar",
+            FileMode::PdfPick(PdfPick::Combine) => "Juntar",
             FileMode::PdfPick(_) => "Elegir",
             FileMode::PdfSave(_) => "Guardar",
         };
@@ -488,7 +495,7 @@ impl App {
                     None if ok_clicked => accept.push(fd.dir.clone()),
                     None => {}
                 },
-                FileMode::OpenFile | FileMode::Image | FileMode::Signature | FileMode::ImportNotes | FileMode::PdfPick(_) => {
+                FileMode::OpenFile | FileMode::AgentAttach | FileMode::Image | FileMode::Signature | FileMode::ImportNotes | FileMode::PdfPick(_) => {
                     if !fd.picked.is_empty() {
                         accept.extend(fd.picked.iter().map(|n| fd.dir.join(n)));
                         if let Some((name, false)) = &chosen {
@@ -523,13 +530,14 @@ impl App {
                     self.actions.push(Action::OpenPath(p));
                 }
             }
+            FileMode::AgentAttach => self.agent_attach(accept),
             FileMode::OpenFolder => self.actions.push(Action::OpenFolder(accept.remove(0))),
             FileMode::ImportNotes => self.actions.push(Action::ImportNotes(accept)),
             FileMode::Signature => self.actions.push(Action::PdfSignature(accept.remove(0))),
             FileMode::PdfPick(what) => self.actions.push(Action::PdfFiles(what, accept)),
             FileMode::PdfSave(what) => {
                 let mut p = accept.remove(0);
-                if what == PdfSave::Extract && p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("pdf")) {
+                if matches!(what, PdfSave::Extract | PdfSave::Combine) && p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("pdf")) {
                     p.set_extension("pdf");
                 }
                 if p.exists() {

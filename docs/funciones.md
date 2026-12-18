@@ -18,6 +18,16 @@ cada cosa, dónde guarda lo suyo, los ajustes y el mapa del código.
 | **Ajustes** por páginas; los temas de Omarchy, cada uno con sus colores. | **Temas claros y oscuros**; los colores de las pestañas, a tu gusto. |
 | ![El panel de pruebas con lo que salió de cada una](capturas/pruebas.png) | ![Ajustes: el desplegable de los botones de la ventana](capturas/botones.png) |
 | **Pruebas** de todo el proyecto (Rust, Python, Go, JavaScript, Ada): todas, las que fallaron o una sola, con ✓ y ✗, y su **cobertura**. | **Botones de la ventana** en el estilo que prefieras, cada uno con su muestra. |
+| ![Un PDF con su índice y miniaturas](capturas/manual-pdf.png) | ![Las propiedades del documento](capturas/manual-pdf-propiedades.png) |
+| **PDF** con la numeración propia, miniaturas de tamaño ajustable, índice con buscador, giro de vista, modo lectura, capas y adjuntos. | **Propiedades del documento**: título, autor, asunto, palabras clave, versión, fuentes y permisos. |
+| ![Partir un PDF en trozos](capturas/manual-pdf-partir.png) | ![Los adjuntos de un PDF](capturas/manual-pdf-adjuntos.png) |
+| **Partir y juntar PDF** conservando enlaces, índice, campos, capas y adjuntos. | **Capas y adjuntos** en la barra lateral: abrir, guardar, añadir y quitar. |
+| ![Revisando el texto reconocido por OCR](capturas/manual-ocr-revisar.png) | ![Las opciones del OCR](capturas/manual-ocr-opciones.png) |
+| **OCR revisado**: cada palabra según lo segura que es, `Tab` a la dudosa, diccionario propio y volver a leer una zona. | **OCR** que limpia antes el escaneo (derecho, enderezado, sin motas, en blanco y negro) o lo revisa antes de aceptar. |
+| ![El panel del agente con Claude](capturas/manual-claude.png) | ![El panel vacío con ideas para empezar](capturas/manual-claude-nuevo.png) |
+| **Claude** en el panel: la caja con clip, fichero de contexto y enviar/parar; herramientas con icono y ruta que se abre, y copiar la respuesta. | **Ideas para empezar** con el panel vacío. |
+| ![El historial de conversaciones con buscador y fechas](capturas/manual-claude-historial.png) | ![Editar un mensaje y la cola](capturas/manual-claude-editar.png) |
+| **Historial** de conversaciones de la carpeta, con buscador y agrupado por fechas (Hoy, Ayer, Esta semana…). | **Editar un mensaje** ya mandado, con deshacer sus cambios, y la **cola** editable (editar, quitar, mandar ya). |
 
 
 ## Compilar para Linux, para Windows o para los dos
@@ -212,9 +222,19 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   **dos páginas** (una al lado de la otra) y **la página entera** (o las dos).
 - **Lector de PDF**: en la barra lateral, el botón **Páginas y marcadores**
   (el **índice** y las **miniaturas**); en la barra de abajo, junto a «PDF»,
-  volver, anterior y siguiente, la **página actual / total** (`Ctrl+G`) y
+  volver, anterior y siguiente, la **página actual / total** (`Ctrl+G`; con
+  la **numeración propia** del PDF si la tiene: «iv (4 de 120)», y se puede
+  ir escribiendo «iv») y
   **buscar** (`Ctrl+F`, `F3`, sin tildes ni mayúsculas); y los **enlaces**, a otra parte del PDF o a internet
-  («Volver» o `Alt+←` para regresar). **Rellena formularios** (los de la
+  («Volver» o `Alt+←` para regresar). El índice tiene su **buscador**; las
+  miniaturas, su **tamaño** (del 50 al 150 %). **Girar la vista** (abajo, o
+  en «Herramientas → Ver»; clic derecho: al otro lado) gira lo que se ve sin
+  cambiar el PDF; el **modo lectura** pone dos páginas a pantalla completa sin
+  nada más (`Esc` para salir); y con mucho aumento la página se dibuja **por
+  trozos**, nítida a cualquier zoom. Las **capas** del PDF se encienden y
+  apagan (solo cambia lo que se ve) y los **adjuntos** se abren, se guardan,
+  se añaden y se quitan, cada cosa en su pestaña de la barra lateral.
+  **Rellena formularios** (los de la
   Administración y cualquiera: texto, casillas de una letra, marcas, opciones
   y listas; `Tab` pasa al siguiente) y **firma con una imagen** («Firmar», en la barra de arriba: PNG o JPG,
   que se pone, se mueve y se agranda con el ratón; si tiene fondo blanco se
@@ -227,15 +247,31 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   un recuadro y escribir lo nuevo) y **medir** (con la escala del plano).
   Cada cambio es una versión: `Ctrl+Z` / `Ctrl+Y` (y los botones de la barra)
   los deshacen y rehacen; se hacen en otro hilo y en orden, y `Ctrl+S` los
-  guarda. La barra lateral del PDF tiene **Páginas** (girar, borrar, en
+  guarda: **por partes** al final del fichero (rápido, y sin tocar lo que ya
+  había, firmas incluidas) si se puede, y si no, entero; siempre a un
+  temporal que se comprueba antes de ponerlo en su sitio. Lo que no se ha
+  guardado se copia cada minuto aparte: si Cid se cierra sin guardar, al
+  volver a abrir el PDF ofrece **recuperarlo**. Si el PDF cambia en el disco,
+  se vuelve a leer (o, si hay cambios aquí, avisa). La barra lateral del PDF tiene **Páginas** (girar, borrar, en
   blanco, insertar otros PDF, guardar las elegidas en otro PDF, elegir varias
   con `Ctrl`/`Mayús` y arrastrarlas para ordenarlas), **Notas** (los
-  comentarios: ir, cambiar, quitar) y **Firmas** (comprobarlas: quién,
+  comentarios en hilos: ir, cambiar, **responder**, quitar) y **Firmas** (comprobarlas: quién,
   cuándo, si vale o si el PDF cambió después; RSA con SHA-1/256/384/512, sin
   mirar si la entidad es de confianza). **«Herramientas»** (el engranaje):
-  partir en un PDF por página, insertar imágenes, marca de agua, encabezado,
+  **partir** (cada tantas páginas o delante de las que se digan, viendo antes
+  los trozos), **juntar con otros PDF** (cada uno con su marcador en el
+  índice; al partir, juntar o sacar páginas se conservan los enlaces, el
+  índice, los campos, las capas y los adjuntos), las **propiedades del
+  documento** (título, autor, asunto y palabras clave, que se cambian; la
+  versión, el tamaño de página, las fuentes y si van incrustadas, el cifrado
+  y los permisos), insertar imágenes, marca de agua, encabezado,
   pie, números de página y Bates (`{n}`, `{total}`, `{fecha}`, `{bates}`),
-  **OCR** con tesseract (capa de texto invisible), **firmar con certificado**
+  **OCR** con tesseract (capa de texto invisible; antes limpia la imagen si
+  se pide: ponerla derecha, enderezarla, quitarle las motas, pasarla a blanco
+  y negro; y se puede **revisar** antes de aceptarlo: cada palabra coloreada
+  por lo segura que es, `Tab` a la siguiente dudosa, corregirla, un
+  diccionario propio en `~/.config/cid/ocr-diccionario.txt` y volver a leer
+  una zona o la página), **firmar con certificado**
   PAdES (`.p12`/`.pfx` o tarjeta PKCS#11 con OpenSC, visible donde se diga y
   con la imagen de la firma; se guarda aparte, «-firmado»), **proteger** con
   contraseña AES-256 y permisos (y quitarla; los PDF con contraseña la piden
@@ -676,18 +712,37 @@ a ese día en la agenda.
 Un botón en la esquina de abajo a la derecha (se quita en Ajustes → Modelos de
 IA). **Clic**: la barra de la derecha con la conversación, como el plugin de
 VS Code: respuestas en vivo, las herramientas que usa, el coste, el historial
-de las conversaciones de la carpeta (y seguir cualquiera) y, si se quiere, el
+de las conversaciones de la carpeta (con buscador, agrupadas en Hoy, Ayer,
+Esta semana, Este mes y Antes; y seguir cualquiera) y, si se quiere, el
 fichero y las líneas abiertos como contexto. **Clic derecho**: el uso (los
 límites de la sesión de 5 h y de la semana, cuando llegan con una respuesta, y
 los tokens por modelo de las últimas 5 h y 7 días) y el botón para cambiar de
 modelo. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
 
-Los ficheros que se sueltan en el panel quedan adjuntos encima de la caja de
-escribir (cada uno con su aspa para quitarlo) y Claude los lee con el próximo
-mensaje. La caja crece con lo que se escribe hasta casi media barra y, a
+Los ficheros que se sueltan en el panel (o se eligen con el **clip** de la
+caja) quedan adjuntos encima de la caja de escribir (cada uno con su aspa para
+quitarlo) y Claude los lee con el próximo mensaje. Como en VS Code, la caja
+lleva dentro su barra: el clip, el **fichero abierto** que se le da como
+contexto (se pulsa para darlo o no; tachado, no se le da) y, a la derecha, la
+**flecha de enviar** (con el coste al lado) y, mientras trabaja, el
+**cuadrado de parar**. Con el panel vacío salen unas **ideas para empezar**
+(«Explica el fichero abierto», «Busca fallos…») que llenan la caja. La caja crece con lo que se escribe hasta casi media barra y, a
 partir de ahí, se desplaza por dentro. Las respuestas se ven con su formato
 (títulos, negritas, listas, tablas, citas y el código partido en líneas para
-que quepa) y sus enlaces se abren con un clic.
+que quepa) y sus enlaces se abren con un clic. Las **herramientas** salen
+con su icono y lo que hacen («Leer src/main.rs», «Orden cargo build»), con
+las rutas desde la carpeta del proyecto; un clic en la ruta abre el fichero.
+Al final de cada respuesta, un botón la **copia** entera; al pasar el ratón
+por un mensaje tuyo, **copiarlo** o **editarlo**.
+
+**Editar un mensaje ya mandado** (el lápiz): vuelve a la caja con sus
+adjuntos, lo de después queda atenuado y, al mandarlo, la conversación
+**sigue desde antes de él**: con Claude, en una conversación nueva sacada de
+la de antes (`--resume … --resume-session-at … --fork-session`; la original
+queda como estaba); si es el primero, se empieza de cero (así también con
+Copilot, OpenCode y Codex, que no saben volver atrás). Si desde ese mensaje
+cambió ficheros, «Deshacer sus cambios» (marcado) los devuelve a como
+estaban; «Cancelar» lo deja todo igual.
 
 Como en la extensión, la CLI sigue en marcha entre un mensaje y el siguiente,
 y lo que no esté permitido **se pregunta en la conversación**: qué herramienta
@@ -698,9 +753,12 @@ permisos (Ajustes → Modelos de IA) son «Solo mirar», «Preguntar siempre»,
 ve la extensión.
 
 **Mientras trabaja se le puede seguir escribiendo**, como en la extensión:
-`Enter` (o «Enviar», junto a «Parar») le manda lo que se añade o aclara, que
-queda «en cola» hasta que Claude lo coge, en cuanto acaba lo que está haciendo,
-y entonces pasa a la conversación en su sitio. Si se para, lo que estaba en
+`Enter` (o la flecha, con parar a su izquierda) deja lo que se añade o aclara
+«en cola», y se le da en cuanto acaba el turno. Mientras está en cola tiene
+sus botones: **editar** (vuelve a la caja con sus adjuntos), **quitar** y,
+con Claude, **mandárselo ya** (lo lee en cuanto puede, dentro del mismo
+turno; desde ahí ya no se puede editar). Cuando lo coge pasa a la
+conversación en su sitio. Si se para, lo que estaba en
 cola vuelve a la caja. **`/btw pregunta`** hace una pregunta aparte: la
 contesta una copia de la conversación (sin herramientas, sin cambiar nada y
 sin guardarse), en una tarjeta que se cierra con su aspa, sin parar ni
@@ -720,6 +778,13 @@ Editar solo, Plan o Todo; también con `Shift+Tab`, sin pararle) y el
 **esfuerzo**, y se ve el **contexto usado**; en «···», **exportar la
 conversación** (Markdown o nota) y **revisar todos sus cambios juntos**. Con el
 teclado en la caja, **`Esc` le para**.
+
+**Herramientas de PDF para el agente**: Claude, Codex y los agentes por ACP
+(Copilot, OpenCode…) reciben las de Cid como servidor MCP (`cid --mcp-pdf`):
+leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y
+mover páginas, sacar, partir y juntar, las propiedades, anotar (también
+resaltando lo que diga un texto) y responder, rellenar formularios, proteger y
+los adjuntos. Se quita en Ajustes → Modelos de IA.
 
 ### GitHub Copilot
 
@@ -966,6 +1031,11 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/pdfsign.rs` | Firmar con certificado (PAdES, CMS a mano) con un `.p12` o una tarjeta, y comprobar firmas |
 | `src/pdfjs.rs` | Los cálculos y formatos de los formularios (el JavaScript de Acrobat que se usa) |
 | `src/pdftools.rs` | El menú Herramientas de los PDF y sus diálogos |
+| `src/pdfmeta.rs` | Lo que va aparte de las páginas (con lopdf): índice, destinos, numeración de páginas, capas, adjuntos y propiedades; y llevarlo al partir y juntar |
+| `src/pdfmore.rs` | Más del lector: recuperar lo no guardado, ver si cambió en el disco, numeración, miniaturas, girar la vista, capas, adjuntos y dibujar por trozos |
+| `src/pdfocr.rs` | El OCR: reconocer con tesseract y la pantalla de revisar las palabras |
+| `src/ocrprep.rs` | Limpiar un escaneo antes del OCR: ponerlo derecho, enderezarlo, quitarle las motas, blanco y negro |
+| `src/pdfmcp.rs` | Las herramientas de PDF para el agente de IA (un servidor MCP: `cid --mcp-pdf`) |
 | `assets/dict/` | Los diccionarios del corrector (español de RLA-ES y inglés de SCOWL, con sus licencias) |
 | `src/sheet.rs` | Las hojas de cálculo y los CSV como tabla |
 | `src/office.rs` | Leer los documentos (Word, OpenDocument, RTF): en páginas (PDF en la caché) y en HTML para leerlos de corrido |

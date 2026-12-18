@@ -14,7 +14,7 @@
 use crate::app::{Action, App};
 use crate::i18n::tr;
 use crate::theme::{alpha, mix};
-use crate::widgets::{button, checkbox, outline_button, text_w, ui_bold, ui_font, Look};
+use crate::widgets::{button, checkbox, text_w, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -179,6 +179,23 @@ fn before_from_result(r: &Value) -> Option<Option<String>> {
     r["originalFile"].as_str().map(|s| Some(s.to_string()))
 }
 
+/// Lo que se hace con un mensaje de la cola.
+#[derive(Clone, Copy)]
+enum QueueAct {
+    Edit,
+    Remove,
+    Now,
+}
+
+/// Un mensaje de la cola tal como se escribió.
+#[derive(Clone, Debug, Default)]
+pub struct Draft {
+    pub text: String,
+    pub attached: Vec<PathBuf>,
+    pub snippets: Vec<Snip>,
+    pub pasted: Vec<(String, String, Vec<u8>)>,
+}
+
 /// Un trozo de código elegido en el editor que va con el próximo mensaje.
 #[derive(Clone, Debug)]
 pub struct Snip {
@@ -263,6 +280,8 @@ pub struct Btw {
 #[derive(Default)]
 pub struct AgentState {
     pub open: bool,
+    /// Cid como servidor MCP de PDF para el agente (su ruta), si está activado.
+    pub pdf_mcp: Option<String>,
     /// Mensajes escritos mientras Claude trabaja: (uuid, lo que se enseña).
     /// La CLI los mete en el turno en cuanto puede y los devuelve
     /// (`isReplay`); entonces pasan a la conversación.
@@ -374,6 +393,8 @@ pub struct AgentState {
     /// El menú de «/» y «@»: la fila elegida, y el texto con que se cerró (Esc).
     pub(crate) comp_sel: usize,
     pub(crate) comp_closed: Option<String>,
+    /// Llevar el cursor de la caja al final (al devolverle un mensaje).
+    pub(crate) caret_end: bool,
     /// Lo último buscado para el menú («/cl», «@mai») y lo que salió.
     pub(crate) comp_cache: Option<(String, Vec<(String, String, String)>)>,
     /// Los ficheros del proyecto, para «@».
@@ -382,6 +403,28 @@ pub struct AgentState {
     pub(crate) shell_rx: Option<Receiver<(String, String)>>,
     /// La última instrucción, fija arriba, se ve entera (se ha pulsado «Mostrar más»).
     pub(crate) pin_open: bool,
+    /// Lo último copiado con los botones de la conversación (qué mensaje y
+    /// cuándo): su botón enseña una marca un momento.
+    pub(crate) copied: Option<(usize, Instant)>,
+    /// Lo que se manda a Claude mientras trabaja: se guarda aquí (por su
+    /// uuid) y se le da al acabar el turno, o antes con «Mandárselo ya».
+    /// Mientras está aquí se puede editar o quitar de la cola.
+    pub(crate) held: Vec<(String, Value)>,
+    /// Cómo se escribió cada mensaje de la cola (texto y adjuntos), para
+    /// devolverlo a la caja al editarlo.
+    pub(crate) drafts: HashMap<String, Draft>,
+    /// Cómo se escribieron los mensajes ya mandados (por su sitio en la
+    /// conversación), para editarlos con sus adjuntos.
+    pub(crate) sent_drafts: HashMap<usize, Draft>,
+    /// El mensaje que se está editando: al mandarlo, la conversación sigue
+    /// desde antes de él (y, si se quiere, se deshacen los cambios desde ahí).
+    pub(crate) editing: Option<usize>,
+    pub(crate) edit_undo: bool,
+    /// Al volver a lanzar Claude, seguir desde este mensaje (en una
+    /// conversación nueva, sacada de la de antes).
+    pub(crate) resume_at: Option<String>,
+    /// Lo escrito en el buscador del historial.
+    pub(crate) hist_filter: String,
     /// La conversación con la CLI de Copilot u OpenCode (ver `acp.rs`).
     pub(crate) acp: acp::Acp,
     /// La conversación con Codex (ver `codex.rs`).
@@ -390,7 +433,7 @@ pub struct AgentState {
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
 /// el ratón: se apunta en `pieces` y se pinta lo elegido de él.
-fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces: &mut Vec<crate::viewsel::Piece>, sel: Option<(crate::viewsel::TPos, crate::viewsel::TPos)>, sel_col: Color32) {
+fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces: &mut Vec<crate::viewsel::Piece>, sel: Option<(crate::viewsel::TPos, crate::viewsel::TPos)>, sel_col: Color32) -> Rect {
     let galley = ui.painter().layout(text.to_string(), font, color, ui.available_width());
     let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -402,6 +445,68 @@ fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces
     }
     let sep = if pieces.is_empty() { "" } else { "\n\n" };
     pieces.push(crate::viewsel::Piece { at: rect.min, galley, sep, lead: String::new() });
+    rect
+}
+
+/// Lo que hace una herramienta, por su nombre (el de Claude) o su etiqueta
+/// (la de los demás agentes, ya traducida): su icono, el verbo que se
+/// enseña y si lo que va detrás es una ruta (que se abre pulsándola).
+pub(crate) fn tool_kind(label: &str) -> (crate::widgets::Icon, String, bool) {
+    use crate::widgets::Icon as I;
+    let named = |icon, verb: &str, path| (icon, tr(verb).into_owned(), path);
+    match label {
+        "Read" | "NotebookRead" => named(I::Eye, "Leer", true),
+        "Write" => named(I::Edit, "Escribir", true),
+        "Edit" | "MultiEdit" | "NotebookEdit" => named(I::Edit, "Editar", true),
+        "Bash" | "BashOutput" | "KillShell" | "KillBash" | "!" => named(I::Terminal, "Orden", false),
+        "Grep" | "Glob" | "LS" => named(I::Search, "Buscar", false),
+        "WebFetch" => named(I::DocSearch, "Web", false),
+        "WebSearch" => named(I::DocSearch, "Buscar en la web", false),
+        "Task" | "Agent" => named(I::Outline, "Subagente", false),
+        l => {
+            let is = |es: &str| l == es || l == tr(es);
+            let (icon, path) = if is("Leer") {
+                (I::Eye, true)
+            } else if is("Editar") || is("Borrar") || is("Mover") {
+                (I::Edit, true)
+            } else if is("Buscar") {
+                (I::Search, false)
+            } else if is("Orden") {
+                (I::Terminal, false)
+            } else if is("Web") {
+                (I::DocSearch, false)
+            } else {
+                (I::Hammer, false)
+            };
+            (icon, l.to_string(), path)
+        }
+    }
+}
+
+/// Una línea de herramienta («Edit  ~/src/main.rs», «! ls» con su salida)
+/// en sus partes: etiqueta, argumento y lo de debajo.
+pub(crate) fn tool_parts(text: &str) -> (&str, &str, &str) {
+    let (head, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let (label, arg) = match head.strip_prefix("! ") {
+        Some(cmd) => ("!", cmd),
+        None => head.split_once("  ").unwrap_or((head, "")),
+    };
+    (label, arg.trim(), rest)
+}
+
+/// La ruta de una herramienta, para abrirla: con «~» desplegado y, si es
+/// relativa, desde la carpeta del proyecto (con varias, la primera).
+fn tool_path(arg: &str, root: &Path) -> Option<PathBuf> {
+    let first = arg.split(", ").next()?.trim();
+    if first.is_empty() || first.contains('*') {
+        return None;
+    }
+    let p = match first.strip_prefix("~/") {
+        Some(rest) => crate::sys::home()?.join(rest),
+        None => PathBuf::from(first),
+    };
+    let p = if p.is_absolute() { p } else { root.join(p) };
+    p.is_file().then_some(p)
 }
 
 /// La carpeta donde Claude Code guarda las conversaciones de `root`.
@@ -631,6 +736,43 @@ fn load_conversation(root: &Path, id: &str) -> (Vec<Msg>, Vec<Change>, Vec<Todo>
         }
     }
     (msgs, changes, todos)
+}
+
+/// Dónde cortar la conversación guardada de Claude para seguirla desde
+/// antes de su mensaje número `k` (contando como `load_conversation`) que
+/// empieza por `text`: el último mensaje suyo antes de él. `Some(None)`:
+/// es el primero (se empieza de cero); `None`: no se encuentra.
+fn claude_cut_point(root: &Path, id: &str, k: usize, text: &str) -> Option<Option<String>> {
+    cut_point_in(&project_dir(root)?.join(format!("{id}.jsonl")), k, text)
+}
+
+fn cut_point_in(file: &Path, k: usize, text: &str) -> Option<Option<String>> {
+    let f = std::fs::File::open(file).ok()?;
+    let want: String = text.lines().next().unwrap_or("").trim().chars().take(40).collect();
+    let mut n = 0;
+    let mut last: Option<String> = None;
+    let mut found: Vec<(usize, Option<String>)> = Vec::new();
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        match v["type"].as_str() {
+            Some("user") if v["isMeta"] != true => {
+                let Some(t) = user_text(&v) else { continue };
+                let t = strip_context(&t).trim().to_string();
+                if t.is_empty() || t.starts_with('<') {
+                    continue;
+                }
+                if t.starts_with(&want) {
+                    found.push((n, last.clone()));
+                }
+                n += 1;
+            }
+            Some("assistant") => last = v["uuid"].as_str().map(str::to_string).or(last),
+            _ => {}
+        }
+    }
+    // El de su sitio; si no cuadra (órdenes que no se guardan igual), el
+    // más cercano con ese texto.
+    found.iter().min_by_key(|(at, _)| at.abs_diff(k)).map(|(_, l)| l.clone())
 }
 
 /// «Edit src/main.rs», «Bash cargo build»…
@@ -950,6 +1092,32 @@ impl AgentState {
     }
 
     /// No al plan, con lo que hay que cambiar (Claude sigue planeando).
+    /// Quita un mensaje de la cola si aún no se le ha dado al agente; con
+    /// él vuelve cómo se escribió.
+    pub(crate) fn unqueue(&mut self, uuid: &str) -> Option<Draft> {
+        let held = if let Some(k) = self.held.iter().position(|h| h.0 == uuid) {
+            self.held.remove(k);
+            true
+        } else {
+            self.acp_unqueue(uuid) || self.codex_unqueue(uuid)
+        };
+        if !held {
+            return None;
+        }
+        self.queued.retain(|q| q.0 != uuid);
+        Some(self.drafts.remove(uuid).unwrap_or_default())
+    }
+
+    /// Le da ya a Claude un mensaje de la cola (lo lee en cuanto puede,
+    /// dentro del turno). Desde entonces ya no se puede editar.
+    pub(crate) fn send_now(&mut self, uuid: &str) {
+        if let Some(k) = self.held.iter().position(|h| h.0 == uuid) {
+            let (_, line) = self.held.remove(k);
+            self.drafts.remove(uuid);
+            self.write_line(&line);
+        }
+    }
+
     pub fn plan_answer(&mut self, text: &str) {
         let Some(ask) = self.ask.take() else { return };
         if self.acp_live() {
@@ -1010,6 +1178,8 @@ impl AgentState {
             m.streaming = false;
         }
         // Lo que estaba en cola no ha llegado: vuelve a la caja, para no perderlo.
+        self.held.clear();
+        self.drafts.clear();
         let queued: Vec<String> = self.queued.drain(..).map(|(_, t)| t).collect();
         if !queued.is_empty() {
             let mut all = queued.join("\n\n");
@@ -1156,7 +1326,10 @@ impl AgentState {
             Some("user") if v["isReplay"] == true => {
                 // Claude ha cogido un mensaje de la cola: va a la conversación aquí.
                 if let Some(k) = v["uuid"].as_str().and_then(|u| self.queued.iter().position(|q| q.0 == u)) {
-                    let (_, text) = self.queued.remove(k);
+                    let (uuid, text) = self.queued.remove(k);
+                    if let Some(d) = self.drafts.remove(&uuid) {
+                        self.sent_drafts.insert(self.msgs.len(), d);
+                    }
                     for m in &mut self.msgs {
                         m.streaming = false;
                     }
@@ -1280,6 +1453,11 @@ impl AgentState {
                 // El turno ha acabado; la CLI se queda esperando el siguiente
                 // (o, si queda algo en la cola, empieza otro con eso).
                 self.turn_done = self.queued.is_empty();
+                // Lo que se escribió mientras trabajaba, ahora (en su orden).
+                for (uuid, line) in std::mem::take(&mut self.held) {
+                    self.drafts.remove(&uuid);
+                    self.write_line(&line);
+                }
                 self.ask = None;
                 self.activity.clear();
                 // Cuánto contexto queda: se le pregunta a la CLI.
@@ -1716,12 +1894,18 @@ impl App {
         a.session = None;
         a.cost = 0.0;
         a.turns.clear();
+        a.sent_drafts.clear();
+        a.editing = None;
+        a.resume_at = None;
         a.history_view = false;
         a.focus_input = true;
     }
 
     pub fn open_conversation(&mut self, id: String) {
         self.stop_agent();
+        self.agent.sent_drafts.clear();
+        self.agent.editing = None;
+        self.agent.resume_at = None;
         self.agent.map.reset();
         let (msgs, turns, cost) = match self.agent.other() {
             Some(d) => {
@@ -1781,6 +1965,78 @@ impl App {
 
     /// Para lo que esté haciendo (y la CLI: la siguiente vez se retoma la
     /// conversación donde estaba).
+    /// Devuelve a la caja un mensaje (para editarlo y volver a mandarlo),
+    /// con sus adjuntos; lo que hubiera escrito queda debajo.
+    pub(crate) fn restore_draft(&mut self, d: Draft) {
+        let a = &mut self.agent;
+        let rest = a.input.trim().to_string();
+        a.input = if rest.is_empty() { d.text } else { format!("{}\n\n{rest}", d.text) };
+        for p in d.attached {
+            if !a.attached.contains(&p) {
+                a.attached.push(p);
+            }
+        }
+        a.snippets.extend(d.snippets);
+        a.pasted.extend(d.pasted);
+        a.comp_closed = Some(a.input.clone());
+        a.focus_input = true;
+        a.caret_end = true;
+    }
+
+    /// Editar un mensaje ya mandado: vuelve a la caja y, al mandarlo, la
+    /// conversación sigue desde antes de él.
+    pub(crate) fn edit_sent(&mut self, i: usize) {
+        let a = &mut self.agent;
+        if a.running || a.msgs.get(i).is_none_or(|m| m.role != Role::User) {
+            return;
+        }
+        let d = a.sent_drafts.get(&i).cloned().unwrap_or_else(|| Draft { text: a.msgs[i].text.clone(), ..Default::default() });
+        a.input.clear();
+        a.attached.clear();
+        a.snippets.clear();
+        a.pasted.clear();
+        a.editing = Some(i);
+        a.edit_undo = a.changes.iter().any(|c| c.turn >= i);
+        self.restore_draft(d);
+    }
+
+    /// Antes de mandar el mensaje editado: deja la conversación como
+    /// estaba antes del original. False si no se puede.
+    fn cut_for_edit(&mut self, i: usize) -> bool {
+        let first = !self.agent.msgs[..i.min(self.agent.msgs.len())].iter().any(|m| m.role == Role::User);
+        let at = if first {
+            Some(None)
+        } else {
+            let k = self.agent.msgs[..i].iter().filter(|m| m.role == Role::User).count();
+            let text = self.agent.msgs.get(i).map(|m| m.text.clone()).unwrap_or_default();
+            self.agent.session.clone().and_then(|sid| claude_cut_point(&self.root, &sid, k, &text))
+        };
+        let Some(at) = at else {
+            self.agent.msgs.push(Msg { role: Role::Error, text: tr("No se encuentra ese mensaje en la conversación guardada: no se puede seguir desde él").into_owned(), streaming: false });
+            return false;
+        };
+        let undo = self.agent.edit_undo && self.agent.changes.iter().any(|c| c.turn >= i);
+        let kept = self.agent.changes.iter().any(|c| c.turn >= i) && !undo;
+        if undo {
+            self.agent_rewind(i);
+        }
+        let a = &mut self.agent;
+        a.kill();
+        a.input.clear();
+        a.msgs.truncate(i);
+        a.sent_drafts.retain(|k, _| *k < i);
+        a.think_open.retain(|k| *k < i);
+        a.changes.retain(|c| c.turn < i);
+        a.todos.clear();
+        a.undo_ask = None;
+        a.note_next = kept.then(|| "Ojo: los ficheros pueden tener cambios hechos en una versión anterior de esta conversación (el usuario ha editado un mensaje suyo y la conversación sigue desde antes de él).".to_string());
+        match at {
+            None => a.session = None,
+            Some(uuid) => a.resume_at = Some(uuid),
+        }
+        true
+    }
+
     pub fn stop_agent(&mut self) {
         if self.agent.running {
             self.agent.msgs.push(Msg { role: Role::Info, text: tr("Parado.").into_owned(), streaming: false });
@@ -1971,6 +2227,8 @@ impl App {
             return false;
         };
         let mut cmd = crate::sys::command(&cli);
+        // Las herramientas de PDF de Cid (`cid --mcp-pdf`), si están activadas.
+        self.agent.pdf_mcp = self.settings.agent_pdf_tools.then(|| std::env::current_exe().ok()).flatten().map(|p| p.to_string_lossy().into_owned());
         if cur == OPENCODE_ID {
             // Por el Agent Client Protocol; el modelo y el esfuerzo se le
             // dicen al abrir la sesión (ver `acp.rs`).
@@ -1979,6 +2237,10 @@ impl App {
         }
         if cur == CODEX_ID {
             // Su app-server: JSON-RPC por la entrada y la salida (ver `codex.rs`).
+            if let Some(exe) = &self.agent.pdf_mcp {
+                let q = serde_json::Value::String(exe.clone()).to_string();
+                cmd.args(["-c", &format!("mcp_servers.cid-pdf.command={q}"), "-c", r#"mcp_servers.cid-pdf.args=["--mcp-pdf"]"#]);
+            }
             cmd.arg("app-server");
             return self.spawn_agent(cmd, &cli, key, ctx, Proto::Codex);
         }
@@ -2005,9 +2267,18 @@ impl App {
         }
         // Que se vea lo que razona (resumido), y su lista de tareas.
         cmd.args(["--settings", r#"{"showThinkingSummaries":true}"#]);
+        if let Some(exe) = &self.agent.pdf_mcp {
+            let cfg = serde_json::json!({"mcpServers": {"cid-pdf": {"type": "stdio", "command": exe, "args": ["--mcp-pdf"]}}});
+            cmd.args(["--mcp-config", &cfg.to_string()]);
+        }
         cmd.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
         if let Some(s) = &self.agent.session {
             cmd.args(["--resume", s]);
+            // Editando un mensaje: desde antes de él, en otra conversación
+            // (la de antes queda como estaba).
+            if let Some(at) = self.agent.resume_at.take() {
+                cmd.args(["--resume-session-at", &at, "--fork-session"]);
+            }
         }
         self.spawn_agent(cmd, &cli, key, ctx, Proto::Claude)
     }
@@ -2102,6 +2373,15 @@ impl App {
         if !text.is_empty() {
             self.remember_prompt(&text);
         }
+        // Un mensaje editado: la conversación sigue desde antes del original.
+        if let Some(i) = self.agent.editing.take() {
+            let keep = std::mem::take(&mut self.agent.input);
+            if !self.cut_for_edit(i) {
+                self.agent.input = keep;
+                return;
+            }
+            self.agent.input = keep;
+        }
         // Con los agentes de programar se puede escribir mientras trabajan
         // (Claude lo añade al turno; a los demás se les manda al acabarlo);
         // los de agentes.json contestan de una vez.
@@ -2124,6 +2404,7 @@ impl App {
         }
         let attached = std::mem::take(&mut self.agent.attached);
         let pasted = std::mem::take(&mut self.agent.pasted);
+        let draft = Draft { text: text.clone(), attached: attached.clone(), snippets: snippets.clone(), pasted: pasted.clone() };
         if text.is_empty() {
             text = if !snippets.is_empty() {
                 tr("Mira este código.").into_owned()
@@ -2187,8 +2468,10 @@ impl App {
         if busy && self.agent.proc.is_some() {
             // Va a la cola hasta que Claude lo coja (ver `isReplay`).
             self.agent.queued.push((uuid.clone(), shown));
+            self.agent.drafts.insert(uuid.clone(), draft);
         } else {
             self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
+            self.agent.sent_drafts.insert(self.agent.msgs.len() - 1, draft.clone());
         }
         // La CLI sigue viva de un mensaje al siguiente; si han cambiado el
         // modelo, los permisos o el programa, se vuelve a lanzar (y retoma
@@ -2243,7 +2526,14 @@ impl App {
             blocks.push(json!({"type": "text", "text": text}));
             Value::Array(blocks)
         };
-        if !a.write_line(&json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": content}})) {
+        let line = json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": content}});
+        // Trabajando: se le da al acabar el turno (hasta entonces se puede
+        // editar o quitar), o antes con «Mandárselo ya».
+        if busy {
+            a.held.push((uuid, line));
+            return;
+        }
+        if !a.write_line(&line) {
             a.kill();
             a.msgs.push(Msg { role: Role::Error, text: tr("No se pudo hablar con Claude Code").into_owned(), streaming: false });
             return;
@@ -2424,14 +2714,19 @@ impl App {
         let pad = 8.0;
         let min_h = (s * 6.0).round();
         let max_h = (body.height() * 0.45).max(min_h);
-        // Debajo de la caja, una fila (contexto y enviar) y, con Claude, otra
-        // (modo, esfuerzo y contexto usado).
-        let foot = 34.0 + if cli { (s * 1.7).round() + 4.0 } else { 0.0 };
-        let input_h = (self.agent.input_h + pad * 2.0).clamp(min_h, max_h).min((body.height() - foot - 80.0).max(s * 3.0)).round();
+        // Dentro de la caja, abajo, su barra (como en VS Code): adjuntar, el
+        // fichero que se le da y enviar / parar. Debajo, con los agentes de
+        // programar, otra fila (modo, esfuerzo y contexto usado).
+        let tb = (s * 1.9).round();
+        let foot = if cli { (s * 1.7).round() + 8.0 } else { 6.0 };
+        let input_h = (self.agent.input_h + pad * 2.0 + tb).clamp(min_h, max_h).min((body.height() - foot - 80.0).max(s * 3.0)).round();
         let input = Rect::from_min_max(pos2(body.left() + 10.0, body.bottom() - input_h - foot), pos2(body.right() - 10.0, body.bottom() - foot));
         // Encima, los ficheros adjuntos (soltados en el panel).
         let chips_h = if self.agent.attached.is_empty() && self.agent.pasted.is_empty() && self.agent.snippets.is_empty() && self.agent.changes.is_empty() { 0.0 } else { (s * 2.1).round() };
-        let chips = Rect::from_min_max(pos2(input.left(), input.top() - chips_h), pos2(input.right(), input.top() - 4.0));
+        // Editando un mensaje ya mandado: un aviso justo encima de la caja.
+        let edit_h = if self.agent.editing.is_some() { (s * 2.0).round() } else { 0.0 };
+        let banner = Rect::from_min_max(pos2(input.left(), input.top() - edit_h), pos2(input.right(), input.top() - 4.0));
+        let chips = Rect::from_min_max(pos2(input.left(), input.top() - edit_h - chips_h), pos2(input.right(), input.top() - edit_h - 4.0));
         // Y encima de ellos, la lista de tareas de Claude.
         let todos_h = if cli { self.todos_height(s).min((body.height() - foot - input_h - chips_h - 120.0).max(0.0)) } else { 0.0 };
         let todos = Rect::from_min_max(pos2(input.left(), chips.top() - if todos_h > 0.0 { todos_h + 6.0 } else { 0.0 }), pos2(input.right(), chips.top() - if todos_h > 0.0 { 6.0 } else { 0.0 }));
@@ -2450,6 +2745,42 @@ impl App {
         if chips_h > 0.0 {
             self.agent_chips(ui, chips, lk);
         }
+        if let Some(i) = self.agent.editing {
+            let font = ui_font(s * 0.88);
+            p.rect_filled(banner, lk.radius, mix(t.surface, t.accent, 0.12));
+            let ir = Rect::from_center_size(pos2(banner.left() + 12.0, banner.center().y), vec2(s * 0.9, s * 0.9));
+            crate::widgets::draw_icon(&p, ir, crate::widgets::Icon::Edit, t.accent, t.accent);
+            let cancel = tr("Cancelar");
+            let cw = text_w(&p, &cancel, font.clone()) + 12.0;
+            let cr = Rect::from_min_max(pos2(banner.right() - cw - 4.0, banner.top()), pos2(banner.right() - 4.0, banner.bottom()));
+            let c = ui.interact(cr, Id::unique("agent-edit-cancel"), egui::Sense::click());
+            p.text(cr.center(), Align2::CENTER_CENTER, &cancel, font.clone(), if c.hovered() { t.fg } else { t.accent });
+            let mut right = cr.left() - 8.0;
+            let has_changes = self.agent.changes.iter().any(|c| c.turn >= i);
+            if has_changes {
+                let label = tr("Deshacer sus cambios");
+                let w = text_w(&p, &label, font.clone()) + s * 1.6 + 8.0;
+                if right - w > banner.left() + 120.0 {
+                    let mut on = self.agent.edit_undo;
+                    let (ch, _) = checkbox(ui, pos2(right - w, banner.top()), banner.height(), Id::unique("agent-edit-undo"), &label, &mut on, lk);
+                    if ch {
+                        self.agent.edit_undo = on;
+                    }
+                    right -= w + 8.0;
+                }
+            }
+            let msg = crate::widgets::elide(&p, &tr("Editando un mensaje"), font.clone(), right - ir.right() - 8.0);
+            let mr = p.text(pos2(ir.right() + 6.0, banner.center().y), Align2::LEFT_CENTER, msg, font, t.fg);
+            ui.interact(mr, Id::unique("agent-edit-note"), egui::Sense::hover()).on_hover_text(tr("Editando: al mandarlo, la conversación sigue desde antes de ese mensaje"));
+            if c.clicked() {
+                let a = &mut self.agent;
+                a.editing = None;
+                a.input.clear();
+                a.attached.clear();
+                a.snippets.clear();
+                a.pasted.clear();
+            }
+        }
         let id = Id::unique("agent-input");
         let has_focus = ui.memory(|m| m.has_focus(id));
         // El fondo de la caja; un clic en cualquier parte lleva el teclado al texto.
@@ -2458,7 +2789,7 @@ impl App {
         }
         p.rect_filled(input, lk.radius, t.raised);
         p.rect_stroke(input, lk.radius, egui::Stroke::new(1.0, if has_focus { t.accent } else { t.border }), egui::StrokeKind::Inside);
-        let inner = input.shrink(pad);
+        let inner = Rect::from_min_max(input.min + vec2(pad, pad), pos2(input.right() - pad, input.bottom() - tb - 4.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
         let v = child.visuals_mut();
@@ -2568,58 +2899,113 @@ impl App {
             self.agent.focus_input = false;
             ui.memory_mut(|m| m.request_focus(id));
         }
+        if std::mem::take(&mut self.agent.caret_end) {
+            crate::agentbox::set_cursor(&ectx, id, self.agent.input.chars().count());
+        }
         if send {
             let ctx = ui.ctx().clone();
             self.send_to_agent(&ctx);
         }
-        // Debajo: el contexto y enviar / parar.
-        let row = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, input.bottom() + 30.0));
         if cli {
-            let row2 = Rect::from_min_max(pos2(row.left(), row.bottom() + 4.0), pos2(row.right(), body.bottom() - 4.0));
+            let row2 = Rect::from_min_max(pos2(body.left() + 10.0, input.bottom() + 4.0), pos2(body.right() - 10.0, body.bottom() - 4.0));
             self.agent_status_row(ui, row2, lk);
         }
-        let mut ctxv = self.settings.agent_context;
-        // A Claude se le dice el fichero; a los demás, lo elegido en él.
-        let ctx_label = if !cli {
-            if self.doc().and_then(|d| d.selection()).is_some() { tr("Con la selección").into_owned() } else { tr("Sin selección").into_owned() }
-        } else {
-            match self.doc().and_then(|d| d.path.as_ref()).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()) {
-                Some(n) => format!("{} {n}", tr("Con")),
-                None => tr("Sin fichero").into_owned(),
-            }
-        };
-        // El nombre largo se acorta para no quedar debajo de Enviar (y del coste).
-        let cost_w = if self.agent.cost > 0.0 { 70.0 } else { 0.0 };
-        let side = (s * 1.15).round() + 8.0;
-        let both = self.agent.running && cli && !self.agent.input.trim().is_empty();
-        let ctx_room = (row.width() - 90.0 - if both { 96.0 } else { 0.0 } - cost_w - 12.0 - side).max(40.0);
-        let ctx_label = crate::widgets::elide(&p, &ctx_label, ui_font(s), ctx_room);
-        if checkbox(ui, row.left_top(), row.height(), Id::unique("agent-ctx"), &ctx_label, &mut ctxv, lk).0 {
-            self.settings.agent_context = ctxv;
-            self.settings.save();
+        // La barra de la caja.
+        let bar = Rect::from_min_max(pos2(input.left() + 4.0, input.bottom() - tb - 3.0), pos2(input.right() - 4.0, input.bottom() - 3.0));
+        let ib = bar.height();
+        let small = ui_font(s * 0.88);
+        // Adjuntar ficheros (también se sueltan en el panel o se escriben con @).
+        let ar = Rect::from_min_size(bar.min, vec2(ib, ib));
+        let attach = crate::widgets::icon_button(ui, ar, Id::unique("agent-attach"), crate::widgets::Icon::Attach, lk, false, true);
+        if attach.clicked() {
+            self.open_file_dialog(crate::dialogs::FileMode::AgentAttach);
         }
-        let br = Rect::from_min_size(pos2(row.right() - 90.0, row.top()), vec2(90.0, row.height()));
-        if self.agent.running {
-            if outline_button(ui, br, Id::unique("agent-stop"), "Parar", lk, false).clicked() {
-                self.stop_agent();
+        attach.on_hover_text(tr(if cli { "Adjuntar ficheros (también se pueden soltar aquí o escribir @)" } else { "Adjuntar ficheros (también se pueden soltar aquí)" }));
+        // Enviar (la flecha) o parar (el cuadrado), a la derecha.
+        let can_send = !self.agent.input.trim().is_empty() || !self.agent.attached.is_empty() || !self.agent.pasted.is_empty() || !self.agent.snippets.is_empty();
+        let round = |ui: &mut Ui, r: Rect, id: &str, icon: crate::widgets::Icon, on: bool, fill: Color32| {
+            let resp = ui.interact(r, Id::unique(id), if on { egui::Sense::click() } else { egui::Sense::hover() });
+            let bg = if !on { mix(t.raised, t.border, 0.5) } else if resp.hovered() { mix(fill, t.fg, 0.15) } else { fill };
+            p.rect_filled(r.shrink(1.0), lk.radius.min(r.height() * 0.5), bg);
+            let fg = if on { t.bg } else { t.muted };
+            let side = (r.height() * 0.5).round();
+            crate::widgets::draw_icon(&p, Rect::from_center_size(r.center(), vec2(side, side)), icon, fg, fg);
+            if on && resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            // Con Claude, lo escrito se le manda sin pararlo.
-            if cli && !self.agent.input.trim().is_empty() {
-                let sr = br.translate(vec2(-(br.width() + 6.0), 0.0));
-                if outline_button(ui, sr, Id::unique("agent-send-more"), "Enviar", lk, true).clicked() {
+            resp
+        };
+        let mut right = bar.right();
+        let sr = Rect::from_min_size(pos2(right - ib, bar.top()), vec2(ib, ib));
+        if self.agent.running {
+            // Con los agentes de programar, lo escrito se le manda sin
+            // pararlo: la flecha sigue en su sitio y parar va a su izquierda.
+            if cli && can_send {
+                if round(ui, sr, "agent-send-more", crate::widgets::Icon::Up, true, color).on_hover_text(tr("Enviar sin pararlo (Enter)")).clicked() {
                     let ctx = ui.ctx().clone();
                     self.send_to_agent(&ctx);
                 }
+                right -= ib + 4.0;
             }
-        } else if outline_button(ui, br, Id::unique("agent-send"), "Enviar", lk, !self.agent.input.trim().is_empty() || !self.agent.attached.is_empty() || !self.agent.pasted.is_empty() || !self.agent.snippets.is_empty()).clicked() {
-            let ctx = ui.ctx().clone();
-            self.send_to_agent(&ctx);
+            let pr = Rect::from_min_size(pos2(right - ib, bar.top()), vec2(ib, ib));
+            if round(ui, pr, "agent-stop", crate::widgets::Icon::Stop, true, t.fg).on_hover_text(tr("Parar (Esc)")).clicked() {
+                self.stop_agent();
+            }
+            right -= ib + 4.0;
+        } else {
+            let r = round(ui, sr, "agent-send", crate::widgets::Icon::Up, can_send, color);
+            let r = if can_send { r.on_hover_text(tr("Enviar (Enter)")) } else { r };
+            if r.clicked() {
+                let ctx = ui.ctx().clone();
+                self.send_to_agent(&ctx);
+            }
+            right -= ib + 4.0;
         }
+        // El coste, junto a enviar.
         if self.agent.cost > 0.0 {
             let cost = if claude { format!("${:.3}", self.agent.cost) } else { self.euros(self.agent.cost) };
-            let cr = p.text(pos2(br.left() - 8.0 - if both { 96.0 } else { 0.0 }, br.center().y), Align2::RIGHT_CENTER, cost, ui_font(s * 0.85), t.muted);
-            if !claude {
-                ui.interact(cr, Id::unique("agent-cost"), egui::Sense::hover()).on_hover_text(tr("Coste estimado de la conversación"));
+            let cr = p.text(pos2(right - 4.0, bar.center().y), Align2::RIGHT_CENTER, cost, small.clone(), t.muted);
+            ui.interact(cr, Id::unique("agent-cost"), egui::Sense::hover()).on_hover_text(tr("Coste estimado de la conversación"));
+            right = cr.left() - 6.0;
+        }
+        // El fichero (o lo elegido en él) que se le da: se pulsa para darlo o no.
+        let on = self.settings.agent_context;
+        let ctx_label = if !cli {
+            if self.doc().and_then(|d| d.selection()).is_some() { tr("La selección").into_owned() } else { tr("Sin selección").into_owned() }
+        } else {
+            match self.doc().and_then(|d| d.path.as_ref()).map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()) {
+                Some(n) => n,
+                None => tr("Sin fichero").into_owned(),
+            }
+        };
+        let iw = (s * 0.95).round();
+        let room = right - ar.right() - 4.0 - iw - 22.0;
+        // Sin fichero abierto no hay nada que darle: no se enseña.
+        let nothing = cli && self.doc().and_then(|d| d.path.as_ref()).is_none();
+        if room > 30.0 && !nothing {
+            let label = crate::widgets::elide(&p, &ctx_label, small.clone(), room);
+            let w = text_w(&p, &label, small.clone()) + iw + 18.0;
+            let cr = Rect::from_min_size(pos2(ar.right() + 4.0, bar.top() + 2.0), vec2(w, ib - 4.0));
+            let c = ui.interact(cr, Id::unique("agent-ctx"), egui::Sense::click());
+            let col = if on { t.fg } else { t.muted };
+            p.rect_stroke(cr, lk.radius.min(cr.height() * 0.5), egui::Stroke::new(1.0, if c.hovered() { t.muted } else { t.border }), egui::StrokeKind::Inside);
+            crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(cr.left() + 7.0 + iw * 0.5, cr.center().y), vec2(iw, iw)), if on { crate::widgets::Icon::File } else { crate::widgets::Icon::Eye }, col, col);
+            let tr_ = p.text(pos2(cr.left() + iw + 11.0, cr.center().y), Align2::LEFT_CENTER, &label, small.clone(), col);
+            if !on {
+                p.hline(tr_.x_range(), tr_.center().y, egui::Stroke::new(1.0, t.muted));
+            }
+            if c.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let tip = match (cli, on) {
+                (true, true) => "Se le dice el fichero abierto y lo elegido en él. Pulsa para no decírselo",
+                (true, false) => "No se le dice el fichero abierto. Pulsa para decírselo",
+                (false, true) => "Se le da lo elegido en el fichero abierto. Pulsa para no dárselo",
+                (false, false) => "No se le da lo elegido en el fichero. Pulsa para dárselo",
+            };
+            if c.on_hover_text(tr(tip)).clicked() {
+                self.settings.agent_context = !on;
+                self.settings.save();
             }
         }
     }
@@ -2717,6 +3103,42 @@ impl App {
                 None => {
                     p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿En qué te ayudo?"), ui_bold(s * 1.1), t.fg);
                     p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
+                    // Unas ideas para empezar (como en VS Code): llenan la caja.
+                    let has_file = self.doc().is_some_and(|d| d.path.is_some());
+                    let ideas: Vec<&str> = if has_file {
+                        vec!["Explica el fichero abierto", "Busca fallos en el fichero abierto", "Escribe pruebas para el fichero abierto", "Resume qué hace este proyecto"]
+                    } else {
+                        vec!["Resume qué hace este proyecto"]
+                    };
+                    let font = ui_font(s * 0.9);
+                    let h = (s * 2.0).round();
+                    let mut y = c.y + 60.0;
+                    let mut pick = None;
+                    for idea in ideas {
+                        let label = tr(idea);
+                        let w = (text_w(&p, &label, font.clone()) + 24.0).min(list.width() - 24.0);
+                        let r = Rect::from_center_size(pos2(c.x, y + h * 0.5), vec2(w, h));
+                        if r.bottom() > list.bottom() - 4.0 {
+                            break;
+                        }
+                        let resp = ui.interact(r, Id::unique(("agent-idea", idea)), egui::Sense::click());
+                        p.rect_filled(r, lk.radius.min(h * 0.5), if resp.hovered() { t.raised } else { mix(t.surface, t.raised, 0.5) });
+                        p.rect_stroke(r, lk.radius.min(h * 0.5), egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                        let shown = crate::widgets::elide(&p, &label, font.clone(), w - 16.0);
+                        p.text(r.center(), Align2::CENTER_CENTER, shown, font.clone(), if resp.hovered() { t.fg } else { t.muted });
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            pick = Some(label.into_owned());
+                        }
+                        y += h + 6.0;
+                    }
+                    if let Some(text) = pick {
+                        self.agent.input = text;
+                        self.agent.focus_input = true;
+                        self.agent.caret_end = true;
+                    }
                 }
                 Some(d) => {
                     p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿Qué quieres consultar?"), ui_bold(s * 1.1), t.fg);
@@ -2764,14 +3186,17 @@ impl App {
         let running = self.agent.running;
         let mut clicked: Option<String> = None;
         let (who, tint) = (self.agent.name(), self.agent.color());
+        let can_edit = !running && self.agent.ask.is_none() && self.agent.is_cli();
+        let claude = self.agent.is_claude();
         let (msgs, md, pictures) = (&self.agent.msgs, &self.agent.md, &mut self.agent.pictures);
         let mut ask_act: Option<AskAct> = None;
         let mut show_review = false;
         let mut plan_more = false;
         // «Deshacer desde aquí»: en los mensajes tras los que Claude cambió algo.
-        let undo_from: Vec<usize> = if running { vec![] } else { self.agent.changes.iter().map(|c| c.turn).collect() };
+        let undo_from: Vec<usize> = if running || self.agent.editing.is_some() { vec![] } else { self.agent.changes.iter().map(|c| c.turn).collect() };
         let undo_ask = self.agent.undo_ask;
         let root_slash = format!("{}/", self.root.display());
+        let root_short = format!("{}/", crate::chrome::short_path(&self.root.to_string_lossy()));
         let mut undo_click: Option<Option<usize>> = None;
         let mut rewind: Option<usize> = None;
         // Los textos de la conversación, en su orden, y lo elegido de ellos.
@@ -2780,6 +3205,12 @@ impl App {
         let sel_col = alpha(t.accent, 0.3);
         let mut ask_rect: Option<Rect> = None;
         let mut btw_close = false;
+        let mut copy: Option<(usize, String)> = None;
+        let mut queue_act: Option<(String, QueueAct)> = None;
+        let mut edit_click: Option<usize> = None;
+        let mut seen_user = false;
+        let editing = self.agent.editing;
+        let copied = self.agent.copied.filter(|c| c.1.elapsed() < Duration::from_millis(1500)).map(|c| c.0);
         let mut area = egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]);
         if let Some(y) = self.agent.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
@@ -2788,6 +3219,8 @@ impl App {
             ui.set_width(list.width() - 16.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             for (i, m) in msgs.iter().enumerate() {
+                // Editando un mensaje: lo de después se va a descartar.
+                ui.set_opacity(if editing.is_some_and(|e| i > e) { 0.4 } else { 1.0 });
                 match m.role {
                     Role::User => {
                         // Lo de uno, del color de la carpeta elegida en las notas: se distingue del fondo.
@@ -2797,6 +3230,31 @@ impl App {
                         });
                         if last_user == Some(i) {
                             last_user_rect = Some(fr.response.rect);
+                        }
+                        // Al pasar el ratón: copiarlo y, si se puede, editarlo.
+                        let ur = fr.response.rect;
+                        let first = !seen_user;
+                        seen_user = true;
+                        if editing == Some(i) {
+                            ui.painter().rect_stroke(ur, 6.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+                        }
+                        if ui.rect_contains_pointer(ur) || copied == Some(i) {
+                            let side = (s * 1.5).round();
+                            let mut x = ur.right() - side - 3.0;
+                            if can_edit && (claude || first) && editing != Some(i) {
+                                let er = Rect::from_min_size(pos2(x, ur.top() + 3.0), vec2(side, side));
+                                ui.painter().rect_filled(er, 4.0, mix(t.surface, t.accent, 0.14));
+                                if crate::widgets::icon_button(ui, er, Id::unique(("agent-edit-user", i)), crate::widgets::Icon::Edit, lk, false, true).on_hover_text(tr("Editar y volver a mandar (la conversación sigue desde antes de este mensaje)")).clicked() {
+                                    edit_click = Some(i);
+                                }
+                                x -= side + 2.0;
+                            }
+                            let cr = Rect::from_min_size(pos2(x, ur.top() + 3.0), vec2(side, side));
+                            ui.painter().rect_filled(cr, 4.0, mix(t.surface, t.accent, 0.14));
+                            let icon = if copied == Some(i) { crate::widgets::Icon::Check } else { crate::widgets::Icon::Copy };
+                            if crate::widgets::icon_button(ui, cr, Id::unique(("agent-copy-user", i)), icon, lk, false, true).on_hover_text(tr("Copiar")).clicked() {
+                                copy = Some((i, m.text.clone()));
+                            }
                         }
                         if undo_from.iter().any(|&k| k >= i) {
                             let small = egui::FontId::new(s * 0.85, egui::FontFamily::Proportional);
@@ -2839,12 +3297,62 @@ impl App {
                             let (cr, _) = ui.allocate_exact_size(vec2((s * 0.45).round(), s), egui::Sense::hover());
                             ui.painter().rect_filled(cr, 1.0, color);
                         }
+                        // Al final de la respuesta (como en VS Code), copiarla
+                        // entera: todo lo que ha dicho desde el último mensaje.
+                        let end = msgs[i + 1..].iter().find(|n| matches!(n.role, Role::User | Role::Assistant)).is_none_or(|n| n.role == Role::User);
+                        let done = !(running && !msgs[i + 1..].iter().any(|n| n.role == Role::User));
+                        if end && done && !m.streaming {
+                            let from = msgs[..i].iter().rposition(|n| n.role == Role::User).map_or(0, |k| k + 1);
+                            let all: Vec<&str> = msgs[from..=i].iter().filter(|n| n.role == Role::Assistant).map(|n| n.text.trim()).filter(|x| !x.is_empty()).collect();
+                            let side = (s * 1.5).round();
+                            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), egui::Sense::hover());
+                            let cr = Rect::from_min_size(row.min, vec2(side, side));
+                            let icon = if copied == Some(i) { crate::widgets::Icon::Check } else { crate::widgets::Icon::Copy };
+                            if crate::widgets::icon_button(ui, cr, Id::unique(("agent-copy", i)), icon, lk, false, true).on_hover_text(tr("Copiar la respuesta")).clicked() {
+                                copy = Some((i, all.join("\n\n")));
+                            }
+                        }
                     }
                     Role::Tool => {
-                        sel_label(ui, &format!("›  {}", m.text), egui::FontId::new(s * 0.88, egui::FontFamily::Monospace), t.muted, &mut pieces, sel, sel_col);
+                        // Como en VS Code: su icono, lo que hace y sobre qué;
+                        // las rutas se abren pulsándolas.
+                        let (label, arg, rest) = tool_parts(&m.text);
+                        // Las rutas del proyecto, desde su carpeta (como en VS Code).
+                        let arg = arg.replace(&root_slash, "").replace(&root_short, "");
+                        let arg = arg.as_str();
+                        let (icon, verb, is_path) = tool_kind(label);
+                        let small = egui::FontId::new(s * 0.88, egui::FontFamily::Monospace);
+                        let target = if is_path { tool_path(arg, &base) } else { None };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let side = (s * 0.95).round();
+                            let (ir, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                            crate::widgets::draw_icon(ui.painter(), ir, icon, t.muted, t.muted);
+                            let line = if arg.is_empty() { verb.clone() } else { format!("{verb}  {arg}") };
+                            let r = sel_label(ui, &line, small.clone(), t.muted, &mut pieces, sel, sel_col);
+                            if let Some(path) = &target {
+                                let vw = text_w(ui.painter(), &format!("{verb}  "), small.clone());
+                                let ar = Rect::from_min_max(pos2((r.left() + vw).min(r.right()), r.top()), r.max);
+                                let h = ui.interact(ar, Id::unique(("agent-tool-path", i)), egui::Sense::click());
+                                if h.hovered() {
+                                    ui.painter().hline(ar.x_range(), ar.bottom() - 1.0, egui::Stroke::new(1.0, t.muted));
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if h.on_hover_text(tr("Abrir el fichero")).clicked() {
+                                    clicked = Some(path.to_string_lossy().into_owned());
+                                }
+                            }
+                        });
+                        if !rest.is_empty() {
+                            sel_label(ui, rest, small, t.muted, &mut pieces, sel, sel_col);
+                        }
                     }
-                    Role::Info => sel_label(ui, &m.text, prop.clone(), t.muted, &mut pieces, sel, sel_col),
-                    Role::Error => sel_label(ui, &m.text, prop.clone(), t.red, &mut pieces, sel, sel_col),
+                    Role::Info => {
+                        sel_label(ui, &m.text, prop.clone(), t.muted, &mut pieces, sel, sel_col);
+                    }
+                    Role::Error => {
+                        sel_label(ui, &m.text, prop.clone(), t.red, &mut pieces, sel, sel_col);
+                    }
                     // Lo que razona: plegado, se abre pulsando.
                     Role::Thinking => {
                         if m.text.trim().is_empty() && !m.streaming {
@@ -2873,6 +3381,7 @@ impl App {
                     }
                 }
             }
+            ui.set_opacity(1.0);
             // Lo que pide el agente antes de seguir, al final de la conversación.
             if let Some(ask) = &self.agent.ask {
                 let reviewing = self.agent.review.as_ref().is_some_and(|r| r.ask_id == ask.id);
@@ -2947,10 +3456,36 @@ impl App {
             }
             // Lo escrito mientras trabaja: atenuado, hasta que lo coja.
             let small = egui::FontId::new(s * 0.82, egui::FontFamily::Proportional);
-            for (_, q) in &self.agent.queued {
+            // Mientras no lo haya leído, se puede editar, quitar o (con
+            // Claude) dárselo ya, sin esperar a que acabe.
+            for (k, (uuid, q)) in self.agent.queued.iter().enumerate() {
+                let editable = self.agent.drafts.contains_key(uuid);
+                let now_ok = editable && self.agent.held.iter().any(|h| &h.0 == uuid);
                 egui::Frame::new().fill(alpha(t.accent, 0.06)).stroke(egui::Stroke::new(1.0, alpha(t.accent, 0.35))).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(tr("En cola: se lo digo en cuanto pueda")).font(small.clone()).color(t.muted));
+                    ui.horizontal(|ui| {
+                        let note = if editable { "En cola: se lo digo en cuanto acabe" } else { "Enviado: lo leerá en cuanto pueda" };
+                        ui.label(egui::RichText::new(tr(note)).font(small.clone()).color(t.muted));
+                        if editable {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let side = (s * 1.4).round();
+                                let b = |ui: &mut Ui, icon, tip: &str, id: &str| {
+                                    let (r, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                                    crate::widgets::icon_button(ui, r, Id::unique((id, k)), icon, lk, false, true).on_hover_text(tr(tip)).clicked()
+                                };
+                                if b(ui, crate::widgets::Icon::Close, "Quitar de la cola", "agent-q-del") {
+                                    queue_act = Some((uuid.clone(), QueueAct::Remove));
+                                }
+                                if b(ui, crate::widgets::Icon::Edit, "Editar", "agent-q-edit") {
+                                    queue_act = Some((uuid.clone(), QueueAct::Edit));
+                                }
+                                if now_ok && b(ui, crate::widgets::Icon::Up, "Mandárselo ya, sin esperar a que acabe", "agent-q-now") {
+                                    queue_act = Some((uuid.clone(), QueueAct::Now));
+                                }
+                            });
+                        }
+                    });
                     ui.label(egui::RichText::new(q).font(prop.clone()).color(mix(t.fg, t.muted, 0.5)));
                 });
             }
@@ -2977,13 +3512,36 @@ impl App {
                         Some(Err(e)) => {
                             ui.label(egui::RichText::new(e).font(prop.clone()).color(t.red));
                         }
-                        Some(Ok(a)) => sel_label(ui, a, prop.clone(), t.fg, &mut pieces, sel, sel_col),
+                        Some(Ok(a)) => {
+                        sel_label(ui, a, prop.clone(), t.fg, &mut pieces, sel, sel_col);
+                    }
                     }
                 });
             }
         });
         if btw_close {
             self.agent.btw = None;
+        }
+        if let Some(i) = edit_click {
+            self.edit_sent(i);
+        }
+        if let Some((uuid, act)) = queue_act {
+            match act {
+                QueueAct::Now => self.agent.send_now(&uuid),
+                QueueAct::Remove => {
+                    self.agent.unqueue(&uuid);
+                }
+                QueueAct::Edit => {
+                    if let Some(d) = self.agent.unqueue(&uuid) {
+                        self.restore_draft(d);
+                    }
+                }
+            }
+        }
+        if let Some((i, text)) = copy {
+            ui.ctx().copy_text(text);
+            self.agent.copied = Some((i, Instant::now()));
+            ui.ctx().request_repaint_after(Duration::from_millis(1600));
         }
         // La última instrucción dada, fija arriba mientras su mensaje queda
         // fuera de la vista (como en la extensión de VS Code): recortada a
@@ -3101,11 +3659,39 @@ impl App {
             p.text(pos2(body.left() + 14.0, body.top() + 50.0), Align2::LEFT_CENTER, msg, ui_font(s), t.muted);
             return;
         }
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(body.left() + 6.0, body.top() + 36.0), pos2(body.right() - 6.0, body.bottom()))));
+        // El buscador, como en VS Code: por el título.
+        let fh = (s * 2.0).round();
+        let fr = Rect::from_min_size(pos2(body.left() + 10.0, body.top() + 34.0), vec2(body.width() - 20.0, fh));
+        crate::widgets::field(ui, fr, Id::unique("agent-hist-filter"), &mut self.agent.hist_filter, "Buscar en las conversaciones", lk, false);
+        let needle = self.agent.hist_filter.trim().to_lowercase();
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(body.left() + 6.0, fr.bottom() + 6.0), pos2(body.right() - 6.0, body.bottom()))));
         let mut open = None;
         let now = SystemTime::now();
+        // Agrupadas por cuándo: hoy, ayer, esta semana, este mes y antes.
+        let tz = self.agent.tz();
+        let today = (now_secs() + tz).div_euclid(86400);
+        let group = |w: SystemTime| -> usize {
+            let secs = w.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+            match today - (secs + tz).div_euclid(86400) {
+                ..=0 => 0,
+                1 => 1,
+                2..=6 => 2,
+                7..=29 => 3,
+                _ => 4,
+            }
+        };
+        const GROUPS: [&str; 5] = ["Hoy", "Ayer", "Esta semana", "Este mes", "Antes"];
         egui::ScrollArea::vertical().id_salt("agent-hist").auto_shrink([false, false]).show(&mut child, |ui| {
-            for c in &self.agent.history {
+            let mut last = usize::MAX;
+            let mut any = false;
+            for c in self.agent.history.iter().filter(|c| needle.is_empty() || c.title.to_lowercase().contains(&needle)) {
+                any = true;
+                let g = group(c.when);
+                if g != last {
+                    last = g;
+                    let (gr, _) = ui.allocate_exact_size(vec2(ui.available_width(), (s * 1.8).round()), egui::Sense::hover());
+                    ui.painter().text(pos2(gr.left() + 10.0, gr.center().y + 2.0), Align2::LEFT_CENTER, tr(GROUPS[g]), ui_bold(s * 0.8), t.muted);
+                }
                 let h = (s * 3.2).round();
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::click());
                 let on = self.agent.session.as_deref() == Some(c.id.as_str());
@@ -3126,6 +3712,10 @@ impl App {
                 if resp.clicked() {
                     open = Some(c.id.clone());
                 }
+            }
+            if !any {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(tr("Ninguna conversación tiene eso en el título")).font(ui_font(s * 0.9)).color(t.muted));
             }
         });
         if let Some(id) = open {
@@ -3520,6 +4110,80 @@ Una respuesta.
         assert!((a.cost - 0.01).abs() < 1e-9);
         assert_eq!(parse_iso("1970-01-02T00:00:01.000Z"), Some(86401));
         assert_eq!(strip_context("[Cid] Fichero x.\n\nhola"), "hola");
+    }
+
+    #[test]
+    fn herramientas_con_icono() {
+        use crate::widgets::Icon;
+        assert_eq!(tool_parts("Edit  ~/p/src/a.rs"), ("Edit", "~/p/src/a.rs", ""));
+        assert_eq!(tool_parts("! ls\n   a\n   b"), ("!", "ls", "   a\n   b"));
+        assert_eq!(tool_parts("TodoWrite"), ("TodoWrite", "", ""));
+        let k = |l: &str| {
+            let (i, v, p) = tool_kind(l);
+            (i, v, p)
+        };
+        assert_eq!(k("Read"), (Icon::Eye, "Leer".to_string(), true));
+        assert_eq!(k("Bash"), (Icon::Terminal, "Orden".to_string(), false));
+        assert_eq!(k("Editar"), (Icon::Edit, "Editar".to_string(), true));
+        assert_eq!(k("mcp__x__y").0, Icon::Hammer);
+        // Las rutas: relativas al proyecto; solo si existen.
+        let dir = std::env::temp_dir().join(format!("cid-tool-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "x").unwrap();
+        assert_eq!(tool_path("src/a.rs, src/b.rs", &dir), Some(dir.join("src/a.rs")));
+        assert_eq!(tool_path("src/nada.rs", &dir), None);
+        assert_eq!(tool_path("src/*.rs", &dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cola_editable() {
+        let mut a = AgentState::default();
+        a.cur = String::new();
+        a.queued.push(("u1".into(), "uno".into()));
+        a.queued.push(("u2".into(), "dos\n[a.rs]".into()));
+        a.held.push(("u1".into(), json!({"type": "user", "uuid": "u1"})));
+        a.held.push(("u2".into(), json!({"type": "user", "uuid": "u2"})));
+        a.drafts.insert("u1".into(), Draft { text: "uno".into(), ..Default::default() });
+        a.drafts.insert("u2".into(), Draft { text: "dos".into(), attached: vec![PathBuf::from("a.rs")], ..Default::default() });
+        // Quitar uno devuelve cómo se escribió, con sus adjuntos.
+        let d = a.unqueue("u2").unwrap();
+        assert_eq!((d.text.as_str(), d.attached.len()), ("dos", 1));
+        assert_eq!(a.queued.len(), 1);
+        assert!(a.unqueue("u2").is_none());
+        // Mandado ya: deja de poderse editar, pero sigue en la cola hasta que lo lea.
+        a.send_now("u1");
+        assert!(a.held.is_empty() && !a.drafts.contains_key("u1") && a.queued.len() == 1);
+        assert!(a.unqueue("u1").is_none());
+        // Al leerlo pasa a la conversación.
+        a.handle(&json!({"type": "user", "isReplay": true, "uuid": "u1", "message": {"content": "uno"}}));
+        assert!(a.queued.is_empty() && a.msgs.last().is_some_and(|m| m.text == "uno"));
+        // Lo retenido se le da al acabar el turno.
+        a.held.push(("u3".into(), json!({})));
+        a.drafts.insert("u3".into(), Draft::default());
+        a.handle(&json!({"type": "result", "session_id": "s", "is_error": false}));
+        assert!(a.held.is_empty() && a.drafts.is_empty());
+    }
+
+    #[test]
+    fn punto_de_corte() {
+        let f = std::env::temp_dir().join(format!("cid-cut-{}.jsonl", std::process::id()));
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "message": {"content": "uno"}}),
+            json!({"type": "assistant", "uuid": "a1", "message": {"content": [{"type": "text", "text": "vale"}]}}),
+            json!({"type": "user", "uuid": "t1", "message": {"content": [{"type": "tool_result", "content": "x"}]}}),
+            json!({"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "text", "text": "hecho"}]}}),
+            json!({"type": "user", "uuid": "u2", "message": {"content": [{"type": "text", "text": "[Cid] Fichero: a.rs"}, {"type": "text", "text": "dos"}]}}),
+            json!({"type": "assistant", "uuid": "a3", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+        ];
+        std::fs::write(&f, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        // El primero: de cero; el segundo: tras la última respuesta antes de él.
+        assert_eq!(cut_point_in(&f, 0, "uno"), Some(None));
+        assert_eq!(cut_point_in(&f, 1, "dos\n[a.rs]"), Some(Some("a2".into())));
+        // Si la cuenta no cuadra, el más cercano con ese texto.
+        assert_eq!(cut_point_in(&f, 5, "dos"), Some(Some("a2".into())));
+        assert_eq!(cut_point_in(&f, 1, "otro"), None);
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]

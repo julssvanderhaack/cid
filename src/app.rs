@@ -117,6 +117,11 @@ pub enum Action {
     ExRename(PathBuf),
     ExDelete(PathBuf),
     ExDeleteNow(PathBuf),
+    /// Copiar o cortar un fichero o una carpeta del explorador.
+    ExCopy(PathBuf),
+    ExCut(PathBuf),
+    /// Pegar lo copiado o cortado dentro de esa carpeta.
+    ExPaste(PathBuf),
     /// Abrir su carpeta en el explorador de archivos del sistema.
     Reveal(PathBuf),
     CopyText(String),
@@ -156,6 +161,11 @@ pub enum Action {
     /// Ampliar (true) o reducir la selección.
     ExpandSel(bool),
     ToggleHidden,
+    /// El orden del explorador (por nombre, fecha o tipo).
+    SetExplorerSort(crate::explorer::SortBy),
+    ToggleExplorerSortReverse,
+    /// Qué información se ve en cada fila del explorador.
+    SetExplorerInfo(crate::explorer::ExplorerInfo),
     /// Vuelve a leer las carpetas del explorador (lo cambiado desde fuera).
     RefreshExplorer,
     InsertSnippet(String),
@@ -296,7 +306,7 @@ pub enum Action {
     AgentAsk(crate::agent::AiAsk),
     /// Deshacer lo que Claude cambió desde ese mensaje de la conversación.
     AgentRewind(usize),
-    /// Comparar un fichero como estaba antes de Claude con como está.
+    /// La pestaña de los cambios del agente, en ese fichero.
     AgentShowChange(PathBuf),
     /// Añadir un fichero a la conversación con Claude.
     AgentAttach(PathBuf),
@@ -338,6 +348,17 @@ pub struct SearchState {
     pub follow: bool, // llevar la lista al resultado actual
 }
 
+/// Lo copiado o cortado en el explorador, listo para pegar en otra carpeta.
+#[derive(Clone, Debug)]
+pub struct FileClip {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
 pub struct App {
     pub settings: Settings,
     pub themes: Vec<Theme>,
@@ -349,6 +370,8 @@ pub struct App {
     pub untitled: usize,
     pub root: PathBuf,
     pub explorer: Explorer,
+    /// Lo copiado o cortado en el explorador (solo en memoria).
+    pub file_clip: Option<FileClip>,
     pub side: SideTab,
     pub focus: Focus,
     /// Las terminales (pestañas de abajo) y la que se ve.
@@ -528,6 +551,8 @@ impl App {
         let args: Vec<PathBuf> = args.iter().map(|p| cwd.join(p)).collect();
         let root = args.iter().find(|p| p.is_dir()).cloned().unwrap_or(cwd);
         let root = crate::sys::canon(&root);
+        let mut explorer = Explorer::new(root.clone());
+        explorer.set_sort(crate::explorer::SortBy::from_key(&settings.explorer_sort), settings.explorer_sort_reverse);
         let mut app = Self {
             theme: theme::find(&settings.theme),
             themes: theme::all(),
@@ -537,7 +562,8 @@ impl App {
             active: 0,
             next_id: 1,
             untitled: 0,
-            explorer: Explorer::new(root.clone()),
+            explorer,
+            file_clip: None,
             root,
             side: SideTab::Explorer,
             focus: Focus::Editor,
@@ -705,6 +731,94 @@ impl App {
 
     pub fn doc(&self) -> Option<&Doc> {
         self.docs.get(self.active)
+    }
+
+    /// Si un fichero o una carpeta abiertos se han movido, que la pestaña siga
+    /// ese mismo fichero en su sitio nuevo.
+    fn retarget_open_docs(&mut self, old: &Path, new: &Path) {
+        let syn = &self.syn;
+        for d in self.docs.iter_mut() {
+            if let Some(p) = d.path.clone() {
+                if let Ok(rest) = p.strip_prefix(old) {
+                    let np = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
+                    d.set_path(np, syn);
+                }
+            }
+        }
+    }
+
+    /// Pegar en `dest` lo copiado o cortado en el explorador. Al copiar, si el
+    /// nombre ya está, se pone «(copia)»; al cortar, no se pisa nada.
+    fn paste_files(&mut self, dest: &Path) {
+        let Some(clip) = self.file_clip.clone() else {
+            self.say("No hay nada que pegar", false);
+            return;
+        };
+        if !dest.is_dir() {
+            self.say(format!("No existe la carpeta {}", dest.display()), true);
+            return;
+        }
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut done = 0usize;
+        let mut error: Option<String> = None;
+        for src in &clip.paths {
+            if !src.exists() {
+                error = Some(format!("No existe {}", src.display()));
+                break;
+            }
+            let is_dir = src.is_dir();
+            if is_dir && dest.starts_with(src) {
+                error = Some(if clip.cut { "No se puede mover una carpeta dentro de sí misma".into() } else { "No se puede copiar una carpeta dentro de sí misma".into() });
+                break;
+            }
+            if clip.cut && src.parent() == Some(dest) {
+                done += 1;
+                continue;
+            }
+            let Some(name) = src.file_name() else {
+                error = Some(format!("No se pudo copiar: {}", src.display()));
+                break;
+            };
+            let base = dest.join(name);
+            if clip.cut {
+                if base.exists() {
+                    error = Some(format!("Ya existe {}", base.display()));
+                    break;
+                }
+                if let Err(e) = crate::fsutil::move_path(src, &base) {
+                    error = Some(format!("No se pudo mover: {e}"));
+                    break;
+                }
+                moved.push((src.clone(), base));
+            } else {
+                let dst = crate::fsutil::unique_copy_dest(&base, is_dir);
+                if let Err(e) = crate::fsutil::copy_path(src, &dst) {
+                    let _ = crate::fsutil::remove_path(&dst);
+                    error = Some(format!("No se pudo copiar: {e}"));
+                    break;
+                }
+            }
+            done += 1;
+        }
+        for (old, new) in &moved {
+            self.retarget_open_docs(old, new);
+        }
+        if done > 0 {
+            self.explorer.refresh();
+            if dest.starts_with(&self.root) {
+                self.explorer.expanded.insert(dest.to_path_buf());
+            }
+            self.psearch.rerun = true;
+            self.start_index();
+        }
+        if let Some(err) = error {
+            self.say(err, true);
+        } else if clip.cut {
+            self.file_clip = None;
+            self.say(format!("Movido a {}", dest.display()), false);
+        } else {
+            self.say(format!("Pegado en {}", dest.display()), false);
+        }
     }
     pub fn doc_mut(&mut self) -> Option<&mut Doc> {
         self.docs.get_mut(self.active)
@@ -1651,6 +1765,25 @@ impl App {
                 }
                 self.explorer.refresh();
             }
+            Action::ExCopy(p) => {
+                if p.exists() {
+                    let name = file_name(&p);
+                    self.file_clip = Some(FileClip { paths: vec![p], cut: false });
+                    self.say(format!("Copiado {name}"), false);
+                } else {
+                    self.say(format!("No existe {}", p.display()), true);
+                }
+            }
+            Action::ExCut(p) => {
+                if p.exists() {
+                    let name = file_name(&p);
+                    self.file_clip = Some(FileClip { paths: vec![p], cut: true });
+                    self.say(format!("Cortado {name}"), false);
+                } else {
+                    self.say(format!("No existe {}", p.display()), true);
+                }
+            }
+            Action::ExPaste(dir) => self.paste_files(&dir),
             Action::Reveal(p) => {
                 if !crate::sys::reveal(&p) {
                     self.say(format!("{} {}", crate::i18n::tr("No se pudo abrir"), p.display()), true);
@@ -1799,6 +1932,21 @@ impl App {
             }
             Action::ToggleHidden => {
                 self.settings.show_hidden = !self.settings.show_hidden;
+                self.settings.save();
+            }
+            Action::SetExplorerSort(by) => {
+                self.settings.explorer_sort = by.key().into();
+                self.explorer.set_sort(by, self.settings.explorer_sort_reverse);
+                self.settings.save();
+            }
+            Action::ToggleExplorerSortReverse => {
+                self.settings.explorer_sort_reverse = !self.settings.explorer_sort_reverse;
+                let by = crate::explorer::SortBy::from_key(&self.settings.explorer_sort);
+                self.explorer.set_sort(by, self.settings.explorer_sort_reverse);
+                self.settings.save();
+            }
+            Action::SetExplorerInfo(info) => {
+                self.settings.explorer_info = info.key().into();
                 self.settings.save();
             }
             Action::ToggleWrap => {
@@ -2099,17 +2247,14 @@ impl App {
                 }
             }
             Action::PickAgentModel => self.pick_agent_model(),
-            Action::SetAgentModel(m) => {
-                *self.agent_model_mut() = m;
-                self.settings.save();
-            }
+            Action::SetAgentModel(m) => self.set_agent_model(m),
             Action::SetAgentMode(m) => self.set_agent_mode(&m),
             Action::SetAgentEffort(e) => {
                 self.settings.agent_effort = e;
                 self.settings.save();
             }
             Action::AgentExport(note) => self.agent_export(note),
-            Action::AgentSessionDiff => self.agent_session_diff(),
+            Action::AgentSessionDiff => self.agent_diff_open(None),
             Action::PickAgent => self.pick_agent(),
             Action::SetAgent(id) => self.set_agent(id),
             Action::OpenAgentsFile => self.open_agents_file(),
@@ -2152,7 +2297,7 @@ impl App {
             Action::ReviewDecided => self.review_decided(),
             Action::AgentAsk(k) => self.agent_ask(k, ctx),
             Action::AgentRewind(turn) => self.agent_rewind(turn),
-            Action::AgentShowChange(p) => self.agent_show_change(p),
+            Action::AgentShowChange(p) => self.agent_diff_open(Some(p)),
             Action::AgentAttach(p) => {
                 if !self.agent.open {
                     self.toggle_agent();
@@ -2311,15 +2456,7 @@ impl App {
                 }
                 match std::fs::rename(&old, &new) {
                     Ok(()) => {
-                        let syn = &self.syn;
-                        for d in self.docs.iter_mut() {
-                            if let Some(p) = d.path.clone() {
-                                if let Ok(rest) = p.strip_prefix(&old) {
-                                    let np = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
-                                    d.set_path(np, syn);
-                                }
-                            }
-                        }
+                        self.retarget_open_docs(&old, &new);
                         self.explorer.refresh();
                         self.psearch.rerun = true;
                     }

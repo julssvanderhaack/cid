@@ -1279,7 +1279,9 @@ impl App {
         ui.painter().text(pos2(rect.left() + 16.0, y), Align2::LEFT_CENTER, tr("Explorador"), ui_font(s), t.muted);
         let nx = fb.right() + 6.0;
         let rb = Rect::from_center_size(pos2(rect.right() - 8.0 - s * 0.85, y), vec2(s * 1.7, s * 1.7));
-        let name = elide(ui.painter(), &root_name, ui_bold(s), (rb.left() - nx - 6.0).max(10.0));
+        let sb = Rect::from_center_size(pos2(rb.left() - 6.0 - s * 0.85, y), vec2(s * 1.7, s * 1.7));
+        let ib = Rect::from_center_size(pos2(sb.left() - 6.0 - s * 0.85, y), vec2(s * 1.7, s * 1.7));
+        let name = elide(ui.painter(), &root_name, ui_bold(s), (ib.left() - nx - 6.0).max(10.0));
         ui.painter().text(pos2(nx, y), Align2::LEFT_CENTER, name, ui_bold(s), t.blue);
         let top = rect.top() + s * 2.9;
         let fr = icon_button(ui, fb, Id::unique("explorer-chdir"), Icon::Folder, lk, false, true);
@@ -1307,8 +1309,37 @@ impl App {
             self.actions.push(Action::RefreshExplorer);
         }
         rr.on_hover_text(tr("Volver a leer la carpeta"));
+        let custom_sort = self.explorer.sort != crate::explorer::SortBy::Name || self.explorer.reverse;
+        let sr = icon_button(ui, sb, Id::unique("explorer-sort"), Icon::Sort, lk, custom_sort, true);
+        if sr.clicked() {
+            let cur = self.explorer.sort;
+            let rev = self.explorer.reverse;
+            let items = vec![
+                MenuItem::new("Por nombre", "", Action::SetExplorerSort(crate::explorer::SortBy::Name)).check(cur == crate::explorer::SortBy::Name),
+                MenuItem::new("Por fecha de modificación", "", Action::SetExplorerSort(crate::explorer::SortBy::Date)).check(cur == crate::explorer::SortBy::Date),
+                MenuItem::new("Por tipo de archivo", "", Action::SetExplorerSort(crate::explorer::SortBy::Kind)).check(cur == crate::explorer::SortBy::Kind),
+                MenuItem::new("Al revés", "", Action::ToggleExplorerSortReverse).check(rev).sep(),
+            ];
+            self.menu = Some(Menu::new(sb.left_bottom() + vec2(0.0, 2.0), items));
+        }
+        sr.on_hover_text(tr("Ordenar el explorador"));
+        let info = crate::explorer::ExplorerInfo::from_key(&self.settings.explorer_info);
+        let ir = icon_button(ui, ib, Id::unique("explorer-info"), Icon::Info, lk, info != crate::explorer::ExplorerInfo::Date, true);
+        if ir.clicked() {
+            let items = vec![
+                MenuItem::new("Fecha y hora de modificación", "", Action::SetExplorerInfo(crate::explorer::ExplorerInfo::Date))
+                    .check(info == crate::explorer::ExplorerInfo::Date),
+                MenuItem::new("Tamaño del archivo", "", Action::SetExplorerInfo(crate::explorer::ExplorerInfo::Size))
+                    .check(info == crate::explorer::ExplorerInfo::Size),
+                MenuItem::new("Nada", "", Action::SetExplorerInfo(crate::explorer::ExplorerInfo::None))
+                    .check(info == crate::explorer::ExplorerInfo::None),
+            ];
+            self.menu = Some(Menu::new(ib.left_bottom() + vec2(0.0, 2.0), items));
+        }
+        ir.on_hover_text(tr("Qué información mostrar"));
         let list = Rect::from_min_max(pos2(rect.left(), top), rect.max);
         self.explorer.hidden = self.settings.show_hidden;
+        self.explorer.set_sort(crate::explorer::SortBy::from_key(&self.settings.explorer_sort), self.settings.explorer_sort_reverse);
         let rows = self.explorer.rows();
         let row_h = (s * 1.9).round();
         let modal = self.menu.is_some() || self.dialog.is_some();
@@ -1321,13 +1352,14 @@ impl App {
         let bg = ui.interact(list, Id::unique("explorer-bg"), Sense::click());
         if bg.secondary_clicked() {
             if let Some(p) = bg.interact_pointer_pos() {
-                self.menu = Some(Menu::new(
-                    p,
-                    vec![
-                        MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(self.root.clone())),
-                        MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(self.root.clone())),
-                    ],
-                ));
+                let mut items = vec![
+                    MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(self.root.clone())),
+                    MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(self.root.clone())),
+                ];
+                if self.file_clip.is_some() {
+                    items.push(MenuItem::new("Pegar", "", Action::ExPaste(self.root.clone())).sep());
+                }
+                self.menu = Some(Menu::new(p, items));
             }
         }
         let p = ui.painter_at(list);
@@ -1360,8 +1392,24 @@ impl App {
             let isz = (s * 1.05).round();
             crate::fileicons::draw(&p, Rect::from_center_size(pos2(x + 18.0 + isz * 0.5, r.center().y), vec2(isz, isz)), &row.entry.name, row.entry.dir, row.open, &t);
             let nx = x + 18.0 + isz + 7.0;
-            let name = elide(&p, &row.entry.name, font.clone(), (r.right() - nx - 4.0).max(10.0));
+            // Lo que se sepa del fichero (fecha y hora, tamaño o nada), a la
+            // derecha; el nombre se recorta antes que taparlo y, si no cabe,
+            // el dato no se pone.
+            let extra = match info {
+                crate::explorer::ExplorerInfo::Date => row.entry.full_date.clone(),
+                crate::explorer::ExplorerInfo::Size => row.entry.size.map(crate::pdfview::human_size).unwrap_or_default(),
+                crate::explorer::ExplorerInfo::None => String::new(),
+            };
+            let info_font = ui_font(s * 0.82);
+            let info_w = if extra.is_empty() { 0.0 } else { text_w(&p, &extra, info_font.clone()) };
+            let info_x = r.right() - 8.0;
+            let show_info = info_w > 0.0 && info_x - info_w - 8.0 - nx >= 42.0;
+            let name_right = if show_info { info_x - info_w - 8.0 } else { r.right() - 4.0 };
+            let name = elide(&p, &row.entry.name, font.clone(), (name_right - nx).max(10.0));
             p.text(pos2(nx, r.center().y), Align2::LEFT_CENTER, name, font, color);
+            if show_info {
+                p.text(pos2(info_x, r.center().y), Align2::RIGHT_CENTER, &extra, info_font, t.muted);
+            }
             if resp.clicked() {
                 self.explorer.selected = Some(row.entry.path.clone());
                 if row.entry.dir {
@@ -1377,6 +1425,9 @@ impl App {
                 if let Some(at) = resp.interact_pointer_pos() {
                     self.menu = Some(Menu::new(at, items));
                 }
+            }
+            if info != crate::explorer::ExplorerInfo::None && !row.entry.full_date.is_empty() {
+                resp.on_hover_text(tr(&format!("Modificado: {}", row.entry.full_date)));
             }
         }
         if rows.is_empty() {
@@ -1401,12 +1452,15 @@ impl App {
         } else {
             items.extend(self.compare_items(crate::diff::Side::File(path.clone())));
         }
+        items.push(MenuItem::new("Copiar", "", Action::ExCopy(path.clone())).sep());
+        items.push(MenuItem::new("Cortar", "", Action::ExCut(path.clone())));
+        items.push(MenuItem::new("Pegar", "", Action::ExPaste(parent.clone())).enabled(self.file_clip.is_some()));
         items.push(MenuItem::new("Nuevo archivo…", "", Action::ExNewFile(parent.clone())).sep());
         items.push(MenuItem::new("Nueva carpeta…", "", Action::ExNewFolder(parent)));
         items.push(MenuItem::new("Renombrar…", "", Action::ExRename(path.clone())).sep());
         items.push(MenuItem::new("Eliminar…", "", Action::ExDelete(path.clone())));
         if !dir && self.settings.agent_panel {
-            items.push(MenuItem::new("Añadir a la conversación con Claude", "", Action::AgentAttach(path.clone())).sep());
+            items.push(MenuItem::new("Añadir a la conversación con el agente de IA", "", Action::AgentAttach(path.clone())).sep());
         }
         items.push(MenuItem::new("Copiar la ruta", "", Action::CopyText(path.to_string_lossy().into_owned())).sep());
         items.push(MenuItem::new(crate::sys::REVEAL, "", Action::Reveal(path)));
@@ -2090,7 +2144,7 @@ impl App {
                     use crate::agent::AiAsk;
                     let mut ai = Vec::new();
                     if let Some((msg, line)) = self.diag_at_caret() {
-                        ai.push(MenuItem::new("Arreglar este error con Claude", "", Action::AgentAsk(AiAsk::FixError(msg, line))));
+                        ai.push(MenuItem::new("Arreglar este error con el agente de IA", "", Action::AgentAsk(AiAsk::FixError(msg, line))));
                     }
                     let add = if sel { "Añadir lo elegido a la conversación" } else { "Añadir esta línea a la conversación" };
                     ai.push(MenuItem::new(add, "Alt+K", Action::AgentAsk(AiAsk::Add)));
@@ -2098,7 +2152,7 @@ impl App {
                     ai.push(MenuItem::new("Arreglar", "", Action::AgentAsk(AiAsk::Fix)));
                     ai.push(MenuItem::new("Mejorar", "", Action::AgentAsk(AiAsk::Improve)));
                     ai.push(MenuItem::new("Escribir pruebas", "", Action::AgentAsk(AiAsk::Tests)));
-                    let title = if sel { "Preguntar a Claude por esto" } else { "Preguntar a Claude por el fichero" };
+                    let title = if sel { "Preguntar al agente de IA por esto" } else { "Preguntar al agente de IA por el fichero" };
                     rest.insert(0, MenuItem::sub(title, ai));
                     rest[1].sep = true;
                 }
@@ -2766,7 +2820,7 @@ impl App {
             } else {
                 resp.on_hover_text(tr(&format!("{} (Ctrl+Shift+A) · clic derecho: cambiar de agente", self.agent.name())));
             }
-            right_edge = r.left() - 10.0;
+            right_edge = self.agent_diff_status(ui, r.left() - 6.0, bar, lk) - 4.0;
         }
         // El zoom de lo que se ve (letra, vista previa, nota, imagen o PDF):
         // [−] [100 %] [+], a la izquierda del agente.

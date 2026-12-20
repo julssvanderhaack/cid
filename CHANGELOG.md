@@ -3,6 +3,35 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## 0.9.5 · 20 de diciembre de 2026
+
+### Novedades
+- **Claude solo con su CLI**: no hace falta VS Code ni su extensión. Si
+  Claude Code no está instalado o no tiene la sesión iniciada, el panel lo
+  dice y lo arregla con un botón, en la terminal de Cid (también `/login`).
+  Se encuentra aunque no esté en el `PATH` (npm, bun, Volta, pnpm, mise,
+  nvm, Homebrew…), y Ajustes enseña cuál se usa, su versión y la sesión.
+- **Los cambios del agente, a la vista**: en la barra de abajo, al lado de
+  su botón, las líneas que lleva añadidas y quitadas (**+12 −3**), que suben
+  mientras trabaja. Al pulsarlas, una pestaña con los ficheros cambiados a
+  un lado y, del elegido, el antes y el ahora en paralelo; se pone al día
+  sola. Sustituye a la comparación de todo junto de `/diff`.
+- **OpenCode: elegir el modelo de tu plan**: el botón del modelo ya enseña
+  todos los que ofrece tu cuenta (también antes de empezar la conversación)
+  y, si se cambia con la sesión abierta, se aplica en el momento.
+
+- **Explorador**: ordena por nombre, tipo o fecha, elige qué datos
+  mostrar y copia o mueve archivos y carpetas desde el menú contextual.
+
+### Arreglos
+- El portapapeles del chat conserva la selección entre líneas y mensajes.
+  La terminal y los campos de Ajustes tienen opciones para copiar y pegar
+  con el botón derecho. Los avisos que comparten varios proveedores se
+  refieren al agente de IA.
+- Las conversaciones, el uso y los modelos de Claude se leen de la carpeta
+  de datos que use la CLI (otra cuenta o `CLAUDE_CONFIG_DIR`), no siempre de
+  `~/.claude`.
+
 ## 0.9.3 · 18 de diciembre de 2026
 
 ### Novedades

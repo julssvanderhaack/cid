@@ -79,6 +79,8 @@ pub struct DiffView {
     pub review: Option<Vec<Option<bool>>>,
     /// Si se puede decidir bloque a bloque o solo todo a la vez.
     pub review_parts: bool,
+    /// La barra de ficheros, en la pestaña de los cambios del agente.
+    pub files: Option<Box<crate::agentdiff::FileList>>,
 }
 
 /// Un sitio del texto que se ve: la fila (de `disp`) y la letra.
@@ -265,6 +267,7 @@ impl DiffView {
             hunks,
             review: None,
             review_parts: true,
+            files: None,
         };
         v.layout();
         v
@@ -278,6 +281,22 @@ impl DiffView {
         };
         self.lcol = colors(syn, syntax, &norm(left));
         self.rcol = colors(syn, syntax, &norm(right));
+    }
+
+    /// Se ve como `old` (lado a lado o no, solo cambios); si es el mismo
+    /// fichero, también por donde iba. Sin otro de antes, solo los cambios.
+    pub fn like(&mut self, old: Option<&DiffView>, same_file: bool) {
+        self.only_changes = old.is_none_or(|o| o.only_changes);
+        self.unified = old.is_some_and(|o| o.unified);
+        self.layout();
+        match old.filter(|_| same_file) {
+            Some(o) => {
+                self.scroll = o.scroll;
+                self.left = o.left;
+                self.current = o.current.min(self.blocks.len().saturating_sub(1));
+            }
+            None => self.jump = true,
+        }
     }
 
     /// Empieza a revisar: cada bloque se acepta o se rechaza (o, sin
@@ -467,6 +486,10 @@ impl DiffView {
         let t = lk.t.clone();
         let s = lk.size;
         let mut action = None;
+        let mut rect = rect;
+        if let Some(files) = self.files.as_mut() {
+            (rect, action) = files.ui(ui, rect, lk);
+        }
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.surface);
         let resp = ui.interact(rect, ui.scope_id().with("diff"), Sense::click_and_drag());

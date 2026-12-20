@@ -46,7 +46,10 @@ pub const CLIS: &[(&str, &str, &str)] = &[
 ];
 
 mod acp;
+pub(crate) mod claude;
 mod codex;
+
+pub use claude::find_cli;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Role {
@@ -354,6 +357,8 @@ pub struct AgentState {
     turns: Vec<(String, String)>,
     /// Lo que Claude ha cambiado en esta conversación (para deshacerlo).
     pub changes: Vec<Change>,
+    /// Las líneas que suman esos cambios y su pestaña (ver `agentdiff.rs`).
+    pub live: crate::agentdiff::Live,
     /// Las herramientas pedidas (id → nombre y entrada) y cómo estaba el
     /// fichero cuando se pidió permiso, hasta que llega su resultado.
     tools: HashMap<String, (String, Value)>,
@@ -429,6 +434,8 @@ pub struct AgentState {
     pub(crate) acp: acp::Acp,
     /// La conversación con Codex (ver `codex.rs`).
     pub(crate) codex: codex::Codex,
+    /// El programa de Claude: si está y con la sesión iniciada (ver `claude.rs`).
+    pub(crate) cli: claude::Cli,
 }
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
@@ -511,19 +518,10 @@ fn tool_path(arg: &str, root: &Path) -> Option<PathBuf> {
 
 /// La carpeta donde Claude Code guarda las conversaciones de `root`.
 fn project_dir(root: &Path) -> Option<PathBuf> {
-    let home = crate::sys::home()?;
     let enc: String = root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    Some(home.join(".claude").join("projects").join(enc))
+    Some(claude::config_dir()?.join("projects").join(enc))
 }
 
-/// La versión de una carpeta de extensión («anthropic.claude-code-2.1.339-win32-x64»).
-fn extension_version(name: &str) -> Vec<u32> {
-    name.trim_start_matches("anthropic.claude-code-").split(['.', '-']).map_while(|x| x.parse::<u32>().ok()).collect()
-}
-
-/// El programa de Claude Code: el de Ajustes; si no, `claude` del `PATH`,
-/// el instalado en la carpeta del usuario o el que trae la extensión de
-/// VS Code (la más nueva), que es el mismo que usa ella.
 /// «/btw ¿qué es X?» → «¿qué es X?».
 fn btw_question(text: &str) -> Option<String> {
     let rest = text.strip_prefix("/btw")?;
@@ -551,44 +549,6 @@ pub(crate) fn new_uuid() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
-}
-
-pub fn find_cli(setting: &str) -> Option<PathBuf> {
-    let s = setting.trim();
-    if !s.is_empty() {
-        let s = crate::dialogs::expand_home(s);
-        return Some(crate::sys::which(&s).unwrap_or_else(|| PathBuf::from(s)));
-    }
-    if let Some(p) = crate::sys::which("claude") {
-        return Some(p);
-    }
-    let home = crate::sys::home()?;
-    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
-    let mut places = vec![home.join(".local").join("bin").join(exe), home.join(".claude").join("local").join(exe)];
-    if cfg!(windows) {
-        if let Some(a) = std::env::var_os("APPDATA") {
-            places.push(PathBuf::from(a).join("npm").join("claude.cmd"));
-        }
-    }
-    if let Some(p) = places.into_iter().find(|p| p.is_file()) {
-        return Some(p);
-    }
-    let mut best: Option<(Vec<u32>, PathBuf)> = None;
-    for dir in [".vscode", ".vscode-insiders", ".vscode-oss", ".vscode-server", ".cursor", ".windsurf"] {
-        let Ok(rd) = std::fs::read_dir(home.join(dir).join("extensions")) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("anthropic.claude-code-") {
-                continue;
-            }
-            let bin = e.path().join("resources").join("native-binary").join(exe);
-            let ver = extension_version(&name);
-            if bin.is_file() && best.as_ref().is_none_or(|b| ver > b.0) {
-                best = Some((ver, bin));
-            }
-        }
-    }
-    best.map(|b| b.1)
 }
 
 /// El programa de GitHub Copilot: el de Ajustes; si no, `copilot` del
@@ -823,8 +783,7 @@ fn now_secs() -> i64 {
 
 fn scan_usage() -> UsageStats {
     let mut st = UsageStats::default();
-    let Some(home) = crate::sys::home() else { return st };
-    let base = home.join(".claude").join("projects");
+    let Some(base) = claude::config_dir().map(|d| d.join("projects")) else { return st };
     let now = now_secs();
     let week_ago = SystemTime::now() - Duration::from_secs(7 * 86400);
     let mut seen = std::collections::HashSet::new();
@@ -874,8 +833,8 @@ fn scan_usage() -> UsageStats {
 
 fn load_models() -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    if let Some(home) = crate::sys::home() {
-        let dir = home.join(".claude").join("cache").join("model-catalog");
+    if let Some(dir) = claude::config_dir() {
+        let dir = dir.join("cache").join("model-catalog");
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -1294,6 +1253,10 @@ impl AgentState {
                 }
             }
             Some("assistant") => {
+                if v["error"] == "authentication_failed" {
+                    self.cli.auth_failed = true;
+                    self.cli.again = true;
+                }
                 for b in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
                     match b["type"].as_str() {
                         Some("text") if !self.got_delta => {
@@ -1446,6 +1409,8 @@ impl AgentState {
                 if v["is_error"] == true {
                     let t = v["result"].as_str().map(str::to_string).unwrap_or_else(|| v["subtype"].as_str().unwrap_or("error").to_string());
                     self.msgs.push(Msg { role: Role::Error, text: t, streaming: false });
+                } else {
+                    self.cli.auth_failed = false;
                 }
                 for m in &mut self.msgs {
                     m.streaming = false;
@@ -1829,6 +1794,8 @@ impl App {
         if self.agent.open {
             self.agent.read_defs();
             self.agent.focus_input = true;
+            // Por si se ha instalado, actualizado o cambiado de cuenta.
+            self.agent.cli.again = true;
             if self.agent.history.is_empty() {
                 self.refresh_history();
             }
@@ -1847,9 +1814,26 @@ impl App {
         self.agent.usage_rx = Some(rx);
     }
 
+    /// El modelo del agente de ahora; con OpenCode, también en la sesión abierta.
+    pub fn set_agent_model(&mut self, model: String) {
+        if *self.agent_model_mut() == model {
+            return;
+        }
+        *self.agent_model_mut() = model.clone();
+        self.settings.save();
+        if self.agent.is_opencode() && self.agent.acp_live() && !model.is_empty() {
+            self.agent.acp_set_model(&model);
+        }
+    }
+
     pub fn pick_agent_model(&mut self) {
         if self.agent.is_cli() && !self.agent.is_claude() {
-            // Los que ofrece la cuenta (los dice el agente al abrir la sesión).
+            // Los que ofrece la cuenta (los dice el agente al abrir la sesión
+            // y, en OpenCode, también se le preguntan sin abrirla).
+            if self.agent.is_opencode() {
+                let (cli, root) = (self.settings.opencode_cli.clone(), self.root.clone());
+                self.agent.refresh_opencode_models(&cli, &root);
+            }
             let name = self.agent.name();
             let cur = self.agent_model_mut().clone();
             let mut items: Vec<(String, Action)> = vec![(format!("{}{}\t", if cur.is_empty() { "• " } else { "" }, tr(&format!("El de {name} por defecto"))), Action::SetAgentModel(String::new()))];
@@ -2184,7 +2168,7 @@ impl App {
             self.agent.btw = Some(Btw { q, answer: Some(Err(tr("No se encuentra Claude Code").into_owned())), rx: None });
             return;
         };
-        let mut cmd = crate::sys::command(&cli);
+        let mut cmd = claude::command(&cli);
         cmd.args(["-p", "--output-format", "json", "--tools", "", "--no-session-persistence"]);
         if !self.settings.agent_model.is_empty() {
             cmd.args(["--model", &self.settings.agent_model]);
@@ -2221,12 +2205,12 @@ impl App {
                 COPILOT_ID => tr("No se encuentra GitHub Copilot CLI: instálalo («copilot») o indica el programa en Ajustes → Modelos de IA"),
                 OPENCODE_ID => tr("No se encuentra OpenCode: instálalo («opencode») o indica el programa en Ajustes → Modelos de IA"),
                 CODEX_ID => tr("No se encuentra Codex: instálalo («codex») o indica el programa en Ajustes → Modelos de IA"),
-                _ => tr("No se encuentra Claude Code: instálalo (o la extensión de VS Code) o indica el programa en Ajustes → Modelos de IA"),
+                _ => tr("No se encuentra Claude Code: instálalo con el botón de arriba o indica el programa en Ajustes → Modelos de IA"),
             };
             self.agent.msgs.push(Msg { role: Role::Error, text: e.into_owned(), streaming: false });
             return false;
         };
-        let mut cmd = crate::sys::command(&cli);
+        let mut cmd = if self.agent.is_claude() { claude::command(&cli) } else { crate::sys::command(&cli) };
         // Las herramientas de PDF de Cid (`cid --mcp-pdf`), si están activadas.
         self.agent.pdf_mcp = self.settings.agent_pdf_tools.then(|| std::env::current_exe().ok()).flatten().map(|p| p.to_string_lossy().into_owned());
         if cur == OPENCODE_ID {
@@ -2700,7 +2684,12 @@ impl App {
             mr.on_hover_text(tr("Mapa de los agentes: subagentes y ficheros que tocan"));
         }
         p.hline(rect.x_range(), head.bottom(), egui::Stroke::new(1.0, t.border));
-        let body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom() + 1.0), rect.max);
+        let mut body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom() + 1.0), rect.max);
+        // Si falta el programa o la sesión, se dice aquí con su arreglo.
+        if claude {
+            self.claude_poll(ui.ctx());
+            body = self.claude_banner(ui, body, lk);
+        }
 
         if self.agent.history_view {
             self.agent.keys = false;
@@ -3033,7 +3022,7 @@ impl App {
             if c.clicked() {
                 self.agent_changes_menu(r.left_bottom() + vec2(0.0, 2.0));
             }
-            c.on_hover_text(tr("Ver o deshacer lo que Claude ha cambiado en esta conversación"));
+            c.on_hover_text(tr("Ver o deshacer lo que el agente ha cambiado en esta conversación"));
             x += w + 6.0;
         }
         let ns = self.agent.snippets.len();
@@ -3943,7 +3932,7 @@ impl App {
         if crate::widgets::field(ui, fr, id.with("ai-cli"), &mut self.settings.agent_cli, "claude", lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Claude Code", ui_font(s * 0.9), t.muted);
+        self.claude_settings_note(ui, pos2(fr.right() + 12.0, fr.center().y), bh, lk, id);
         *y += row_h;
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-copilot-cli"), &mut self.settings.copilot_cli, "copilot", lk, false).changed() {
@@ -4228,7 +4217,5 @@ Una respuesta.
         assert_eq!(btw_question("/btw   "), None);
         let u = new_uuid();
         assert!(u.len() == 36 && u.as_bytes()[14] == b'4' && u != new_uuid());
-        assert_eq!(extension_version("anthropic.claude-code-2.1.339-win32-x64"), vec![2, 1, 339]);
-        assert!(extension_version("anthropic.claude-code-2.1.339-win32-x64") > extension_version("anthropic.claude-code-2.1.99"));
     }
 }

@@ -112,6 +112,40 @@ fn option_values(opts: &[Value], id: &str) -> Vec<(String, String)> {
     o["options"].as_array().into_iter().flatten().filter_map(|x| Some((x["value"].as_str()?.to_string(), x["name"].as_str().unwrap_or("").to_string()))).collect()
 }
 
+/// Los modelos que da `opencode models`: uno por línea, `proveedor/modelo`.
+pub(crate) fn models_from_list(text: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for line in text.lines() {
+        let id = line.trim();
+        if id.is_empty() || id.starts_with('#') {
+            continue;
+        }
+        let (provider, name) = id.split_once('/').unwrap_or(("", id));
+        let desc = match provider {
+            "opencode-go" => "OpenCode Go",
+            "opencode" => "OpenCode API",
+            _ => provider,
+        };
+        if !out.iter().any(|m| m.0 == id) {
+            out.push((id.to_string(), name.to_string(), desc.to_string()));
+        }
+    }
+    out
+}
+
+/// Le pregunta a `opencode models` qué modelos ofrece la cuenta, sin abrir
+/// una conversación: así se pueden elegir desde el principio, también los
+/// del plan de OpenCode.
+pub(crate) fn list_models(cli: &str, root: &Path) -> Vec<(String, String, String)> {
+    let Some(cli) = find_agent_cli(OPENCODE_ID, cli) else { return vec![] };
+    let mut cmd = crate::sys::command(&cli);
+    cmd.arg("models").current_dir(root);
+    match crate::sys::output_limited(&mut cmd, Duration::from_secs(5), 1 << 20) {
+        Ok((out, _)) if out.status.success() => models_from_list(&String::from_utf8_lossy(&out.stdout)),
+        _ => vec![],
+    }
+}
+
 /// El nombre de lo que hace una herramienta, según su clase.
 pub(super) fn kind_label(kind: &str) -> String {
     tr(match kind {
@@ -421,6 +455,36 @@ impl AgentState {
         self.acp.prompt_id = self.acp_send("session/prompt", json!({"sessionId": s, "prompt": blocks}));
         self.got_delta = false;
         self.acp.prompt_id.is_some()
+    }
+
+    /// OpenCode: cambia el modelo de la sesión abierta (y el de las
+    /// siguientes), sin esperar al próximo mensaje.
+    pub(crate) fn acp_set_model(&mut self, model: &str) {
+        self.acp.model = model.to_string();
+        let Some(s) = self.session.clone().filter(|_| self.acp.ready) else { return };
+        self.acp.model_id = self.acp_send("session/set_config_option", json!({"sessionId": s, "configId": "model", "value": model}));
+        self.model_seen = model.to_string();
+    }
+
+    /// Vuelve a preguntar a OpenCode sus modelos (la lista de la cuenta
+    /// puede cambiar) y conserva los nombres que ya se sabían.
+    pub(crate) fn refresh_opencode_models(&mut self, cli: &str, root: &Path) {
+        let mut models = acp::list_models(cli, root);
+        if models.is_empty() {
+            return;
+        }
+        let known = std::mem::take(&mut self.acp.models);
+        for (id, name, desc) in models.iter_mut() {
+            if let Some((_, kname, kdesc)) = known.iter().find(|m| m.0 == *id) {
+                if !kname.is_empty() {
+                    *name = kname.clone();
+                }
+                if !kdesc.is_empty() {
+                    *desc = kdesc.clone();
+                }
+            }
+        }
+        self.acp.models = models;
     }
 
     /// Le dice el modo de permisos (agente o plan, y si se permite todo).
@@ -1061,6 +1125,18 @@ mod tests {
         assert_eq!(pick_effort("medium", &["low".into(), "default".into()]).as_deref(), Some("default"));
         assert_eq!(pick_effort("xhigh", &["low".into(), "max".into()]).as_deref(), Some("max"));
         assert_eq!(pick_effort("", &["low".into()]), None);
+    }
+
+    #[test]
+    fn modelos_de_la_cli_de_opencode() {
+        let ms = models_from_list("opencode-go/gpt-6-luna\nopencode/deepseek-v4.1-flash-free\n\nopencode-go/gpt-6-luna\nmodelo-raro\n");
+        assert_eq!(ms.len(), 3);
+        assert_eq!(ms[0].0, "opencode-go/gpt-6-luna");
+        assert_eq!(ms[0].1, "gpt-6-luna");
+        assert_eq!(ms[0].2, "OpenCode Go");
+        assert_eq!(ms[1].2, "OpenCode API");
+        assert_eq!(ms[2].0, "modelo-raro");
+        assert_eq!(ms[2].2, "");
     }
 
     #[test]

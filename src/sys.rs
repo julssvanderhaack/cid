@@ -484,6 +484,27 @@ fn strftime(fmt: &str, p: [i64; 6], off: i64) -> String {
     out
 }
 
+/// La fecha local de unos segundos desde 1970: año, mes, día, hora y minuto.
+pub fn local_ymdhm(secs: i64) -> Option<[i64; 5]> {
+    #[cfg(windows)]
+    {
+        let (p, _) = local_parts(secs);
+        Some([p[0], p[1], p[2], p[3], p[4]])
+    }
+    #[cfg(unix)]
+    {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+        ok.then(|| [tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64, tm.tm_hour as i64, tm.tm_min as i64])
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = secs;
+        None
+    }
+}
+
 /// La fecha local con el formato de `date` (`%Y-%m-%d %H:%M`…): la de
 /// ahora, o la de `at` (segundos desde 1970).
 pub fn date(fmt: &str, at: Option<i64>) -> String {

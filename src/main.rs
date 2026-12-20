@@ -10,6 +10,7 @@ mod fuzz;
 mod agenda;
 mod ada;
 mod agent;
+mod agentdiff;
 mod momentum;
 mod unimark;
 mod procview;
@@ -199,6 +200,7 @@ fn after_frame(app: &mut app::App, ctx: &egui::Context) {
     app.output_tick();
     app.files_tick(ctx);
     app.agent_tick();
+    app.agent_diff_tick(ctx);
     app.remote_tick();
     app.spell_tick(ctx);
     app.print_tick();

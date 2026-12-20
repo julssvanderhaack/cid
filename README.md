@@ -3,8 +3,8 @@
 **Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear.**
 
 Cid es nativo (sin Electron), arranca al momento y trae lo necesario para
-programar con ayuda de la IA: **Claude** integrado en su panel, que ve el
-fichero y las líneas que tienes delante, junto a un editor con autocompletado
+programar con ayuda de la IA: **Claude, GitHub Copilot, OpenCode y Codex** en un panel que puede usar
+como contexto el fichero y las líneas que tienes delante, junto a un editor con autocompletado
 y errores por LSP, terminal, git, comparador, compilar, ejecutar, depurar y
 pruebas. También lee PDF y documentos de Word, tiene vista previa de Markdown,
 sesiones SSH y unas notas con formato con su agenda. En español y en inglés,
@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.3-linux-x86_64.tar.gz
-cd cid-0.9.3-linux-x86_64
+tar xf cid-0.9.5-linux-x86_64.tar.gz
+cd cid-0.9.5-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -669,7 +669,7 @@ La **agenda** es un calendario del mes. Doble clic en un día crea un evento; en
 
 ## 15. Claude
 
-El asterisco naranja de abajo a la derecha abre el panel de **Claude**, el asistente de IA. Hace falta tener instalado Claude Code (`claude`).
+El asterisco naranja de abajo a la derecha abre el panel de **Claude**, el asistente de IA. Solo hace falta el programa de Claude Code (`claude`), no VS Code ni su extensión: si no está instalado o no tiene la sesión iniciada, el panel lo dice arriba, con un botón que lo instala o abre el inicio de sesión en la terminal de Cid (también con `/login`).
 
 ![Una pregunta a Claude sobre el código y su respuesta](docs/capturas/manual-claude.png)
 
@@ -690,6 +690,8 @@ Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, 
 ![Editar un mensaje y la cola](docs/capturas/manual-claude-editar.png)
 
 ![El historial de conversaciones, con buscador y por fechas](docs/capturas/manual-claude-historial.png)
+
+**Lo que va cambiando**: en la barra de abajo, al lado del botón del agente, salen las líneas que lleva añadidas y quitadas (**+12 −3**), también mientras trabaja. Al pulsarlas se abre una pestaña con los ficheros cambiados a la izquierda y, del elegido, el antes y el ahora en paralelo.
 
 Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
 
@@ -725,6 +727,8 @@ En la misma lista están **OpenCode** y **Codex** (la CLI de OpenAI), con el mis
 - **Codex** pide permiso antes de cada orden y de cada cambio (con «Preguntar siempre»), o solo para las órdenes (con «Puede editar»).
 - **OpenCode** pregunta lo que diga su propia configuración (`permission` en su `opencode.json`); por defecto no pregunta nada.
 - Con ellos no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
+
+En **OpenCode**, el botón del modelo (arriba del panel) o **Ajustes → Modelos de IA → Modelo** enseña todos los modelos de tu cuenta, también los del plan, desde antes incluso de empezar la conversación; al cambiarlo con la sesión abierta se aplica en el momento.
 
 Las **sugerencias de la IA** al escribir código están en el [capítulo del editor](#sugerencias-de-la-ia).
 

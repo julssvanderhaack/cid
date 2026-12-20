@@ -158,7 +158,7 @@ impl AiSuggest {
             self.error = Some(crate::i18n::tr(if copilot { "No se encuentra GitHub Copilot CLI" } else { "No se encuentra Claude Code" }).into_owned());
             return;
         };
-        let mut cmd = crate::sys::command(&cli);
+        let mut cmd = if copilot { crate::sys::command(&cli) } else { crate::agent::claude::command(&cli) };
         // La sesión de Copilot que deja la pregunta (se borra al acabar).
         let mut session_dir = None;
         let prompt = if copilot {

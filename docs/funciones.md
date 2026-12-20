@@ -74,8 +74,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   y, si no sabe, lo abre.
 - SSH: el `ssh` de Windows no tiene conexión maestra, así que listar, abrir
   y guardar necesitan entrar con clave o con el agente (sin contraseña).
-- Claude: si no hay un `claude` en el `PATH`, se usa el que trae la
-  extensión de VS Code.
+- Claude: se instala desde el panel con su instalador oficial (PowerShell);
+  no hace falta VS Code.
 - No hay pellizco del touchpad (`Ctrl+rueda` sí).
 
 ## Qué tiene
@@ -180,6 +180,15 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   cierres, los sustituye en vez de repetirlos. Ajustes `ai_suggest`,
   `ai_suggest_model` (Claude) y `copilot_suggest_model` (Copilot, vacío: el
   de la cuenta).
+- **Los cambios del agente** (`agentdiff.rs`): en la barra de abajo, al lado
+  de su botón, las líneas añadidas y quitadas en la conversación (`+12 −3`,
+  contadas como git), al día mientras trabaja. Al pulsarlas (o con `/diff`,
+  o eligiendo un fichero en «ficheros cambiados») se abre una pestaña con la
+  lista de ficheros a la izquierda, cada uno con sus líneas, y el elegido
+  comparado en paralelo: como estaba antes de su primer cambio y como está en
+  el disco. Doble clic en uno lo abre; el borde de la lista se arrastra.
+  Cuentan los cambios hechos con sus herramientas de editar, no los de las
+  órdenes de la terminal (un `sed`, un script…).
 - **Mapa de los agentes** (`agentmap.rs`, botón de la cabecera del panel de
   Claude): se construye con los mensajes `stream-json` de la CLI (cada uno
   pasa por `AgentMap::on_event` en `AgentState::handle`). Un `tool_use` de
@@ -719,6 +728,19 @@ límites de la sesión de 5 h y de la semana, cuando llegan con una respuesta, y
 los tokens por modelo de las últimas 5 h y 7 días) y el botón para cambiar de
 modelo. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
 
+**Solo hace falta la CLI** (`src/agent/claude.rs`), no VS Code ni su
+extensión. Se usa el programa de Ajustes; si está vacío, el `claude` del
+`PATH` o el de las carpetas donde lo dejan el instalador oficial, npm, bun,
+Volta, pnpm, mise, asdf, nvm, Nix o Homebrew (y, si no hay ninguno, el que
+traiga la extensión de VS Code). Cid le pregunta la versión, si tiene la
+sesión iniciada y su carpeta de datos (`claude auth status`), así que las
+conversaciones, el uso y los modelos son los de la cuenta que use, también
+con `CLAUDE_CONFIG_DIR`. Si falta el programa o la sesión, arriba del panel
+sale un aviso con su botón: **Instalarlo** (el instalador oficial) o
+**Iniciar sesión** (`claude auth login`, también con **`/login`**), los dos
+en la terminal de Cid; el aviso se va solo al acabar. En Ajustes → Modelos
+de IA se ve qué programa se usa, su versión y la sesión.
+
 Los ficheros que se sueltan en el panel (o se eligen con el **clip** de la
 caja) quedan adjuntos encima de la caja de escribir (cada uno con su aspa para
 quitarlo) y Claude los lee con el próximo mensaje. Como en VS Code, la caja
@@ -829,7 +851,10 @@ cambia:
   (`configOptions` al abrirla, `session/set_config_option` para cambiarlas):
   los modelos que se ofrecen son los de esa opción; el esfuerzo se elige
   entre los del modelo (el más parecido al de Cid: «medio» es su
-  `default`), y por eso se pide después de cambiar de modelo.
+  `default`), y por eso se pide después de cambiar de modelo. Además, antes
+  de abrir la sesión se le pregunta a `opencode models` para que el botón
+  del modelo tenga todos los de la cuenta desde el principio (también los
+  del plan), y si se cambia con la sesión abierta se le dice en el momento.
 - Sus modos son `build` y `plan` (Plan → `plan`, los demás → `build`). No
   tiene «permitir todo»: con «Todo, sin preguntar» Cid contesta que sí él
   mismo a lo que pida. Contesta a cada `set_config_option` con cómo han
@@ -1013,6 +1038,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/vim.rs` | El modo Vim: modos, movimientos, operadores, objetos de texto y la línea de órdenes |
 | `src/aisuggest.rs` | Las sugerencias de la IA al escribir código (lo que se pide a Claude o a Copilot y cómo se limpia) |
 | `src/show.rs` | Los interruptores del botón «Mostrar» y sus atajos |
+| `src/agentdiff.rs` | Los cambios del agente: las líneas en la barra de abajo y la pestaña con los ficheros |
 | `src/agentmap.rs` | El mapa de los agentes: árbol de subagentes y ficheros que tocan |
 | `src/syntax.rs` | Coloreado de sintaxis (syntect + two-face) |
 | `src/search.rs` | Buscar y reemplazar |
@@ -1087,6 +1113,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/remote.rs` | Las sesiones SSH |
 | `src/pdfexport.rs` | Exportar un PDF a Word, PowerPoint, texto, HTML e imágenes |
 | `src/agent.rs` | El panel del agente (Claude y, con `acp.rs` y `codex.rs`, GitHub Copilot, OpenCode y Codex) |
+| `src/agent/claude.rs` | El programa de Claude Code: encontrarlo, su versión, la sesión, instalarlo y entrar |
 | `src/agent/acp.rs` | GitHub Copilot y OpenCode por el Agent Client Protocol (`copilot --acp`, `opencode acp`): sesión, mensajes, permisos, modos e historial |
 | `src/agent/codex.rs` | Codex por su `codex app-server`: conversación, mensajes, permisos, modos e historial |
 | `src/agentbox.rs` | La caja de escribir del panel: «/», «@», «!», tareas, modo y esfuerzo |

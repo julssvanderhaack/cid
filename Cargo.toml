@@ -1,6 +1,6 @@
 [package]
 name = "cid"
-version = "0.9.3"
+version = "0.9.5"
 edition = "2021"
 description = "Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear"
 authors = ["Julio Albisua"]

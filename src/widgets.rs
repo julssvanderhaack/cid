@@ -107,6 +107,10 @@ pub enum Icon {
     Stop,
     /// Una hoja con la esquina doblada: un fichero.
     File,
+    /// Tres rayas cada vez más cortas: ordenar.
+    Sort,
+    /// Una «i» en un círculo: qué información se ve.
+    Info,
 }
 
 pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Color32) {
@@ -333,6 +337,18 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
         Icon::File => {
             p.line(vec![at(0.25, -0.85), at(-0.65, -0.85), at(-0.65, 0.85), at(0.65, 0.85), at(0.65, -0.45), at(0.25, -0.85), at(0.25, -0.45), at(0.65, -0.45)], s);
         }
+        Icon::Sort => {
+            // Tres rayas cada vez más cortas: el botón de ordenar.
+            line(at(-0.8, -0.55), at(0.8, -0.55));
+            line(at(-0.8, 0.0), at(0.45, 0.0));
+            line(at(-0.8, 0.55), at(0.1, 0.55));
+        }
+        Icon::Info => {
+            // Una «i» dentro de un círculo.
+            p.circle_stroke(c, r * 0.85, s);
+            p.circle_filled(at(0.0, -0.45), (r * 0.11).max(1.0), color);
+            line(at(0.0, -0.08), at(0.0, 0.5));
+        }
         Icon::Check => {
             p.line(vec![at(-0.7, 0.05), at(-0.2, 0.55), at(0.75, -0.5)], Stroke::new(2.0, color));
         }
@@ -487,7 +503,48 @@ pub fn field(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, lk:
         .desired_width(inner.width())
         .align(egui::Align2::LEFT_CENTER)
         .margin(egui::Margin::ZERO);
-    ui.put(inner, edit)
+    let mut resp = ui.put(inner, edit);
+    // El menú del clic derecho, como en el código: elegir todo, copiar y pegar.
+    let mut pasted = false;
+    resp.context_menu(|ui| {
+        use egui::text::{CCursor, CCursorRange};
+        let ctx = ui.ctx().clone();
+        let sel = egui::TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range());
+        if ui.button(crate::i18n::tr("Seleccionar todo")).clicked() {
+            let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+            st.cursor.set_char_range(Some(CCursorRange::select_all_str(text)));
+            egui::TextEdit::store_state(&ctx, id, st);
+            ctx.memory_mut(|m| m.request_focus(id));
+            ui.close();
+        }
+        let has = sel.is_some() || !text.is_empty();
+        if ui.add_enabled(has, egui::Button::new(crate::i18n::tr("Copiar"))).clicked() {
+            let s = sel.map(|r| r.slice_str(text).to_string()).unwrap_or_else(|| text.clone());
+            if !s.is_empty() {
+                ctx.copy_text(s);
+            }
+            ui.close();
+        }
+        if ui.button(crate::i18n::tr("Pegar")).clicked() {
+            if let Some(s) = crate::sys::clip_text() {
+                let (a, b) = sel.map(|r| {
+                    let range = r.as_sorted_char_range();
+                    let byte = |n: usize| text.char_indices().nth(n).map(|(i, _)| i).unwrap_or(text.len());
+                    (byte(range.start.0), byte(range.end.0))
+                }).unwrap_or((text.len(), text.len()));
+                let end = text[..a].chars().count() + s.chars().count();
+                text.replace_range(a..b, &s);
+                pasted = true;
+                ctx.memory_mut(|m| m.request_focus(id));
+                let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(end), CCursor::new(end))));
+                egui::TextEdit::store_state(&ctx, id, st);
+            }
+            ui.close();
+        }
+    });
+    if pasted { resp.mark_changed(); }
+    resp
 }
 
 /// Una casilla con su texto. Devuelve si se ha pulsado y hasta dónde llega.

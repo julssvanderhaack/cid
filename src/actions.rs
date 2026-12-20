@@ -135,7 +135,7 @@ impl App {
         // Y, como en VS Code, que lo arregle Claude.
         if self.settings.agent_panel {
             if let Some((msg, line)) = self.diag_at_caret() {
-                items.push(MenuItem::new("Arreglar con Claude", "Claude", Action::AgentAsk(crate::agent::AiAsk::FixError(msg, line))).sep());
+                items.push(MenuItem::new("Arreglar con el agente de IA", "Agente de IA", Action::AgentAsk(crate::agent::AiAsk::FixError(msg, line))).sep());
             }
         }
         self.code.menu_actions = list;

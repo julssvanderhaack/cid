@@ -420,8 +420,34 @@ impl TermPane {
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.fg), StrokeKind::Inside);
             }
         }
+        let copy_sel = term.selection_to_string();
+        let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
         drop(term);
         self.write(out);
+        // El menú del clic derecho: copiar lo elegido y pegar.
+        resp.context_menu(|ui| {
+            if ui.add_enabled(copy_sel.is_some(), egui::Button::new(crate::i18n::tr("Copiar"))).clicked() {
+                if let Some(s) = &copy_sel {
+                    ui.ctx().copy_text(s.clone());
+                }
+                ui.close();
+            }
+            if ui.button(crate::i18n::tr("Pegar")).clicked() {
+                if let Some(s) = crate::sys::clip_text() {
+                    let mut bytes: Vec<u8> = Vec::new();
+                    if bracketed {
+                        bytes.extend_from_slice(b"\x1b[200~");
+                    }
+                    let s = if bracketed { s.replace(['\x1b', '\x03'], "") } else { s };
+                    bytes.extend_from_slice(s.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+                    if bracketed {
+                        bytes.extend_from_slice(b"\x1b[201~");
+                    }
+                    self.write(bytes);
+                }
+                ui.close();
+            }
+        });
         clicked
     }
 }

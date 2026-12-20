@@ -110,6 +110,99 @@ pub fn keep_bad(path: &Path) -> Option<PathBuf> {
     std::fs::copy(path, &bad).ok().map(|_| bad)
 }
 
+/// Copia un fichero, una carpeta (con todo lo que tiene) o un enlace.
+pub fn copy_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        return copy_link(src, dst);
+    }
+    if meta.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_path(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        let _ = std::fs::set_permissions(dst, meta.permissions());
+        Ok(())
+    } else {
+        std::fs::copy(src, dst).map(|_| ())
+    }
+}
+
+#[cfg(unix)]
+fn copy_link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(src)?;
+    std::os::unix::fs::symlink(target, dst)
+}
+
+#[cfg(not(unix))]
+fn copy_link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        // Sin enlaces simbólicos portables: copiar el contenido.
+        let meta = std::fs::metadata(src)?;
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_path(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        let _ = std::fs::set_permissions(dst, meta.permissions());
+        Ok(())
+    } else {
+        std::fs::copy(src, dst).map(|_| ())
+    }
+}
+
+/// Borra un fichero o una carpeta (sin seguir un enlace simbólico).
+pub fn remove_path(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+}
+
+/// Mueve un fichero o una carpeta; si es otro sistema de ficheros, copia y borra.
+pub fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            copy_path(src, dst)?;
+            if let Err(rm) = remove_path(src) {
+                let _ = remove_path(dst);
+                return Err(rm);
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Un nombre libre para copiar en `dest`: `a.txt` → `a (copia).txt`,
+/// `a (copia 2).txt`… si ya existe.
+pub fn unique_copy_dest(dest: &Path, is_dir: bool) -> PathBuf {
+    if !dest.exists() {
+        return dest.to_path_buf();
+    }
+    let Some(parent) = dest.parent() else { return dest.to_path_buf() };
+    let Some(name) = dest.file_name().map(|n| n.to_string_lossy().into_owned()) else { return dest.to_path_buf() };
+    let (stem, ext) = if is_dir {
+        (name, String::new())
+    } else {
+        match dest.extension() {
+            Some(e) => (
+                dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone()),
+                format!(".{}", e.to_string_lossy()),
+            ),
+            None => (name, String::new()),
+        }
+    };
+    for n in 1u32.. {
+        let label = if n == 1 { format!("{stem} (copia){ext}") } else { format!("{stem} (copia {n}){ext}") };
+        let cand = parent.join(label);
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    dest.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +253,38 @@ mod tests {
         std::fs::hard_link(&a, &b).unwrap();
         write_atomic(&a, b"2").unwrap();
         assert_eq!(std::fs::read(&b).unwrap(), b"2");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn copies_moves_and_renames_copies() {
+        let d = tmp_dir("copy");
+        let src = d.join("origen");
+        let sub = src.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(src.join("a.txt"), "hola").unwrap();
+        std::fs::write(sub.join("b.txt"), "mundo").unwrap();
+        let dst = d.join("destino");
+        std::fs::create_dir(&dst).unwrap();
+        let copied = unique_copy_dest(&dst.join("origen"), true);
+        assert_eq!(copied, dst.join("origen"));
+        copy_path(&src, &copied).unwrap();
+        assert_eq!(std::fs::read(copied.join("a.txt")).unwrap(), b"hola");
+        assert_eq!(std::fs::read(copied.join("sub/b.txt")).unwrap(), b"mundo");
+        // Copiar otra vez en la misma carpeta no pisa la anterior.
+        assert_eq!(unique_copy_dest(&copied, true), dst.join("origen (copia)"));
+        let f = d.join("x.txt");
+        std::fs::write(&f, "x").unwrap();
+        assert_eq!(unique_copy_dest(&f, false), d.join("x (copia).txt"));
+        std::fs::write(d.join("x (copia).txt"), "y").unwrap();
+        assert_eq!(unique_copy_dest(&f, false), d.join("x (copia 2).txt"));
+        // Mover.
+        let moved = d.join("movido.txt");
+        move_path(&f, &moved).unwrap();
+        assert!(!f.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"x");
+        remove_path(&moved).unwrap();
+        remove_path(&d.join("destino")).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -148,9 +148,9 @@ impl App {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let new_file = !path.exists();
         let left = if new_file { format!("{name} ({})", crate::i18n::tr("no existe")) } else { format!("{name} ({})", crate::i18n::tr("ahora")) };
-        self.open_diff(&left, &before, &format!("{name} (Claude)"), &after);
+        self.open_diff(&left, &before, &format!("{name} (agente de IA)"), &after);
         let Some(d) = self.docs.last_mut() else { return };
-        d.name = format!("Claude: {name}");
+        d.name = format!("Agente de IA: {name}");
         let Some(dv) = d.diff.as_mut() else { return };
         dv.start_review(by_parts(&tool, &input));
         self.agent.review = Some(Review { ask_id: id, doc: d.id, path, before, tool, input });
@@ -214,16 +214,6 @@ impl App {
         }
         self.watch.last_check = None;
         self.explorer.refresh();
-    }
-
-    /// Compara un fichero como estaba antes de que Claude lo cambiara (en
-    /// esta conversación) con como está ahora.
-    pub fn agent_show_change(&mut self, path: PathBuf) {
-        let Some(c) = self.agent.changes.iter().find(|c| c.path == path) else { return };
-        let before = c.before.clone().unwrap_or_default();
-        let now = std::fs::read_to_string(&path).unwrap_or_default();
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.open_diff(&format!("{name} ({})", crate::i18n::tr("antes de Claude")), &before, &format!("{name} ({})", crate::i18n::tr("ahora")), &now);
     }
 
     /// El menú de los ficheros cambiados en la conversación.

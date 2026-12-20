@@ -11,7 +11,6 @@ use crate::i18n::tr;
 use crate::theme::{alpha, mix};
 use crate::widgets::{elide, text_w, ui_bold, ui_font, Icon, Look};
 use egui::{pos2, vec2, Align2, Id, Key, Rect, Ui};
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::mpsc::channel;
 
@@ -38,10 +37,11 @@ const LOCAL: &[(&str, &str)] = &[
     ("btw", "Una pregunta aparte, sin pararle"),
     ("export", "Exportar la conversación a Markdown"),
     ("diff", "Revisar todos los cambios de la conversación"),
+    ("login", "Iniciar la sesión de Claude Code"),
 ];
 
 /// Las que se mandan al elegirlas con Enter (no llevan nada más).
-const RUN_NOW: &[&str] = &["clear", "compact", "context", "model", "effort", "plan", "export", "diff"];
+const RUN_NOW: &[&str] = &["clear", "compact", "context", "model", "effort", "plan", "export", "diff", "login"];
 
 /// Cuántas filas enseña el menú de «/» y «@».
 const COMP_ROWS: usize = 8;
@@ -275,7 +275,7 @@ impl App {
         if std::mem::replace(&mut self.agent.sent_loaded, true) {
             return;
         }
-        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| crate::sys::home().map(|h| h.join(".claude")));
+        let dir = crate::agent::claude::config_dir();
         let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join("history.jsonl")).ok()) else { return };
         let root = self.root.to_string_lossy().into_owned();
         let mut old: Vec<String> = Vec::new();
@@ -384,7 +384,8 @@ impl App {
                 info(self, format!("{} {}", tr("Modo:"), tr("Plan")));
             }
             "export" => self.agent_export(false),
-            "diff" => self.agent_session_diff(),
+            "diff" => self.agent_diff_open(None),
+            "login" if self.agent.is_claude() => self.claude_login(),
             _ => return false,
         }
         true
@@ -502,39 +503,6 @@ impl App {
             }
             Err(e) => self.say(e, true),
         }
-    }
-
-    /// Todo lo que Claude ha cambiado en la conversación, en una sola comparación.
-    pub fn agent_session_diff(&mut self) {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for c in &self.agent.changes {
-            if !paths.contains(&c.path) {
-                paths.push(c.path.clone());
-            }
-        }
-        let (mut left, mut right) = (String::new(), String::new());
-        for p in &paths {
-            let Some(c) = self.agent.changes.iter().find(|c| c.path == *p) else { continue };
-            let before = c.before.clone().unwrap_or_default();
-            let now = std::fs::read_to_string(p).unwrap_or_default();
-            if before == now {
-                continue;
-            }
-            let head = format!("━━━━ {} ━━━━\n", p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy());
-            for (side, text) in [(&mut left, &before), (&mut right, &now)] {
-                side.push_str(&head);
-                side.push_str(text);
-                if !text.ends_with('\n') {
-                    side.push('\n');
-                }
-                side.push('\n');
-            }
-        }
-        if left.is_empty() && right.is_empty() {
-            self.say("Claude no ha cambiado ningún fichero en esta conversación", false);
-            return;
-        }
-        self.open_diff(&tr("Antes de Claude"), &left, &tr("Ahora"), &right);
     }
 
     /// Lo que mide la lista de tareas encima de la caja (0: no se ve).

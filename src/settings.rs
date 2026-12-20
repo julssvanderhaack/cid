@@ -72,6 +72,12 @@ pub struct Settings {
     pub minimap: bool,
     /// Ver en el explorador los ficheros y carpetas que empiezan por punto.
     pub show_hidden: bool,
+    /// El orden del explorador: «name», «date» o «kind», y si va al revés.
+    pub explorer_sort: String,
+    pub explorer_sort_reverse: bool,
+    /// Qué información se ve a la derecha en cada fila: «date» (fecha y hora),
+    /// «size» (tamaño) o «none» (nada).
+    pub explorer_info: String,
     pub indent_guides: bool,
     pub sticky_header: bool,
     pub breadcrumbs: bool,
@@ -209,6 +215,9 @@ impl Default for Settings {
             terminal_in_file_dir: false,
             minimap: true,
             show_hidden: true,
+            explorer_sort: "name".into(),
+            explorer_sort_reverse: false,
+            explorer_info: "date".into(),
             indent_guides: true,
             sticky_header: true,
             breadcrumbs: true,

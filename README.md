@@ -809,3 +809,5 @@ General de GNU](LICENSE), versión 3 o (a tu elección) cualquier versión
 posterior. Se distribuye tal cual, con la esperanza de que sea útil, pero
 **sin ninguna garantía**; ni siquiera la garantía implícita de
 comerciabilidad o de idoneidad para un propósito particular.
+
+Cid es un proyecto independiente de software libre. Las integraciones con agentes de IA utilizan las herramientas oficiales instaladas localmente por el usuario. Cada usuario es responsable de disponer de las credenciales correspondientes y cumplir las condiciones de uso de cada proveedor. Cid no está afiliado ni patrocinado por dichos proveedores.

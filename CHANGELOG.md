@@ -3,11 +3,6 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
-## Sin publicar
-
-- **Carpetas en los diálogos de guardar, exportar y abrir**: el botón «Nueva carpeta» (Ctrl+Shift+N) crea una y entra en ella, y el lápiz (F2) cambia el nombre de la elegida. También están en el clic derecho de la lista.
-- Al renombrar una carpeta, los archivos y las notas abiertos que hay dentro siguen apuntando a su sitio.
-
 ## 0.9.8 · 22 de diciembre de 2026
 
 ### Archivos grandes
@@ -17,6 +12,11 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 - **Aviso «Archivo grande»** en la barra de abajo desde 8 MB, 300.000 líneas o una línea de 100.000 caracteres. Se edita, se busca y se guarda igual, pero sin coloreado, plegado, símbolos, marcas de git, corrector, autocompletado del servidor, vista previa, ni formato y recorte al guardar. Al pasar el ratón por el aviso se ve la lista.
 - **Buscar** no copia las líneas, y al escribir en un archivo grande espera a que pares para volver a buscar.
 - Las copias de la sesión, el autoguardado y la relectura de un archivo que cambia en el disco se espacian según lo que tarda el archivo en leerse o guardarse.
+
+### Diálogos de archivos
+
+- **Carpetas en los diálogos de guardar, exportar y abrir**: el botón «Nueva carpeta» (Ctrl+Shift+N) crea una y entra en ella, y el lápiz (F2) cambia el nombre de la elegida. También están en el clic derecho de la lista.
+- Al renombrar una carpeta, los archivos y las notas abiertos que hay dentro siguen apuntando a su sitio.
 
 ### Arreglos
 

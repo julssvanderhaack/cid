@@ -17,6 +17,7 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 - AvPág y RePág con el ajuste de línea avanzaban una sola fila. Ahora avanzan una página.
 - Con millones de líneas, el desplazamiento perdía precisión al final del archivo.
+- Con el ajuste de línea, en el margen de cada fila asomaba la última letra de la anterior.
 - Con el ajuste de línea, las filas con letras de otros alfabetos empiezan en su sitio.
 - El aviso de que un archivo tenía bytes rotos al abrirlo se borraba antes de poder leerlo.
 

@@ -1005,7 +1005,9 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             for k in 0..rows {
                 let xa = pc.row_x(k);
                 let w = if k + 1 < rows { pc.row_x(k + 1) - xa } else { f32::INFINITY };
-                let clip = Rect::from_min_max(pos2(text_rect.left(), y + k as f32 * lh), pos2((x0 + w).min(text_rect.right()), y + (k + 1) as f32 * lh));
+                // Desde donde empieza la fila: en el margen asomaba la última letra de la de encima.
+                let left = if k == 0 && pc.k0 == 0 { text_rect.left() } else { x0 };
+                let clip = Rect::from_min_max(pos2(left, y + k as f32 * lh), pos2((x0 + w).min(text_rect.right()), y + (k + 1) as f32 * lh));
                 painter
                     .with_clip_rect(clip.intersect(text_rect))
                     .galley(pos2(ox - xa, ty + k as f32 * lh), galley.clone(), t.fg);

@@ -57,7 +57,7 @@ pub enum Action {
     OpenFolder(PathBuf),
     Save,
     SaveAs,
-    SaveAsPath(PathBuf),
+    SaveAsPath(u64, PathBuf, bool),
     SaveAll,
     Reload,
     LocalHistory,
@@ -432,6 +432,7 @@ pub struct App {
     pub compare_pick: Option<crate::diff::Side>,
     /// Lo que se hace cuando la tarea de «Salida» termina bien (p. ej. ejecutar lo compilado).
     pub after_task: Option<Action>,
+    pub pending_run: Option<crate::tasks::PendingRun>,
     /// Las pruebas del fichero y lo que han dado.
     pub tests: crate::testrun::Tests,
     pub coverage: crate::coverage::Coverage,
@@ -482,6 +483,7 @@ pub struct App {
     pub guests: Vec<crate::session::Guest>,
     /// Si se confía en la carpeta del proyecto (`None`: aún no se ha preguntado).
     pub trust: Option<bool>,
+    pub pending_exit: Option<Action>,
     /// El texto que espera a que se elija el fichero con el que compararlo.
     pub compare_pending: Option<(String, String)>,
     pub psearch: crate::psearch::ProjectSearch,
@@ -609,6 +611,7 @@ impl App {
             zoom_acc: 0.0,
             compare_pick: None,
             after_task: None,
+            pending_run: None,
             tests: Default::default(),
             coverage: Default::default(),
             clips: Default::default(),
@@ -644,6 +647,7 @@ impl App {
             session_owner: None,
             guests: Vec::new(),
             trust: None,
+            pending_exit: None,
             compare_pending: None,
             psearch: Default::default(),
             split: Default::default(),
@@ -789,6 +793,8 @@ impl App {
                     error = Some(format!("No se pudo mover: {e}"));
                     break;
                 }
+                self.index_changed(src);
+                self.index_changed(&base);
                 moved.push((src.clone(), base));
             } else {
                 let dst = crate::fsutil::unique_copy_dest(&base, is_dir);
@@ -797,6 +803,7 @@ impl App {
                     error = Some(format!("No se pudo copiar: {e}"));
                     break;
                 }
+                self.index_changed(&dst);
             }
             done += 1;
         }
@@ -809,7 +816,6 @@ impl App {
                 self.explorer.expanded.insert(dest.to_path_buf());
             }
             self.psearch.rerun = true;
-            self.start_index();
         }
         if let Some(err) = error {
             self.say(err, true);
@@ -958,6 +964,8 @@ impl App {
         self.save_session(true);
         self.session_release();
         self.explorer.set_root(dir.clone());
+        self.pending_run = None;
+        self.pending_exit = None;
         self.root = dir.clone();
         self.terms.clear(); // la próxima terminal se abre en la carpeta nueva
         self.term_cur = 0;
@@ -974,101 +982,134 @@ impl App {
         self.start_index();
     }
 
-    /// Hay un PDF con cosas rellenadas o firmas sin guardar.
-    fn pdf_dirty(&self) -> bool {
-        self.docs.iter().any(|d| d.pdf.as_ref().is_some_and(|p| p.editable && p.dirty()))
+    pub fn save_for_command(&mut self, i: usize) -> bool {
+        self.save_doc(i, true, false)
     }
 
     pub fn save_doc_pub(&mut self, i: usize) -> bool {
-        self.save_doc(i)
+        // Autoguardado y operaciones que necesitan el archivo en disco ya.
+        self.save_doc(i, false, false)
     }
 
-    fn save_doc(&mut self, i: usize) -> bool {
-        let trim = self.settings.trim_on_save;
-        if self.docs.get(i).is_some_and(|d| d.note.is_some()) {
-            self.save_note_doc(i);
+    fn save_doc(&mut self, i: usize, format: bool, close: bool) -> bool {
+        let Some(doc) = self.docs.get(i) else { return false };
+        if doc.note.is_some() {
+            let saved = self.save_note_doc(i);
+            if saved && close {
+                self.close_doc(i);
+            }
+            return saved;
+        }
+        if doc.temp || doc.office || (doc.is_media() && !doc.pdf.as_ref().is_some_and(|p| p.editable)) {
+            if close && !doc.dirty() {
+                self.close_doc(i);
+            }
             return true;
         }
-        let Some(doc) = self.docs.get_mut(i) else { return false };
-        // Un PDF: lo rellenado y las firmas (en el mismo fichero, o en otro con «Guardar como»).
-        let office = doc.office;
-        if let (Some(pdf), Some(to)) = (doc.pdf.as_mut().filter(|p| p.editable && !office), doc.path.clone()) {
-            let same = to == pdf.file;
-            if same && !pdf.dirty() {
-                return true;
+        if format && doc.format.as_ref().is_some_and(|job| job.save && job.current(doc, &self.root)) {
+            if let Some(job) = &mut self.docs[i].format {
+                job.close |= close;
             }
-            // Se sigue con el nuevo (el viejo queda como estaba).
-            let res = pdf.save_to(&to);
-            if res.is_ok() {
-                doc.mtime = std::fs::metadata(&to).and_then(|m| m.modified()).ok();
-            }
-            return match res {
-                Ok(()) => {
-                    self.say(format!("Guardado en {}", crate::chrome::short_path(&to.to_string_lossy())), false);
-                    self.explorer.refresh();
-                    true
-                }
-                Err(e) => {
-                    self.say(format!("No se pudo guardar: {e}"), true);
-                    false
-                }
-            };
-        }
-        if doc.is_media() || doc.temp || doc.office {
-            return true; // una imagen, un PDF, un Word o una versión antigua solo se miran
-        }
-        if trim {
-            doc.trim_trailing();
-        }
-        if self.settings.format_on_save && doc.path.is_some() {
-            self.format_doc(i, true);
-        }
-        let Some(doc) = self.docs.get_mut(i) else { return false };
-        if doc.path.is_none() {
-            self.active = i;
-            self.open_file_dialog(FileMode::SaveAs);
             return false;
         }
-        match doc.save() {
-            Ok(()) => {
-                let p = doc.path.clone().unwrap();
-                if self.settings.local_history && !doc.is_media() {
-                    crate::history::record(&p, doc.buf.text());
-                }
-                let remote = doc.remote.is_some();
-                match doc.enc_note.take() {
-                    Some(note) => self.say(note, true),
-                    None => self.say(format!("Guardado en {}", crate::chrome::short_path(&p.to_string_lossy())), false),
-                }
-                if remote {
-                    self.remote_upload(i);
-                }
-                self.explorer.refresh();
-                self.start_index();
-                true
-            }
-            Err(e) => {
-                self.say(format!("No se pudo guardar: {e}"), true);
-                false
-            }
-        }
+        let Some(path) = doc.path.clone() else {
+            self.active = i;
+            self.open_file_dialog(FileMode::SaveAs { doc: doc.id, close });
+            return false;
+        };
+        self.request_save(i, path, format, false, close)
     }
 
-    pub fn save_as(&mut self, path: PathBuf) {
-        let syn = &self.syn;
-        let Some(doc) = self.docs.get_mut(self.active) else { return };
-        let old = doc.path.clone();
-        doc.set_path(path.clone(), syn);
-        if let Some(old) = old {
-            for l in self.lsps.values_mut() {
-                l.close(&old);
+    fn request_save(&mut self, i: usize, path: PathBuf, format: bool, save_as: bool, close: bool) -> bool {
+        let Some(doc) = self.docs.get_mut(i) else { return false };
+        if !doc.is_media() && !doc.temp && !doc.office {
+            doc.format = None;
+            if self.settings.trim_on_save {
+                doc.trim_trailing();
+            }
+            if format && self.settings.format_on_save && self.begin_format(i, &path, true, save_as, close) {
+                return false;
             }
         }
-        if self.save_doc(self.active) {
+        self.commit_save(i, path, save_as, close)
+    }
+
+    pub(crate) fn commit_save(&mut self, i: usize, path: PathBuf, save_as: bool, close: bool) -> bool {
+        if !self.save_doc_to(i, path.clone()) {
+            return false;
+        }
+        if save_as {
             Settings::add_recent(&mut self.settings.recent_files, &path.to_string_lossy());
-            self.settings.save();
+            if !cfg!(test) {
+                self.settings.save();
+            }
             self.explorer.reveal(&path);
         }
+        if close {
+            if let Some(upload) = &mut self.docs[i].upload {
+                upload.close_after = true;
+            } else if !self.docs[i].dirty() {
+                self.close_doc(i);
+            }
+        }
+        true
+    }
+
+    fn save_doc_to(&mut self, i: usize, path: PathBuf) -> bool {
+        let Some(doc) = self.docs.get_mut(i) else { return false };
+        let changed_path = doc.path.as_ref() != Some(&path);
+        let text = !doc.is_media();
+        let result = if let Some(note) = doc.note.as_mut() {
+            let result = note.save_to(&path).map_err(|e| e.to_string());
+            if result.is_ok() {
+                self.notes.last_scan = None;
+            }
+            result
+        } else if let Some(pdf) = doc.pdf.as_mut().filter(|p| p.editable && !doc.office) {
+            if !changed_path && !pdf.dirty() && doc.remote.is_none() {
+                return true;
+            }
+            if path == pdf.file && !pdf.dirty() {
+                Ok(())
+            } else {
+                pdf.save_to(&path)
+            }
+        } else if !text || doc.office || doc.temp {
+            Err("Este documento es de solo lectura".into())
+        } else {
+            doc.save_to(&path)
+        };
+        if let Err(e) = result {
+            self.say(format!("No se pudo guardar: {e}"), true);
+            return false;
+        }
+        let doc = &mut self.docs[i];
+        if changed_path {
+            if let Some(old) = &doc.path {
+                for l in self.lsps.values_mut() {
+                    l.close(old);
+                }
+            }
+            doc.set_path(path.clone(), &self.syn);
+            doc.remote = None;
+            doc.upload = None;
+        }
+        if !text {
+            doc.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        } else if self.settings.local_history {
+            crate::history::record(&path, doc.buf.text());
+        }
+        let remote = doc.remote.is_some();
+        match doc.enc_note.take() {
+            Some(note) => self.say(note, true),
+            None => self.say(format!("Guardado en {}", crate::chrome::short_path(&path.to_string_lossy())), false),
+        }
+        if remote {
+            self.remote_upload(i);
+        }
+        self.explorer.refresh();
+        self.index_changed(&path);
+        true
     }
 
     pub fn close_doc_pub(&mut self, i: usize) {
@@ -1079,8 +1120,13 @@ impl App {
         if i >= self.docs.len() {
             return;
         }
-        // Una nota se guarda sola al cerrarla.
-        self.save_note_doc(i);
+        if !self.save_note_doc(i) {
+            return;
+        }
+        self.remove_doc(i);
+    }
+
+    fn remove_doc(&mut self, i: usize) {
         let doc = self.docs.remove(i);
         if let Some(p) = &doc.path {
             for l in self.lsps.values_mut() {
@@ -1145,7 +1191,7 @@ impl App {
         // Si ya estaba abierto aquí, no se repite (salvo que los dos tengan cambios).
         let same = doc.path.as_ref().and_then(|p| self.docs.iter().position(|d| d.path.as_ref() == Some(p)));
         if let Some(i) = same {
-            let (mine, theirs) = (self.docs[i].buf.dirty(), doc.buf.dirty());
+            let (mine, theirs) = (self.docs[i].dirty(), doc.dirty());
             if !(mine && theirs) {
                 if theirs {
                     self.docs[i] = doc;
@@ -1275,7 +1321,7 @@ impl App {
 
     pub fn open_file_dialog(&mut self, mode: FileMode) {
         let (dir, name) = match (&mode, self.doc()) {
-            (FileMode::SaveAs, Some(d)) => (
+            (FileMode::SaveAs { .. }, Some(d)) => (
                 d.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.root.clone()),
                 d.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             ),
@@ -1292,6 +1338,21 @@ impl App {
     }
 
     // ---- las órdenes ----
+
+    pub fn finish_pending_exit(&mut self, ctx: &egui::Context) {
+        if self.pending_exit.is_none() || self.docs.iter().any(|d| d.format.is_some() || d.upload.is_some()) {
+            return;
+        }
+        if let Some(action) = self.pending_exit.take() {
+            if self.docs.iter().any(Doc::dirty) {
+                if !self.note_bad {
+                    self.say("Quedan cambios sin guardar", true);
+                }
+            } else {
+                self.run(action, ctx);
+            }
+        }
+    }
 
     pub fn run(&mut self, action: Action, ctx: &egui::Context) {
         match action {
@@ -1334,18 +1395,23 @@ impl App {
             }
             Action::OpenFolder(p) => self.open_folder(&p),
             Action::Save => {
-                self.save_doc(self.active);
+                self.save_doc(self.active, true, false);
             }
             Action::SaveAs => {
-                if self.doc().is_some() {
-                    self.open_file_dialog(FileMode::SaveAs)
+                if let Some(d) = self.doc() {
+                    self.open_file_dialog(FileMode::SaveAs { doc: d.id, close: false })
                 }
             }
-            Action::SaveAsPath(p) => self.save_as(p),
+            Action::SaveAsPath(id, p, close) => {
+                if let Some(i) = self.docs.iter().position(|d| d.id == id) {
+                    self.request_save(i, p, true, true, close);
+                }
+            }
             Action::SaveAll => {
                 for i in 0..self.docs.len() {
-                    if self.docs[i].dirty() && self.docs[i].path.is_some() {
-                        self.save_doc(i);
+                    let d = &self.docs[i];
+                    if d.dirty() && d.path.is_some() && (d.upload.is_none() || d.buf.dirty() || d.pdf.as_ref().is_some_and(|p| p.dirty())) {
+                        self.save_doc(i, true, false);
                     }
                 }
             }
@@ -1401,6 +1467,7 @@ impl App {
             Action::CloseTab(i) => {
                 // «La de ahora» (la paleta y los atajos la piden así).
                 let i = if i == usize::MAX { self.active } else { i };
+                self.save_note_doc(i);
                 if let Some(doc) = self.docs.get(i) {
                     if doc.dirty() {
                         self.active = i;
@@ -1418,17 +1485,12 @@ impl App {
             }
             Action::ForceClose(id) => {
                 if let Some(i) = self.docs.iter().position(|d| d.id == id) {
-                    self.close_doc(i);
+                    self.remove_doc(i);
                 }
             }
             Action::SaveAndClose(id) => {
                 if let Some(i) = self.docs.iter().position(|d| d.id == id) {
-                    if self.save_doc(i) {
-                        // Guardar puede abrir otra pestaña (dar formato, el diálogo…): otra vez por el id.
-                        if let Some(i) = self.docs.iter().position(|d| d.id == id) {
-                            self.close_doc(i);
-                        }
-                    }
+                    self.save_doc(i, true, true);
                 }
             }
             Action::CloseOthers(i) => {
@@ -1699,16 +1761,12 @@ impl App {
                 }
             }
             Action::Copy => {
-                if let Some(s) = self.doc().and_then(|d| d.selected_text()) {
+                if let Some(s) = self.doc().and_then(Doc::selected_all) {
                     ctx.copy_text(s);
                 }
             }
             Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
-            Action::Delete => self.edit(|d| {
-                if d.selection().is_some() {
-                    d.delete_forward(false)
-                }
-            }),
+            Action::Delete => self.edit(Doc::delete_selected),
             Action::SelectAll => self.edit(|d| d.select_all()),
             Action::PickLanguage => {
                 if self.doc().is_some() {
@@ -1751,6 +1809,7 @@ impl App {
                 let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
                 match r {
                     Ok(()) => {
+                        self.index_changed(&p);
                         self.say(format!("Eliminado {}", p.display()), false);
                         let mut k = self.docs.len();
                         while k > 0 {
@@ -1830,11 +1889,8 @@ impl App {
             }
             Action::SaveAllAndCloseWindow => {
                 self.run(Action::SaveAll, ctx);
-                if self.docs.iter().any(|d| d.dirty()) {
-                    self.say("Quedan archivos sin nombre por guardar", true);
-                } else {
-                    self.run(Action::ForceCloseWindow, ctx);
-                }
+                self.pending_exit = Some(Action::ForceCloseWindow);
+                self.finish_pending_exit(ctx);
             }
             Action::ForceCloseWindow => {
                 self.save_session(true);
@@ -1852,8 +1908,8 @@ impl App {
                 let dirty: Vec<&str> = self.docs.iter().filter(|d| d.dirty()).map(|d| d.name.as_str()).collect();
                 let dirty: Vec<String> = dirty.into_iter().map(str::to_string).collect();
                 // Con la sesión, lo que está sin guardar se queda guardado aparte: no se pregunta
-                // (si de verdad se ha podido guardar; lo de los PDF no va en ella).
-                if dirty.is_empty() || (!self.pdf_dirty() && self.save_session(true)) {
+                // (si de verdad se ha podido guardar; las notas y los PDF no van en ella).
+                if dirty.is_empty() || (!self.docs.iter().any(Doc::needs_explicit_save) && self.save_session(true)) {
                     self.run(Action::ForceQuit, ctx);
                 } else {
                     let text = if dirty.len() == 1 {
@@ -1872,11 +1928,8 @@ impl App {
             }
             Action::SaveAllAndQuit => {
                 self.run(Action::SaveAll, ctx);
-                if self.docs.iter().any(|d| d.dirty()) {
-                    self.say("Quedan archivos sin nombre por guardar", true);
-                } else {
-                    self.run(Action::ForceQuit, ctx);
-                }
+                self.pending_exit = Some(Action::ForceQuit);
+                self.finish_pending_exit(ctx);
             }
             Action::ForceQuit => {
                 self.save_session(true);
@@ -2126,7 +2179,15 @@ impl App {
                     Err(e) => self.say(format!("No se pudo abrir la terminal: {e}"), true),
                 }
             }
-            Action::FormatDoc => self.format_doc(self.active, false),
+            Action::FormatDoc => {
+                if let Some(d) = self.doc() {
+                    if d.format.as_ref().is_some_and(|j| j.save) {
+                        self.say("Hay un guardado en curso", true);
+                    } else if let Some(path) = d.path.clone() {
+                        self.begin_format(self.active, &path, false, false, false);
+                    }
+                }
+            }
             Action::KeepMine(id) => self.keep_mine(id),
             Action::CompareDisk(id) => self.compare_disk(id),
             Action::ReloadDoc(id) => self.reload_doc(id),
@@ -2428,6 +2489,7 @@ impl App {
                     match std::fs::write(&p, tpl.as_ref().map(|t| t.0.as_str()).unwrap_or("")) {
                         Ok(()) => {
                             self.explorer.refresh();
+                            self.index_changed(&p);
                             self.explorer.expanded.insert(dir);
                             self.open_path(&p);
                             if let (Some((_, at)), Some(d)) = (tpl, self.doc_mut()) {
@@ -2456,6 +2518,8 @@ impl App {
                 }
                 match std::fs::rename(&old, &new) {
                     Ok(()) => {
+                        self.index_changed(&old);
+                        self.index_changed(&new);
                         self.retarget_open_docs(&old, &new);
                         self.explorer.refresh();
                         self.psearch.rerun = true;
@@ -3027,6 +3091,14 @@ impl App {
 
     pub fn handle_keys(&mut self, ctx: &egui::Context) {
         let modal = self.dialog.is_some() || self.menu.is_some();
+        if !modal && self.doc().is_some_and(|d| d.format.is_some())
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.docs[self.active].format = None;
+            self.pending_run = None;
+            self.pending_exit = None;
+            self.say("Formato cancelado. No se ha escrito el archivo.", false);
+            return;
+        }
         let term = self.focus == Focus::Terminal && self.term_open && self.own_keys;
         let note = !term && self.doc().is_some_and(|d| d.note.is_some());
         // Grabando un atajo en Ajustes: la combinación es para eso.
@@ -3161,7 +3233,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
             self.run(Action::CloseWindow, ctx);
-        } else if closing && !self.pdf_dirty() && self.save_session(true) {
+        } else if closing && !self.docs.iter().any(Doc::needs_explicit_save) && self.save_session(true) {
             self.session_release();
             self.quitting = true;
         } else if closing && self.docs.iter().any(|d| d.dirty()) {
@@ -3205,5 +3277,61 @@ fn kind_name(kind: u64) -> &'static str {
         21 => "constante",
         22 => "struct",
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn failed_writes_keep_the_document_and_its_destination() {
+        let root = std::env::temp_dir().join(format!("cid-save-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, root.clone(), 1);
+        app.settings.format_on_save = false;
+        app.settings.local_history = false;
+        let old = root.join("original.txt");
+        std::fs::write(&old, "original").unwrap();
+        // Un archivo en lugar del directorio padre falla también como administrador.
+        let bad = old.join("otro.rs");
+        let mut d = Doc::open(1, &old, &app.syn).unwrap();
+        d.insert_text("🌍");
+        d.latin1 = true;
+        d.remote = Some(crate::remote::RemoteFile { conn: Default::default(), path: "/original".into(), unsynced: false });
+        app.docs = vec![d];
+        app.active = 0;
+        app.run(Action::SaveAsPath(1, bad.clone(), false), &ctx);
+        let d = &app.docs[0];
+        assert_eq!(d.path.as_ref(), Some(&old));
+        assert_eq!(d.name, "original.txt");
+        assert!(d.dirty() && d.latin1 && d.enc_note.is_none() && d.remote.is_some());
+        let copy = root.join("copia.txt");
+        assert!(app.save_doc_to(0, copy.clone()));
+        let d = &app.docs[0];
+        assert_eq!(d.path.as_ref(), Some(&copy));
+        assert!(d.remote.is_none() && !d.dirty() && !d.latin1);
+        assert!(std::fs::read_to_string(copy).unwrap().contains('🌍'));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "original");
+
+        let mut d = Doc::media(2, &bad, &app.syn);
+        let mut note = crate::rich::NoteView::open(&bad);
+        note.dirty = true;
+        d.note = Some(Box::new(note));
+        app.docs = vec![d];
+        app.run(Action::CloseTab(0), &ctx);
+        assert!(app.docs[0].needs_explicit_save() && app.dialog.is_some());
+        app.run(Action::SaveAndClose(2), &ctx);
+        assert!(app.docs[0].dirty());
+        app.close_doc(0);
+        assert_eq!(app.docs.len(), 1);
+        let dest = root.join("nota.html");
+        assert!(app.save_doc_to(0, dest.clone()));
+        assert_eq!(app.docs[0].note.as_ref().unwrap().path, dest);
+        assert!(dest.is_file() && !app.docs[0].dirty());
+        app.close_doc(0);
+        assert!(app.docs.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

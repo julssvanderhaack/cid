@@ -1843,7 +1843,7 @@ mod tests {
         let mut out = Vec::new();
         d.save_to(&mut out).unwrap();
         assert!(Document::load_mem(&out).is_err() || Document::load_mem(&out).is_ok_and(|d| d.is_encrypted()));
-        let back = Document::load_mem_with_password(&out, "abre").unwrap();
+        let back = Document::load_mem_with_options(&out, lopdf::LoadOptions::with_password("abre")).unwrap();
         assert_eq!(pages(&back).len(), 2);
     }
 

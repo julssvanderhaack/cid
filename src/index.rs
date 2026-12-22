@@ -18,6 +18,8 @@ pub struct Sym {
 
 #[derive(Default)]
 pub struct Index {
+    #[cfg(test)]
+    pub scanned: usize,
     pub root: PathBuf,
     pub files: Vec<PathBuf>,
     pub syms: Vec<Sym>, // por nombre
@@ -34,9 +36,15 @@ const SKIP_DIRS: &[&str] = &["target", "node_modules", "build", "dist", "vendor"
 /// sin los ocultos, sin lo que dice .gitignore (y .ignore) y sin las carpetas
 /// de compilados y dependencias.
 pub fn project_files(root: &Path) -> Vec<PathBuf> {
+    walk_files(root, None)
+}
+
+fn walk_files(root: &Path, subtree: Option<&Path>) -> Vec<PathBuf> {
+    let subtree = subtree.map(Path::to_owned);
     let walk = ignore::WalkBuilder::new(root)
         .require_git(false)
-        .filter_entry(|e| !(e.file_type().is_some_and(|t| t.is_dir()) && e.depth() > 0 && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
+        .filter_entry(move |e| subtree.as_ref().is_none_or(|p| p.starts_with(e.path()) || e.path().starts_with(p))
+            && !(e.file_type().is_some_and(|t| t.is_dir()) && e.depth() > 0 && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())))
         .build();
     walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).take(MAX_FILES).collect()
 }
@@ -158,33 +166,132 @@ fn scan_with(lang: &Lang, text: &str) -> Vec<(String, u32, u8, bool)> {
     out
 }
 
-/// Empieza a indexar la carpeta en otro hilo.
-pub fn spawn(root: PathBuf, ctx: egui::Context) -> Receiver<Index> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut index = Index { root: root.clone(), ..Default::default() };
-        let mut langs: std::collections::HashMap<String, Option<Lang>> = Default::default();
-        index.all = project_files(&root);
-        for path in index.all.clone() {
-            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let Some(lang) = langs.entry(ext.clone()).or_insert_with(|| lang(&ext)) else { continue };
-            if std::fs::metadata(&path).map(|m| m.len() > MAX_SIZE).unwrap_or(true) {
-                continue;
+type Symbols = Vec<(String, u32, u8, bool)>;
+
+/// Solo el trabajador conserva los resultados por ruta y las expresiones
+/// compiladas. La interfaz recibe una vista ordenada, lista para consultar.
+#[derive(Default)]
+struct Builder {
+    files: std::collections::BTreeMap<PathBuf, Symbols>,
+    langs: std::collections::HashMap<String, Option<Lang>>,
+    #[cfg(test)]
+    scanned: usize,
+}
+
+impl Builder {
+    fn read(&mut self, path: PathBuf) {
+        let symbols = self.files.entry(path.clone()).or_default();
+        symbols.clear();
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let Some(lang) = self.langs.entry(ext.clone()).or_insert_with(|| lang(&ext)) else { return };
+        if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_SIZE) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        #[cfg(test)]
+        { self.scanned += 1; }
+        *symbols = scan_with(lang, &text);
+    }
+
+    fn update(&mut self, root: &Path, changes: &std::collections::BTreeSet<PathBuf>) {
+        #[cfg(test)]
+        { self.scanned = 0; }
+        let full = changes.is_empty() || changes.iter().any(|p| {
+            (self.files.len() >= MAX_FILES && !(self.files.contains_key(p) && p.is_file()))
+                || matches!(p.file_name().and_then(|s| s.to_str()), Some(".ignore" | ".gitignore"))
+                || p.ends_with(".git/info/exclude") || p == root
+        });
+        if !full {
+            let initial = self.files.len();
+            for path in changes {
+                if !path.starts_with(root) {
+                    continue;
+                }
+                if self.files.contains_key(path) && path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    self.read(path.clone());
+                } else {
+                    // En altas y movimientos, recorrer solo los padres y el
+                    // subárbol afectado para aplicar las mismas exclusiones.
+                    self.files.retain(|p, _| !p.starts_with(path));
+                    if path.exists() {
+                        for file in walk_files(root, Some(path)) {
+                            self.read(file);
+                        }
+                    }
+                }
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let found = scan_with(lang, &text);
-            if found.is_empty() {
-                continue;
+            if self.files.len() < MAX_FILES || self.files.len() == initial {
+                return;
             }
-            let file = index.files.len() as u32;
-            index.files.push(path);
-            index.syms.extend(found.into_iter().map(|(name, line, kind, decl)| Sym { name, file, line, kind, decl }));
+        }
+        self.files.clear();
+        for path in project_files(root) {
+            self.read(path);
+        }
+    }
+
+    fn snapshot(&self, root: &Path) -> Index {
+        let mut index = Index { root: root.to_owned(), ..Default::default() };
+        #[cfg(test)]
+        { index.scanned = self.scanned; }
+        for (path, found) in &self.files {
+            index.all.push(path.clone());
+            if !found.is_empty() {
+                let file = index.files.len() as u32;
+                index.files.push(path.clone());
+                index.syms.extend(found.iter().map(|(name, line, kind, decl)| Sym {
+                    name: name.clone(), file, line: *line, kind: *kind, decl: *decl,
+                }));
+            }
         }
         index.syms.sort_by(|a, b| a.name.cmp(&b.name).then(a.decl.cmp(&b.decl)));
-        let _ = tx.send(index);
-        ctx.request_repaint();
-    });
-    rx
+        index
+    }
+}
+
+pub struct Worker {
+    tx: std::sync::mpsc::Sender<(u64, PathBuf)>,
+    rx: Receiver<(u64, Index)>,
+    revision: u64,
+}
+
+impl Worker {
+    pub fn spawn(root: PathBuf, ctx: egui::Context) -> Self {
+        let (tx, requests) = channel::<(u64, PathBuf)>();
+        let (results, rx) = channel();
+        std::thread::spawn(move || {
+            let mut builder = Builder::default();
+            let mut revision = 0;
+            let mut paths = std::collections::BTreeSet::new();
+            loop {
+                builder.update(&root, &paths);
+                paths.clear();
+                if results.send((revision, builder.snapshot(&root))).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+                let Ok((id, path)) = requests.recv() else { break };
+                revision = id;
+                paths.insert(path);
+                // Agrupar guardados contiguos sin retrasar indefinidamente el índice.
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                for (id, path) in requests.try_iter() {
+                    revision = id;
+                    paths.insert(path);
+                }
+            }
+        });
+        Self { tx, rx, revision: 0 }
+    }
+
+    pub fn changed(&mut self, path: &Path) -> bool {
+        self.revision += 1;
+        self.tx.send((self.revision, path.to_owned())).is_ok()
+    }
+
+    pub fn poll(&self) -> Option<Index> {
+        self.rx.try_iter().find_map(|(id, index)| (id == self.revision).then_some(index))
+    }
 }
 
 impl Index {
@@ -220,6 +327,69 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cambios_equivalen_a_reconstruir() {
+        let root = std::env::temp_dir().join(format!("cid-ix-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        let c = root.join("c.rs");
+        let ignore = root.join(".gitignore");
+        std::fs::write(&a, "fn uno() {}").unwrap();
+        std::fs::write(&b, "fn dos() {}").unwrap();
+        let mut builder = Builder::default();
+        builder.update(&root, &Default::default());
+        let check = |builder: &mut Builder, paths: &[&Path]| {
+            builder.update(&root, &paths.iter().map(|p| p.to_path_buf()).collect());
+            let mut reference = Builder::default();
+            reference.update(&root, &Default::default());
+            assert_eq!(builder.files, reference.files);
+            let ix = builder.snapshot(&root);
+            assert_eq!(ix.all, reference.snapshot(&root).all);
+            for symbol in &ix.syms {
+                assert!(reference.files[ix.path(symbol)].iter().any(|s| s.0 == symbol.name && s.1 == symbol.line));
+            }
+        };
+        std::fs::write(&a, "fn editada() {}").unwrap();
+        check(&mut builder, &[&a, &a]);
+        assert_eq!(builder.scanned, 1);
+        assert!(builder.snapshot(&root).find("uno").is_empty());
+        std::fs::rename(&b, &c).unwrap();
+        check(&mut builder, &[&b, &c]);
+        std::fs::remove_file(&c).unwrap();
+        check(&mut builder, &[&c]);
+        std::fs::write(&ignore, "b.rs\n").unwrap();
+        check(&mut builder, &[&ignore]);
+        std::fs::write(&b, "fn ignorada() {}").unwrap();
+        check(&mut builder, &[&b]);
+        assert!(!builder.files.contains_key(&b));
+        std::fs::remove_file(&ignore).unwrap();
+        check(&mut builder, &[&ignore]);
+        let dir = root.join("nuevo");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("texto.txt"), "texto").unwrap();
+        std::fs::write(dir.join("otro.rs"), "fn otra() {}").unwrap();
+        check(&mut builder, &[&dir]);
+        let moved = root.join("movido");
+        std::fs::rename(&dir, &moved).unwrap();
+        check(&mut builder, &[&dir, &moved]);
+        std::fs::remove_dir_all(&moved).unwrap();
+        check(&mut builder, &[&moved]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn descarta_resultados_anteriores() {
+        let (tx, _requests) = channel();
+        let (results, rx) = channel();
+        let mut worker = Worker { tx, rx, revision: 0 };
+        results.send((0, Index::default())).unwrap();
+        assert!(worker.changed(Path::new("a.rs")));
+        assert!(worker.poll().is_none());
+        results.send((1, Index::default())).unwrap();
+        assert!(worker.poll().is_some());
+    }
 
     #[test]
     fn finds_definitions() {

@@ -23,6 +23,32 @@ pub enum Style {
     Omarchy,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Position {
+    Left,
+    Right,
+    Hidden,
+}
+
+impl Position {
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "left" => Self::Left,
+            "hidden" => Self::Hidden,
+            _ => Self::Right,
+        }
+    }
+
+    fn left(self, bar: Rect, style: Style) -> Option<f32> {
+        let (cell, margin) = style.cell();
+        match self {
+            Self::Left => Some(bar.left() + margin),
+            Self::Right => Some(bar.right() - margin - 3.0 * cell),
+            Self::Hidden => None,
+        }
+    }
+}
+
 /// Cada estilo, su clave en settings.toml y su nombre.
 pub const STYLES: [(Style, &str, &str); 9] = [
     (Style::GnomeBox, "gnome_caja", "GNOME en caja"),
@@ -99,11 +125,12 @@ pub enum Btn {
     Close,
 }
 
-/// Coloca los tres botones al final de la barra `bar` y los dibuja. Devuelve
-/// dónde empieza el grupo por la izquierda y el que se ha pulsado.
-pub fn window_buttons(ui: &mut Ui, bar: Rect, style: Style, t: &Theme, maximized: bool) -> (f32, Option<Btn>) {
-    let (cell, margin) = style.cell();
-    let left = bar.right() - margin - 3.0 * cell;
+/// Coloca los tres botones en la barra y devuelve el que se ha pulsado.
+pub fn window_buttons(ui: &mut Ui, bar: Rect, style: Style, position: Position, t: &Theme, maximized: bool) -> Option<Btn> {
+    let (cell, _) = style.cell();
+    let Some(left) = position.left(bar, style) else {
+        return None;
+    };
     let cells: Vec<(Btn, Rect, egui::Response)> = style
         .order()
         .into_iter()
@@ -128,7 +155,7 @@ pub fn window_buttons(ui: &mut Ui, bar: Rect, style: Style, t: &Theme, maximized
             Btn::Close => "Cerrar la ventana",
         }));
     }
-    (left, clicked)
+    clicked
 }
 
 /// Una muestra de los tres (en Ajustes): como se ven sin el ratón encima.
@@ -452,6 +479,9 @@ mod tests {
         assert_eq!(Style::from_key("classic"), Style::Classic);
         assert_eq!(Style::from_key("gnome_caja"), Style::GnomeBox);
         assert_eq!(Style::from_key("otra"), Style::GnomeBox);
+        assert_eq!(Position::from_key("left"), Position::Left);
+        assert_eq!(Position::from_key("hidden"), Position::Hidden);
+        assert_eq!(Position::from_key("otra"), Position::Right);
         for (s, key, _) in STYLES {
             assert_eq!(Style::from_key(key), s);
             assert_eq!(STYLES[s.index()].1, key);
@@ -464,5 +494,9 @@ mod tests {
         // macOS: cerrar, minimizar, maximizar.
         assert_eq!(Style::MacOs.order(), [Btn::Close, Btn::Minimize, Btn::Maximize]);
         assert_eq!(Style::Windows.width(), 120.0);
+        let bar = Rect::from_min_max(pos2(10.0, 0.0), pos2(510.0, 32.0));
+        assert_eq!(Position::Left.left(bar, Style::Windows), Some(10.0));
+        assert_eq!(Position::Right.left(bar, Style::Windows), Some(390.0));
+        assert_eq!(Position::Hidden.left(bar, Style::Windows), None);
     }
 }

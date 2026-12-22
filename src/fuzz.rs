@@ -316,7 +316,7 @@ mod tests {
                         10 => d.add_cursor_v(r.chance(50)),
                         11 => d.add_cursor_at(r.below(n + 1)),
                         12 => d.column_select(r.below(d.buf.len_lines()), r.below(6)),
-                        13 => d.paste_multi(&text(&mut r, 6)),
+                        13 => d.paste(&text(&mut r, 6)),
                         14 => d.move_part(r.chance(50), r.chance(50)),
                         15 => d.toggle_fold(r.below(d.buf.len_lines())),
                         16 => d.fold_all(r.chance(50)),
@@ -385,7 +385,7 @@ mod tests {
                     let _ = crate::decor::format_color(&chars[s..e].iter().collect::<String>(), c);
                 }
                 let _ = crate::decor::indent_cols(&a);
-                let _ = crate::notes::html_tables(&a);
+                let _ = crate::notes::html_tables(&a, "");
                 let _ = crate::notes::tsv_table(&a);
                 let _ = crate::complete::snippet_items(&a, "Rust", &[]);
                 for col in 0..a.chars().count() + 2 {

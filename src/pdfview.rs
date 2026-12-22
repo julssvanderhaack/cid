@@ -848,18 +848,38 @@ impl PdfView {
         let from_work = self.path != self.file;
         // Todo se escribe primero aparte y luego se cambia por el fichero
         // (si algo falla a medias, queda el de antes).
-        let tmp = to.with_extension("cid-tmp.pdf");
-        crate::pdfdoc::save(&self.path, &tmp, &self.fields, &self.widgets, &self.changed, &stamps)?;
-        let out = tmp.as_path();
-        // Lo normal: se añade lo cambiado al final del fichero, sin tocar sus
-        // bytes (y sin romper sus firmas). Si no se puede, se reescribe entero.
-        let appended = self.protect.is_none() && self.save_incremental(out, to).is_ok();
-        if appended {
-            let _ = std::fs::remove_file(out);
-        } else if let Err(e) = self.secure(out, from_work).and_then(|_| std::fs::rename(out, to).map_err(|e| e.to_string())) {
-            let _ = std::fs::remove_file(out);
-            return Err(e);
+        // Reservar un nombre exclusivo junto al destino. Un fichero del
+        // usuario llamado «informe.cid-tmp.pdf» no es un temporal nuestro.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = loop {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = to.with_file_name(format!(".cid-{}-{n}.pdf", std::process::id()));
+            if path == to {
+                continue;
+            }
+            match std::fs::File::create_new(&path) {
+                Ok(_) => break path,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let result = (|| {
+            crate::pdfdoc::save(&self.path, &tmp, &self.fields, &self.widgets, &self.changed, &stamps)?;
+            if self.protect.is_none() && self.save_incremental(&tmp, to).is_ok() {
+                return Ok(true);
+            }
+            let previous = (self.password.clone(), self.enc.clone(), self.encrypted);
+            self.secure(&tmp, from_work)?;
+            if let Err(e) = std::fs::rename(&tmp, to) {
+                (self.password, self.enc, self.encrypted) = previous;
+                return Err(e.to_string());
+            }
+            Ok(false)
+        })();
+        if !matches!(result, Ok(false)) {
+            let _ = std::fs::remove_file(&tmp);
         }
+        let appended = result?;
         self.last_save_incremental = appended;
         self.drop_recovery();
         self.file = to.to_path_buf();
@@ -1484,14 +1504,15 @@ impl PdfView {
         if let Some(m) = mouse.filter(|_| interactive) {
             if pressed && free && inside.is_some() {
                 started = true;
-                match self.word_at(m, &geo) {
+                let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(m);
+                match self.word_at(origin, &geo) {
                     Some(at) => {
                         self.selecting = true;
                         match self.sel.as_mut().filter(|_| shift) {
                             Some(sel) => sel.1 = at,
                             None => {
                                 self.sel = None;
-                                self.press = Some((at, m));
+                                self.press = Some((at, origin));
                             }
                         }
                     }
@@ -1501,7 +1522,8 @@ impl PdfView {
                         self.press = None;
                     }
                 }
-            } else if self.selecting && down {
+            }
+            if self.selecting && (down || ui.input(|i| i.pointer.primary_released())) {
                 if let Some((anchor, from)) = self.press {
                     if self.sel.is_none() && (m - from).length() > 3.0 {
                         self.sel = Some((anchor, anchor));
@@ -2822,7 +2844,13 @@ adiós"));
         assert_eq!(v.scroll, 0.0);
         // Guardar y volver a leerlo.
         let out = dir.join("out.pdf");
+        let neighbor = out.with_extension("cid-tmp.pdf");
+        std::fs::write(&neighbor, b"otro documento").unwrap();
+        assert!(v.save_to(&src.join("invalido.pdf")).is_err());
+        assert_eq!(v.file, src);
+        assert!(v.dirty());
         v.save_to(&out).unwrap();
+        assert_eq!(std::fs::read(&neighbor).unwrap(), b"otro documento");
         let again = crate::pdfdoc::read(&out).unwrap();
         assert_eq!(again.fields.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), ["Ñandú", "Sí", "dos"]);
         let _ = std::fs::remove_dir_all(&dir);

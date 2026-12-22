@@ -3,6 +3,36 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## 0.9.7 · 22 de diciembre de 2026
+
+### Guardado y recuperación
+
+- Si falla el guardado de una nota, la nota sigue abierta y puedes descartarla tú, en lugar de perderla.
+- Los cambios sin guardar de notas, PDF y archivos remotos cuentan al cerrar pestañas o salir de Cid.
+- «Guardar como» actualiza la ruta y el nombre solo tras escribir con éxito, y desvincula la copia local del destino SSH del que venía.
+- Si falla la conversión a UTF-8 al escribir, Cid conserva la codificación original del archivo.
+- Las subidas SSH se ordenan por destino entre ventanas, y guardar y cerrar una pestaña espera la confirmación de la última versión.
+- Los PDF usan temporales exclusivos y Cid comprueba que no pisa los archivos vecinos.
+- El empaquetado de Linux lleva el icono PNG nuevo y el índice de ajustes queda corregido.
+
+### Preguntas de los agentes
+
+- OpenCode y otros agentes que envían formularios por ACP pueden hacer preguntas en el panel. Puedes elegir opciones, escribir respuestas y rechazar la pregunta.
+- Las preguntas de Claude y Codex también admiten respuestas escritas.
+
+### Copiar y pegar
+
+- El menú contextual conserva todas las filas al copiar o cortar una columna. Al pegar se respetan las filas vacías y los saltos de línea de Windows.
+- El clic derecho en una hoja conserva el rango seleccionado. En notas y Markdown, Cid usa el texto completo si el HTML del portapapeles omite líneas.
+- La terminal admite Ctrl+Mayús+C y Ctrl+Mayús+V. El menú y el teclado envían los bloques de texto del mismo modo.
+
+### Rendimiento al guardar
+
+- Al guardar un archivo, Cid actualiza sus símbolos en segundo plano. «Abrir rápido» refleja las altas, eliminaciones y cambios de nombre del explorador. Actualizar el explorador reconstruye todo el índice.
+- El formateo se ejecuta en segundo plano. Puedes seguir escribiendo, cambiar de pestaña o pulsar Esc para cancelar el formato de la pestaña activa. Si editas el texto durante la espera, Cid descarta el resultado anterior y te avisa para que vuelvas a guardar.
+- «Guardar como» y «Guardar y cerrar» siguen asociados a la pestaña original. Las tareas que necesitan los archivos guardados esperan a que termine el formateo.
+- Si falla el formateador, Cid intenta guardar el texto sin formato y muestra el resultado.
+
 ## 0.9.5 · 20 de diciembre de 2026
 
 ### Novedades

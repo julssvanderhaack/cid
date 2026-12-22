@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.5-linux-x86_64.tar.gz
-cd cid-0.9.5-linux-x86_64
+tar xf cid-0.9.7-linux-x86_64.tar.gz
+cd cid-0.9.7-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -708,6 +708,12 @@ Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic e
 
 Claude, Codex, Copilot y OpenCode reciben las herramientas de PDF de Cid como servidor MCP (`cid --mcp-pdf`): leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y mover páginas, sacar, partir y juntar, las propiedades, anotar y responder comentarios, rellenar formularios, proteger y los adjuntos. Se quita en **Ajustes → Modelos de IA → Agente** («Darle al agente las herramientas de PDF de Cid»).
 
+### Preguntas del agente
+
+Cuando OpenCode u otro agente compatible envía un formulario por ACP, aparece al final de la conversación. Puedes elegir una o varias opciones según la pregunta, escribir tu propia respuesta si se ofrece ese campo y pulsar **Enviar respuestas**. **No contestar** devuelve la pregunta al agente sin respuestas. Los campos obligatorios llevan un asterisco. La disponibilidad de los formularios depende de la CLI del agente.
+
+Claude y Codex también admiten respuestas escritas en sus preguntas. Pulsa una opción o escribe el texto y pulsa **Responder**. Cid espera a que hayas contestado todas las preguntas del grupo antes de enviarlas.
+
 ### GitHub Copilot
 
 Pulsando el nombre del agente, arriba del panel, se elige **GitHub Copilot** en lugar de Claude (también en **Ajustes → Modelos de IA → Agente**). Hace falta la CLI de Copilot (`copilot`), con tu sesión iniciada (`copilot login`).
@@ -725,7 +731,7 @@ Solo trabaja una IA a la vez: al elegir Copilot se para Claude, y las sugerencia
 En la misma lista están **OpenCode** y **Codex** (la CLI de OpenAI), con el mismo panel: respuesta en directo, órdenes y ficheros que tocan, permisos, modos, modelo, esfuerzo, lista de tareas, historial y «Deshacer desde aquí». Hace falta su CLI (`opencode` o `codex`) con tu sesión iniciada (`opencode auth login`, `codex login`); si no está en el `PATH`, se indica en **Ajustes → Modelos de IA → Programa**.
 
 - **Codex** pide permiso antes de cada orden y de cada cambio (con «Preguntar siempre»), o solo para las órdenes (con «Puede editar»).
-- **OpenCode** pregunta lo que diga su propia configuración (`permission` en su `opencode.json`); por defecto no pregunta nada.
+- **OpenCode** usa `permission` en `opencode.json` para decidir cuándo pedir permiso. Las preguntas para aclarar la tarea se contestan en el panel incluso si has activado los permisos automáticos.
 - Con ellos no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
 
 En **OpenCode**, el botón del modelo (arriba del panel) o **Ajustes → Modelos de IA → Modelo** enseña todos los modelos de tu cuenta, también los del plan, desde antes incluso de empezar la conversación; al cambiarlo con la sesión abierta se aplica en el momento.

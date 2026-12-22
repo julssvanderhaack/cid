@@ -313,10 +313,12 @@ impl NoteView {
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {
-        let html = html::page_html(&self.page);
-        let tmp = self.path.with_extension("html.tmp");
-        std::fs::write(&tmp, html)?;
-        std::fs::rename(&tmp, &self.path)?;
+        self.save_to(&self.path.clone())
+    }
+
+    pub fn save_to(&mut self, to: &Path) -> std::io::Result<()> {
+        crate::fsutil::write_atomic(to, html::page_html(&self.page).as_bytes())?;
+        self.path = to.to_path_buf();
         self.dirty = false;
         self.mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         Ok(())
@@ -1700,7 +1702,7 @@ impl App {
                 }
             }
             if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                if let Some(pp) = pointer {
+                if let Some(pp) = ui.input(|i| i.pointer.press_origin()).or(pointer) {
                     clicked = true;
                     nv.pop = None;
                     if let Some(bi) = nv.blocks.iter().position(|b| b.grip.is_some_and(|g| g.contains(pp))) {
@@ -1726,7 +1728,7 @@ impl App {
                     }
                 }
             }
-            if resp.dragged() {
+            if resp.dragged() || resp.drag_stopped_by(egui::PointerButton::Primary) {
                 if let (Some(pp), Some(d)) = (pointer, nv.drag) {
                     match d {
                         Drag::Select => {
@@ -2575,11 +2577,12 @@ impl App {
     /// Pegar: de Cid mismo (con su formato), una imagen, HTML (tablas, enlaces,
     /// negritas...), una tabla de una hoja de cálculo, una dirección o texto.
     fn note_paste(&mut self, nv: &mut NoteView, text: Option<String>) {
-        let types = crate::notes::clip_types();
+        let text = text.map(|s| if s.contains('\r') { crate::cliphist::line_endings(&s).into_owned() } else { s });
+        let types = if self.clips.replaying { vec![] } else { crate::notes::clip_types() };
         // Lo copiado en una nota de Cid: tal cual, con su formato.
         let clip = self.note_clip.clone();
         if let (Some(t), Some((plain, frag, from))) = (&text, &clip) {
-            if t.replace("\r\n", "\n").trim() == plain.trim() {
+            if t == plain {
                 let mut frag = frag.clone();
                 // Las imágenes de otra carpeta, con su ruta desde aquí.
                 let here = nv.path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -2601,7 +2604,7 @@ impl App {
         // Una imagen (sola, o lo que copia un navegador con «Copiar imagen»).
         if let Some(mime) = types.iter().find(|t| t.starts_with("image/")).cloned() {
             let html_is_img = html_text.as_ref().is_some_and(|h| h.to_lowercase().contains("<img") && html::fragment_from_html(h).iter().all(|b| matches!(b, Block::Image(_))));
-            if text.is_none() || html_is_img || !types.iter().any(|t| t.starts_with("text/")) {
+            if !text.as_ref().is_some_and(|t| t.contains('\n')) && (text.is_none() || html_is_img || !types.iter().any(|t| t.starts_with("text/"))) {
                 if let Some(bytes) = crate::notes::clip(&mime) {
                     let ext = match mime.as_str() {
                         "image/jpeg" | "image/jpg" => "jpg",
@@ -2629,6 +2632,12 @@ impl App {
         // HTML: con su formato.
         if let Some(h) = html_text {
             let mut frag = html::fragment_from_html(&h);
+            if let Some(t) = text.as_deref().filter(|t| t.contains('\n')) {
+                let plain = frag.iter().map(Block::plain).collect::<Vec<_>>().join("\n");
+                if !crate::cliphist::covers_lines(t, &plain) {
+                    frag.clear();
+                }
+            }
             // Las imágenes de la web: se descargan si se puede; si no, se quitan.
             let mut keep = Vec::new();
             for b in frag.drain(..) {
@@ -2647,7 +2656,7 @@ impl App {
         }
         let Some(text) = text else { return };
         // Una tabla de una hoja de cálculo (texto con tabuladores).
-        let lines: Vec<&str> = text.trim_end_matches(['\n', '\r']).lines().collect();
+        let lines: Vec<&str> = text.lines().collect();
         if lines.len() >= 2 && lines.iter().all(|l| l.contains('\t')) {
             let rows: Vec<Vec<Para>> = lines.iter().map(|l| l.trim_end_matches('\r').split('\t').map(|c| Para::with_text(Kind::P, c.trim(), Style::default())).collect()).collect();
             let mut tb = Table { rows };
@@ -2656,13 +2665,13 @@ impl App {
             return;
         }
         // Una dirección: un enlace (sobre lo elegido, si lo hay).
-        if crate::notes::is_url(&text) {
+        if !text.contains('\n') && crate::notes::is_url(&text) {
             nv.apply(Cmd::SetLink(text.trim().to_string()));
             return;
         }
         // Texto: cada línea, un párrafo.
         let st = nv.typing_style();
-        let paras: Vec<Block> = text.replace("\r\n", "\n").split('\n').map(|l| Block::Text(Para::with_text(Kind::P, l, st.clone()))).collect();
+        let paras: Vec<Block> = text.split('\n').map(|l| Block::Text(Para::with_text(Kind::P, l, st.clone()))).collect();
         nv.insert_fragment(paras);
     }
 

@@ -241,8 +241,13 @@ impl App {
             return;
         };
         // Lo de este fichero, guardado antes.
-        if self.docs.get(self.active).is_some_and(|d| d.buf.dirty()) {
-            self.save_doc_pub(self.active);
+        self.pending_run = None;
+        if self.doc().is_some_and(|d| d.buf.dirty()) && !self.save_for_command(self.active) {
+            let d = &self.docs[self.active];
+            if let (Some(_), Some(path)) = (&d.format, &d.path) {
+                self.pending_run = Some(crate::tasks::PendingRun::File(d.id, path.clone(), kind));
+            }
+            return;
         }
         let kind = match kind {
             RunKind::Primary if p.script => RunKind::Run,

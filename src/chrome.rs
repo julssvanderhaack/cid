@@ -77,6 +77,7 @@ impl App {
             for a in std::mem::take(&mut self.actions) {
                 self.run(a, &ctx);
             }
+            self.clips_end(&ctx);
             self.own_keys = self.menu.is_none() && self.dialog.is_none() && ctx.memory(|m| m.focused().is_none());
             return;
         }
@@ -430,7 +431,30 @@ impl App {
             _ => (true, true),
         };
         let lw = if show_icon { h + 6.0 } else { 6.0 } + if show_text { name_w + 8.0 } else { 0.0 } + 22.0;
-        let logo = Rect::from_min_size(pos2(bar.left() + 6.0, y), vec2(lw, h));
+        // Los botones pueden ocupar el extremo izquierdo, el derecho o no mostrarse.
+        let style = crate::winbtn::Style::from_key(&self.settings.window_buttons);
+        let position = crate::winbtn::Position::from_key(&self.settings.window_buttons_position);
+        let menu_right = self.settings.cid_menu_position == "right";
+        let toolbar_right = match position {
+            crate::winbtn::Position::Right => bar.right() - style.width() - 18.0,
+            crate::winbtn::Position::Left | crate::winbtn::Position::Hidden => bar.right() - 6.0,
+        };
+        let toolbar_left = if position == crate::winbtn::Position::Left {
+            bar.left() + style.width() + 8.0
+        } else {
+            bar.left() + 6.0
+        };
+        let logo_left = if menu_right {
+            (toolbar_right - lw).max(toolbar_left)
+        } else {
+            toolbar_left
+        };
+        let limit = if menu_right {
+            logo_left - 8.0
+        } else {
+            toolbar_right
+        };
+        let logo = Rect::from_min_size(pos2(logo_left, y), vec2(lw, h));
         let resp = ui.interact(logo, Id::unique("logo"), Sense::click());
         let open = self.menu.is_some();
         if resp.hovered() || open {
@@ -449,9 +473,7 @@ impl App {
             self.menu = Some(self.logo_menu(pos2(logo.left(), bar.bottom() + 2.0)));
         }
 
-        // A la derecha: minimizar, maximizar y cerrar, en el estilo elegido.
-        let style = crate::winbtn::Style::from_key(&self.settings.window_buttons);
-        let (left, pressed) = crate::winbtn::window_buttons(ui, bar, style, t, maximized);
+        let pressed = crate::winbtn::window_buttons(ui, bar, style, position, t, maximized);
         match pressed {
             // Con más ventanas abiertas cierra solo esta; si no, es salir.
             Some(crate::winbtn::Btn::Close) => self.actions.push(Action::CloseWindow),
@@ -459,8 +481,6 @@ impl App {
             Some(crate::winbtn::Btn::Minimize) => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             None => {}
         }
-        let mut x = left;
-        x -= 8.0;
         // Junto al logo: Edición, guardar, deshacer y rehacer, y la vista.
         let (has, dirty, can_undo, can_redo, previewable, previewing, text) = match self.doc() {
             Some(d) => (
@@ -475,8 +495,11 @@ impl App {
             None => (false, false, false, false, false, false, false),
         };
         let bw = (h * 1.2).round();
-        let limit = x - 10.0;
-        let mut x = logo.right() + 8.0;
+        let mut x = if menu_right {
+            toolbar_left
+        } else {
+            logo.right() + 8.0
+        };
         // Cómo se ven: solo icono, solo texto, o los dos (Ajustes → Apariencia).
         let style = self.settings.toolbar_style.clone();
         let show_icon = style != "text";
@@ -1913,11 +1936,12 @@ impl App {
                         }
                     }
                     // En las notas y el Markdown: imágenes, tablas y enlaces.
-                    if self.rich_paste_doc() {
+                    if !self.clips.replaying && self.rich_paste_doc() {
                         let rich = match ev {
                             egui::Event::Paste(s) => self.rich_paste(Some(s)),
                             egui::Event::PasteImage(_) => self.rich_paste(None),
-                            egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift => self.rich_paste(None),
+                            egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift && !modifiers.alt
+                                && !events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))) => self.rich_paste(None),
                             _ => false,
                         };
                         if rich {
@@ -2103,7 +2127,7 @@ impl App {
             let hover = out.hover.filter(|_| !modal && self.popup.is_none());
             { let _t = crate::prof::t("hover_tick"); self.hover_tick(hover); }
             if let Some(at) = out.context {
-                let sel = self.docs[self.active].selection().is_some();
+                let sel = self.docs[self.active].has_selection();
                 let d = &self.docs[self.active];
                 let on_word = crate::code::word_at(d, d.caret).is_some();
                 let mut items = self.spell_menu();

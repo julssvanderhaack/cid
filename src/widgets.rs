@@ -503,7 +503,12 @@ pub fn field(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, lk:
         .desired_width(inner.width())
         .align(egui::Align2::LEFT_CENTER)
         .margin(egui::Margin::ZERO);
-    let mut resp = ui.put(inner, edit);
+    let resp = ui.put(inner, edit);
+    text_edit_context_menu(resp, id, text)
+}
+
+/// El menú de texto del clic derecho, compartido por los campos y el chat del agente.
+pub fn text_edit_context_menu(mut resp: Response, id: Id, text: &mut String) -> Response {
     // El menú del clic derecho, como en el código: elegir todo, copiar y pegar.
     let mut pasted = false;
     resp.context_menu(|ui| {
@@ -526,7 +531,8 @@ pub fn field(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, lk:
             ui.close();
         }
         if ui.button(crate::i18n::tr("Pegar")).clicked() {
-            if let Some(s) = crate::sys::clip_text() {
+            if let Some(s) = crate::sys::clip_text().filter(|s| !s.is_empty()) {
+                let s = crate::cliphist::line_endings(&s);
                 let (a, b) = sel.map(|r| {
                     let range = r.as_sorted_char_range();
                     let byte = |n: usize| text.char_indices().nth(n).map(|(i, _)| i).unwrap_or(text.len());

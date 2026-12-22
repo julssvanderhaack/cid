@@ -173,8 +173,12 @@ pub struct Settings {
     pub toolbar_style: String,
     /// El logo de arriba a la izquierda: "both", "icon" o "text".
     pub logo_style: String,
+    /// La posición del menú de Cid en la barra superior: "left" o "right".
+    pub cid_menu_position: String,
     /// Los botones de la ventana: "gnome_caja", "cid", "windows", "classic", "macos", "winxp", "gnome", "kde" u "omarchy".
     pub window_buttons: String,
+    /// La posición de los botones de la ventana: "left", "right" o "hidden".
+    pub window_buttons_position: String,
     /// El de la 0.6 (cid, gnome, kde, win11, winxp, omarchy): se pasa a `window_buttons` al leerlo.
     #[serde(skip_serializing)]
     pub win_buttons: String,
@@ -285,6 +289,7 @@ impl Default for Settings {
             codex_model: String::new(),
             logo_style: "both".into(),
             window_buttons: "gnome_caja".into(),
+            window_buttons_position: "right".into(),
             win_buttons: String::new(),
             f11_mode: "window".into(),
             f11_agent: true,
@@ -292,6 +297,7 @@ impl Default for Settings {
             run_button: true,
             recent_files: vec![],
             recent_folders: vec![],
+            cid_menu_position: "left".into(),
         }
     }
 }
@@ -376,5 +382,16 @@ impl Settings {
         list.retain(|x| x != item);
         list.insert(0, item.to_string());
         list.truncate(RECENT_MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn cid_menu_defaults_to_left_for_existing_settings() {
+        let settings: Settings = toml::from_str("theme = 'CWP'").unwrap();
+        assert_eq!(settings.cid_menu_position, "left");
     }
 }

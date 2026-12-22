@@ -474,8 +474,12 @@ impl SheetView {
             let (pos, shift) = ui.input(|i| (i.pointer.interact_pos(), i.modifiers.shift));
             // Debajo o a la derecha de la tabla no hay celdas que elegir.
             let outside = pos.is_some_and(|m| m.y > cells.top() + total_h - scroll.y || m.x > cells.left() + total_w - scroll.x);
-            if (resp.drag_started() || resp.clicked() || (resp.is_pointer_button_down_on() && self.dragging.is_none())) && !(outside && self.dragging.is_none()) {
-                if let Some(m) = pos {
+            // El inicio del arrastre llega después de la pulsación. No
+            // reiniciar el ancla al cruzar el umbral ni con el clic derecho.
+            let primary = egui::PointerButton::Primary;
+            let start = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+            if (start || resp.clicked_by(primary)) && !outside {
+                if let Some(m) = ui.input(|i| i.pointer.press_origin()).or(pos) {
                     clicked = true;
                     let (kind, cell) = if m.y < cells.top() && m.x < cells.left() {
                         (3, (0, 0))
@@ -509,7 +513,8 @@ impl SheetView {
                     }
                     self.dragging = Some(kind.min(2) as u8);
                 }
-            } else if resp.dragged() {
+            }
+            if resp.dragged_by(primary) || resp.drag_stopped_by(primary) {
                 if let (Some(m), Some(kind)) = (pos, self.dragging) {
                     match kind {
                         1 => self.cursor = (nrows - 1, col_at(m.x)),
@@ -748,6 +753,31 @@ impl SheetView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrastrar_y_abrir_menu_conserva_las_filas() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let lk = Look { t: crate::theme::builtin().remove(0), size: 14.0, radius: 6.0 };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+        let mut sheet = SheetView::from_csv(Path::new("tabla.tsv"), "uno\ta\ndos\tb\ntres\tc", 0);
+        let mut frame = |events| {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                sheet.ui(ui, rect, &lk, true, true);
+            }).textures_delta.clear();
+        };
+        let button = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        let (a, b) = (pos2(55.0, 63.0), pos2(55.0, 108.0));
+        frame(vec![Event::PointerMoved(a)]);
+        frame(vec![button(a, PointerButton::Primary, true)]);
+        frame(vec![Event::PointerMoved(b)]);
+        frame(vec![button(b, PointerButton::Primary, false)]);
+        frame(vec![button(b, PointerButton::Secondary, true)]);
+        frame(vec![button(b, PointerButton::Secondary, false)]);
+        assert_eq!(sheet.selection_text(), "uno\ndos\ntres");
+        assert_eq!(sheet.context.unwrap().copy.as_deref(), Some("uno\ndos\ntres"));
+    }
 
     #[test]
     fn columnas_fechas_y_csv() {

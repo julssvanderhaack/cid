@@ -198,11 +198,13 @@ impl TextSel {
             let inside = hot && area.contains(m);
             if pressed && inside {
                 out.started = true;
-                if let Some(at) = hit(pieces, m) {
+                let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(m);
+                if let Some(at) = hit(pieces, start) {
                     self.sel = Some((self.sel.filter(|_| shift).map_or(at, |s| s.0), at));
                     self.dragging = true;
                 }
-            } else if self.dragging && down {
+            }
+            if self.dragging && (down || ui.input(|i| i.pointer.primary_released())) {
                 if let (Some(at), Some(sel)) = (hit(pieces, m), self.sel.as_mut()) {
                     sel.1 = at;
                 }

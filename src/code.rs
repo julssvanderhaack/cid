@@ -15,7 +15,6 @@ use crate::widgets::{mono, Look};
 use egui::{pos2, vec2, Pos2, Rect, Stroke, Ui};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,8 +58,7 @@ pub(crate) enum Wait {
 #[derive(Default)]
 pub struct CodeState {
     pub index: Option<Index>,
-    index_rx: Option<Receiver<Index>>,
-    index_again: bool,
+    worker: Option<crate::index::Worker>,
     pub diags: HashMap<PathBuf, Vec<Diag>>,
     pub(crate) wait: HashMap<i64, Wait>,
     /// La bombilla: (documento, versión, línea, sus arreglos).
@@ -131,22 +129,19 @@ impl App {
     // ---- el índice del proyecto ----
 
     pub fn start_index(&mut self) {
-        if self.code.index_rx.is_some() {
-            self.code.index_again = true;
-            return;
+        self.code.worker = Some(crate::index::Worker::spawn(self.root.clone(), self.ctx.clone()));
+    }
+
+    pub fn index_changed(&mut self, path: &Path) {
+        if path.starts_with(&self.root) && !self.code.worker.as_mut().is_some_and(|worker| worker.changed(path)) {
+            self.start_index();
         }
-        self.code.index_rx = Some(crate::index::spawn(self.root.clone(), self.ctx.clone()));
     }
 
     fn poll_index(&mut self) {
-        let Some(rx) = &self.code.index_rx else { return };
-        if let Ok(index) = rx.try_recv() {
-            self.code.index_rx = None;
+        if let Some(index) = self.code.worker.as_ref().and_then(|worker| worker.poll()) {
             if index.root == self.root {
                 self.code.index = Some(index);
-            }
-            if std::mem::take(&mut self.code.index_again) {
-                self.start_index();
             }
         }
     }
@@ -745,4 +740,69 @@ impl App {
 /// Lo que cuesta un fichero en errores y avisos, para la línea de estado.
 pub fn count(diags: &[Diag]) -> (usize, usize) {
     (diags.iter().filter(|d| d.severity == 1).count(), diags.iter().filter(|d| d.severity == 2).count())
+}
+
+/// Ejecutar con cargo test --locked medir_guardado -- --ignored --nocapture.
+#[test]
+#[ignore = "crea hasta 10 000 archivos y requiere rustfmt"]
+fn medir_guardado() {
+    use std::time::Duration;
+    assert!(crate::fsutil::have("rustfmt"));
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    for n in [100, 1000, 10000] {
+        let root = std::env::temp_dir().join(format!("cid-medidas-{}-{n}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for j in 0..n {
+            let dir = root.join(format!("d{}", j / 100));
+            if j % 100 == 0 {
+                std::fs::create_dir(&dir).unwrap();
+            }
+            std::fs::write(dir.join(format!("f{j}.rs")), format!("fn original_{j}() {{}}\n")).unwrap();
+        }
+        let path = root.join("d0/f0.rs");
+        let ctx = egui::Context::default();
+        let start = Instant::now();
+        let mut app = App::new_window(&ctx, root.clone(), 1);
+        app.trust = Some(true);
+        app.settings.local_history = false;
+        app.settings.trim_on_save = false;
+        app.docs = vec![crate::doc::Doc::open(1, &path, &app.syn).unwrap()];
+        app.active = 0;
+        while app.code.index.is_none() {
+            assert!(start.elapsed().as_secs() < 60);
+            app.poll_index();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("apertura {n} {:.2} ms", ms(start.elapsed()));
+        for format in [false, true] {
+            app.settings.format_on_save = format;
+            for k in 0..3 {
+                let name = format!("nuevo_{format}_{k}");
+                let d = &mut app.docs[0];
+                d.replace_range(0, d.buf.len_chars(), &format!("fn {name}(){{}}\n"));
+                let start = Instant::now();
+                app.run(Action::Save, &ctx);
+                let mut pause = start.elapsed();
+                let mut written = None;
+                loop {
+                    let tick = Instant::now();
+                    app.format_tick();
+                    app.poll_index();
+                    pause = pause.max(tick.elapsed());
+                    if !app.docs[0].dirty() && written.is_none() {
+                        written = Some(start.elapsed());
+                    }
+                    if app.code.index.as_ref().is_some_and(|ix| !ix.find(&name).is_empty()) {
+                        break;
+                    }
+                    assert!(start.elapsed().as_secs() < 60);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                println!("medida {n} {format} {k} {:.2} {:.2} {:.2} {}", ms(written.unwrap()), ms(start.elapsed()), ms(pause), app.code.index.as_ref().unwrap().scanned);
+                let disk = std::fs::read_to_string(&path).unwrap();
+                assert!(disk.contains(&name) && (!format || disk.contains("() {}")));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -283,6 +283,20 @@ fn line_job(text: &str, spans: Option<&[Span]>, t: &Theme, f: &Fonts, depth: Opt
 
 /// Las teclas del editor. Devuelve true si se ha escrito texto (para el autocompletado).
 pub fn handle_event(doc: &mut Doc, ev: &egui::Event, ctx: &egui::Context, page: usize) -> bool {
+    match ev {
+        egui::Event::Paste(text) => {
+            doc.paste(text);
+            return false;
+        }
+        egui::Event::Copy | egui::Event::Cut => {
+            let text = if matches!(ev, egui::Event::Cut) { doc.cut() } else { doc.selected_all() };
+            if let Some(text) = text {
+                ctx.copy_text(text);
+            }
+            return false;
+        }
+        _ => {}
+    }
     if doc.multi() {
         return handle_multi(doc, ev, ctx, page);
     }
@@ -301,17 +315,6 @@ pub fn handle_event(doc: &mut Doc, ev: &egui::Event, ctx: &egui::Context, page: 
                 }
                 doc.type_text(s);
                 return true;
-            }
-        }
-        egui::Event::Paste(s) => doc.insert_text(s),
-        egui::Event::Copy => {
-            if let Some(s) = doc.selected_text() {
-                ctx.copy_text(s);
-            }
-        }
-        egui::Event::Cut => {
-            if let Some(s) = doc.cut() {
-                ctx.copy_text(s);
             }
         }
         egui::Event::Key { key, pressed: true, modifiers: m, .. } => {
@@ -371,20 +374,6 @@ fn handle_multi(doc: &mut Doc, ev: &egui::Event, ctx: &egui::Context, page: usiz
         egui::Event::Text(s) => {
             if !s.chars().any(|c| c.is_control()) {
                 doc.each(|d| d.type_text(s));
-            }
-        }
-        egui::Event::Paste(s) => doc.paste_multi(s),
-        egui::Event::Copy => {
-            if let Some(s) = doc.selected_all() {
-                ctx.copy_text(s);
-            }
-        }
-        egui::Event::Cut => {
-            if let Some(s) = doc.selected_all() {
-                ctx.copy_text(s);
-                doc.each(|d| {
-                    d.cut();
-                });
             }
         }
         egui::Event::Key { key, pressed: true, modifiers: m, .. } => {
@@ -519,7 +508,8 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             }
             out.clicked = true;
         } else if pressed && resp.contains_pointer() {
-            let (_, pos, _) = hit(ui, doc, p);
+            let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+            let (_, pos, _) = hit(ui, doc, start);
             if ctrl_down && !alt && !shift {
                 doc.col_anchor = None;
                 doc.set_caret(pos, false);
@@ -532,7 +522,8 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
                 doc.set_caret(pos, shift);
             }
             out.clicked = true;
-        } else if resp.dragged_by(egui::PointerButton::Primary) {
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary) {
             let (line, pos, raw) = hit(ui, doc, p);
             if alt && doc.col_anchor.is_some() {
                 // Alt+arrastrar: una selección en columna.
@@ -563,9 +554,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         }
         if resp.secondary_clicked() {
             let (_, pos, _) = hit(ui, doc, p);
-            if !doc.selection().is_some_and(|(a, b)| pos >= a && pos <= b) {
-                doc.set_caret(pos, false);
-            }
+            doc.context_caret(pos);
             out.clicked = true;
             out.context = Some(p);
         }

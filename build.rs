@@ -1,5 +1,5 @@
 //! En Windows, mete el icono de Cid en el `.exe` (el que enseñan el Explorador
-//! y la barra de tareas). El icono se dibuja con src/icon.rs y el fichero de
+//! y la barra de tareas). El icono se escala con src/icon.rs y el fichero de
 //! recursos (`.res`) se escribe aquí a mano, sin `rc.exe` ni nada que instalar;
 //! el enlazador de MSVC lo toma tal cual.
 
@@ -13,6 +13,7 @@ const SIZES: [u32; 7] = [16, 20, 24, 32, 48, 64, 256];
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon.rs");
+    println!("cargo:rerun-if-changed=packaging/cid.png");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if os != "windows" || env != "msvc" {

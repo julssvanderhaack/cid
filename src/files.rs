@@ -100,7 +100,7 @@ impl App {
         if self.settings.autosave {
             let mut save = Vec::new();
             for (i, d) in self.docs.iter().enumerate() {
-                if d.path.is_none() || d.temp || d.is_media() || !d.buf.dirty() {
+                if d.path.is_none() || d.temp || d.is_media() || d.format.is_some() || !d.buf.dirty() {
                     continue;
                 }
                 let v = d.buf.version();
@@ -119,10 +119,7 @@ impl App {
                 }
             }
             for i in save {
-                let fmt = self.settings.format_on_save;
-                self.settings.format_on_save = false; // no mover el texto mientras se escribe
                 self.save_doc_pub(i);
-                self.settings.format_on_save = fmt;
             }
         }
         // Los cambios en el disco, cada 1,5 s.
@@ -146,7 +143,7 @@ impl App {
             if Some(m) == d.mtime {
                 continue;
             }
-            if !d.buf.dirty() {
+            if !d.dirty() {
                 if let Ok(mut fresh) = crate::doc::Doc::open(d.id, &p, &self.syn) {
                     if d.preview.is_some() {
                         fresh.preview = d.preview.take();
@@ -167,14 +164,17 @@ impl App {
                     fresh.folds.marks = std::mem::take(&mut d.folds.marks);
                     keep_origin(d, &mut fresh);
                     *d = fresh;
-                    reloaded.push(d.name.clone());
+                    reloaded.push((d.name.clone(), p));
                 }
             } else if self.watch.asked.get(&d.id) != Some(&Some(m)) && ask.is_none() {
                 self.watch.asked.insert(d.id, Some(m));
                 ask = Some((d.id, d.name.clone()));
             }
         }
-        if let Some(name) = reloaded.first() {
+        for (_, path) in &reloaded {
+            self.index_changed(path);
+        }
+        if let Some((name, _)) = reloaded.first() {
             self.say(format!("{name}: {}", tr("ha cambiado en el disco; vuelto a leer")), false);
         }
         if let Some((id, name)) = ask {
@@ -202,6 +202,7 @@ impl App {
         let Some(p) = self.docs[i].path.clone() else { return };
         match crate::doc::Doc::open(id, &p, &self.syn) {
             Ok(mut fresh) => {
+                self.index_changed(&p);
                 let d = &mut self.docs[i];
                 fresh.top = d.top;
                 if fresh.office && d.preview.is_some() {
@@ -305,6 +306,7 @@ mod tests {
 fn keep_origin(old: &mut crate::doc::Doc, fresh: &mut crate::doc::Doc) {
     if let Some(r) = old.remote.take() {
         fresh.remote = Some(r);
+        fresh.upload = old.upload.take();
         fresh.name = old.name.clone();
     }
 }

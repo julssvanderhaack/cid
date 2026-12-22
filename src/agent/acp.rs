@@ -11,7 +11,8 @@
 //!   conversación: la vuelven a contar entera).
 //! - `session/prompt` con el mensaje; mientras trabaja manda
 //!   `session/update` (texto, razonamiento, herramientas, plan, uso) y pide
-//!   permiso con `session/request_permission`; al acabar contesta al prompt.
+//!   permiso con `session/request_permission`. Las preguntas se reciben por
+//!   `elicitation/create` y siempre esperan la decisión del usuario.
 //! - `session/set_config_option` cambia el modo y, en Copilot, si se
 //!   permite todo sin preguntar; en OpenCode, también el modelo y el
 //!   esfuerzo (a Copilot se le dicen al lanzarlo).
@@ -419,7 +420,7 @@ impl AgentState {
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
                 "clientInfo": {"name": "cid", "version": env!("CARGO_PKG_VERSION")},
             }),
         );
@@ -506,6 +507,14 @@ impl AgentState {
     /// Contesta a una petición de permiso con la opción que toca.
     pub(super) fn acp_answer(&mut self, ask: Ask, act: AskAct) {
         let id: Value = serde_json::from_str(&ask.id).unwrap_or(Value::Null);
+        if let Some(form) = &ask.form {
+            let Some(result) = form.response(matches!(act, AskAct::Allow)) else {
+                self.ask = Some(ask);
+                return;
+            };
+            self.acp_result(&id, result);
+            return;
+        }
         let want = match act {
             AskAct::Allow => "allow_once",
             AskAct::Always => "allow_always",
@@ -721,6 +730,28 @@ impl AgentState {
 
     /// Lo que pide la CLI.
     fn acp_request(&mut self, method: &str, v: &Value) {
+        if method == "elicitation/create" {
+            let p = &v["params"];
+            let Some(form) = form::Form::parse(p) else {
+                self.acp_result(&v["id"], json!({"action": "cancel"}));
+                return;
+            };
+            for m in &mut self.msgs {
+                m.streaming = false;
+            }
+            self.push_ask(Ask {
+                id: v["id"].to_string(),
+                tool: "AskUserQuestion".into(),
+                title: p["message"].as_str().unwrap_or("").into(),
+                detail: String::new(),
+                input: Value::Null,
+                reviewed: false,
+                suggestions: Value::Null,
+                questions: vec![],
+                form: Some(form),
+            });
+            return;
+        }
         if method != "session/request_permission" {
             self.write_line(&json!({"jsonrpc": "2.0", "id": v["id"], "error": {"code": -32601, "message": "Cid no sabe hacer esto"}}));
             return;
@@ -755,12 +786,8 @@ impl AgentState {
         };
         let title = tool_line(tc);
         let detail = if tool == "ExitPlanMode" { cut(input["plan"].as_str().unwrap_or("")) } else { ask_detail(tc) };
-        let ask = Ask { id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
-        if self.ask.is_some() {
-            self.ask_queue.push_back(ask);
-        } else {
-            self.ask = Some(ask);
-        }
+        let ask = Ask { form: None, id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
+        self.push_ask(ask);
     }
 
     /// Cómo están los ficheros que va a tocar (para poder deshacerlo).
@@ -1020,6 +1047,28 @@ mod tests {
         assert_eq!(a.todos.len(), 2);
         assert_eq!(a.todos[1].status, "in_progress");
         assert_eq!(a.ctx_pct.round() as u64, 50);
+    }
+
+    #[test]
+    fn preguntas_acp_con_permisos_automaticos() {
+        let mut a = state();
+        a.acp.mode = "bypassPermissions".into();
+        let req = |id: &str| json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{
+            "mode":"form","sessionId":"s","message":"¿Qué proyecto?",
+            "requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}
+        }});
+        a.handle_acp(&req("primera"));
+        a.handle_acp(&req("segunda"));
+        let ask = a.ask.take().unwrap();
+        assert_eq!(ask.title, "¿Qué proyecto?");
+        assert!(ask.form.is_some());
+        a.acp_answer(ask, AskAct::Allow);
+        let ask = a.ask.take().unwrap();
+        a.acp_answer(ask, AskAct::Deny);
+        assert!(a.ask.is_none());
+        assert_eq!(a.ask_queue.len(), 1);
+        a.acp_turn_end();
+        assert!(a.ask_queue.is_empty());
     }
 
     #[test]

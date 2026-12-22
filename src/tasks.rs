@@ -10,6 +10,12 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+/// Continuación de una orden que necesita ver el texto ya escrito.
+pub enum PendingRun {
+    File(u64, PathBuf, crate::run::RunKind),
+    Task(String, String),
+}
+
 pub enum OutMsg {
     Line(String),
     Done(Option<i32>),
@@ -226,6 +232,8 @@ fn formatter(path: &Path) -> Option<(String, Vec<String>)> {
     let p = path.to_string_lossy().into_owned();
     let pick = |tool: &str, args: Vec<String>| have(tool).then(|| (tool.to_string(), args));
     match ext.as_str() {
+        #[cfg(all(test, unix))]
+        "cidtest" => Some(("sh".into(), vec!["-c".into(), "tr a-z A-Z".into()])),
         "rs" => pick("rustfmt", vec!["--emit".into(), "stdout".into(), "--edition".into(), "2021".into()]),
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "m" | "java" | "proto" => pick("clang-format", vec![format!("--assume-filename={p}")]),
         "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "css" | "scss" | "less" | "html" | "vue" | "json" | "md" | "yaml" | "yml" | "graphql" => {
@@ -241,54 +249,112 @@ fn formatter(path: &Path) -> Option<(String, Vec<String>)> {
     }
 }
 
-/// Da formato a un texto; Err con el mensaje si la herramienta falla.
-pub fn format_text(path: &Path, text: &str) -> Option<Result<String, String>> {
-    let (tool, args) = formatter(path)?;
-    let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let mut child = match crate::sys::command(&tool).args(&args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-        Ok(c) => c,
-        Err(e) => return Some(Err(format!("{tool}: {e}"))),
-    };
-    let input = text.to_string();
-    let mut stdin = child.stdin.take()?;
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    // La salida se lee mientras se espera: si nadie la lee, con más de 64 KiB
-    // la herramienta se queda parada escribiendo y nunca termina.
-    let read_all = |pipe: Option<Box<dyn Read + Send>>| {
+type FormatResult = Result<String, String>;
+
+/// La petición pertenece a la pestaña. Reemplazarla o cerrar el documento
+/// cancela el proceso e invalida su canal de respuesta.
+pub struct FormatJob {
+    id: u64,
+    version: u64,
+    source: Option<PathBuf>,
+    root: PathBuf,
+    target: PathBuf,
+    disk: Option<std::time::SystemTime>,
+    tool: String,
+    args: Vec<String>,
+    pub save: bool,
+    save_as: bool,
+    pub close: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: Option<Receiver<FormatResult>>,
+}
+
+impl Drop for FormatJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    path.metadata().and_then(|m| m.modified()).ok()
+}
+
+impl FormatJob {
+    pub fn current(&self, d: &crate::doc::Doc, root: &Path) -> bool {
+        self.id == d.id && self.version == d.buf.version() && self.source == d.path && self.root == root
+    }
+
+    fn launch(&mut self, text: String, ctx: egui::Context) {
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        let (tool, args, path, cancel) = (self.tool.clone(), self.args.clone(), self.target.clone(), self.cancel.clone());
+        std::thread::spawn(move || {
+            let result = format_text(&path, text, tool, args, &cancel);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn format_text(path: &Path, input: String, tool: String, args: Vec<String>, cancel: &std::sync::atomic::AtomicBool) -> FormatResult {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut child = crate::procs::own_group(&mut crate::sys::command(&tool))
+        .args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("{tool}: {e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    // Leer mientras se escribe. Un tubo lleno no debe bloquear al formateador.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    fn read_all(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
-            }
-            buf
+            pipe.read_to_end(&mut buf)?;
+            Ok(buf)
         })
-    };
-    let stdout = read_all(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let stderr = read_all(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    // Que no se quede colgado.
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) if start.elapsed() > Duration::from_secs(8) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Some(Err(format!("{tool}: {}", tr("tardaba demasiado"))));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Some(Err(e.to_string())),
-        }
-    };
-    let _ = writer.join();
-    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
-    if status.success() && !stdout.is_empty() {
-        Some(Ok(String::from_utf8_lossy(&stdout).into_owned()))
-    } else {
-        let err = String::from_utf8_lossy(&stderr);
-        Some(Err(format!("{tool}: {}", err.lines().next().unwrap_or("error"))))
     }
+    let stdout = read_all(child.stdout.take().unwrap());
+    let stderr = read_all(child.stderr.take().unwrap());
+    let start = Instant::now();
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) || start.elapsed() > Duration::from_secs(8) {
+            crate::procs::kill_tree(&mut child);
+            let _ = child.wait();
+            return Err(format!("{tool}: {}", tr("tardaba demasiado")));
+        }
+        if writer.is_finished() && stdout.is_finished() && stderr.is_finished() {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                let output = stdout.join().map_err(|_| "Error de lectura")?.map_err(|e| e.to_string())?;
+                if !status.success() || output.is_empty() {
+                    let err = stderr.join().ok().and_then(Result::ok).unwrap_or_default();
+                    return Err(format!("{tool}: {}", String::from_utf8_lossy(&err).lines().next().unwrap_or("error")));
+                }
+                writer.join().map_err(|_| "Error de escritura")?.map_err(|e| e.to_string())?;
+                return String::from_utf8(output).map_err(|e| e.to_string());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn apply_format(doc: &mut crate::doc::Doc, new: &str) {
+    if doc.buf.text() == new {
+        return;
+    }
+    // Tomar las posiciones actuales, incluso si se movió el cursor durante la espera.
+    let positions = std::iter::once((doc.caret, doc.anchor)).chain(doc.extra.iter().copied())
+        .map(|(c, a)| (doc.buf.line_col(c), doc.buf.line_col(a))).collect::<Vec<_>>();
+    let (top, left) = (doc.top, doc.left);
+    doc.buf.break_group();
+    doc.replace_range(0, doc.buf.len_chars(), new);
+    doc.buf.break_group();
+    let pos = |(line, col): (usize, usize)| {
+        let line = line.min(doc.buf.len_lines() - 1);
+        doc.buf.line_start(line) + col.min(doc.buf.line_len(line))
+    };
+    let mut mapped = positions.into_iter().map(|(c, a)| (pos(c), pos(a)));
+    (doc.caret, doc.anchor) = mapped.next().unwrap();
+    doc.extra = mapped.collect();
+    (doc.top, doc.left) = (top, left);
+    doc.reveal = false;
 }
 
 impl App {
@@ -319,13 +385,26 @@ impl App {
             self.stop_task();
         }
         self.after_task = None;
+        self.pending_run = None;
         if self.settings.save_before_task {
+            let mut waiting = false;
             for i in 0..self.docs.len() {
-                if self.docs[i].buf.dirty() && self.docs[i].path.is_some() && !self.docs[i].temp {
-                    self.save_doc_pub(i);
+                if self.docs[i].buf.dirty() && self.docs[i].path.is_some() && !self.docs[i].temp && !self.save_for_command(i) {
+                    if self.docs[i].format.is_none() {
+                        return;
+                    }
+                    waiting = true;
                 }
             }
+            if waiting {
+                self.pending_run = Some(PendingRun::Task(title, cmd));
+                return;
+            }
         }
+        self.launch_task(title, cmd, ctx);
+    }
+
+    fn launch_task(&mut self, title: String, cmd: String, ctx: &egui::Context) {
         let root = self.root.clone();
         let (tx, rx) = channel();
         let child = crate::procs::own_group(&mut crate::fsutil::shell(&cmd))
@@ -417,6 +496,7 @@ impl App {
     }
 
     pub fn stop_task(&mut self) {
+        self.pending_run = None;
         if let Some(c) = &self.output.child {
             if let Some(ch) = c.lock().unwrap().as_mut() {
                 crate::procs::kill_tree(ch);
@@ -487,42 +567,265 @@ impl App {
         self.actions.push(Action::OpenAt(full, line.saturating_sub(1), col.saturating_sub(1)));
     }
 
-    /// Da formato al documento antes de guardarlo (si se ha pedido en Ajustes).
-    pub fn format_doc(&mut self, i: usize, quiet: bool) {
-        // El formateador lee la configuración del proyecto (y algunos cargan sus complementos).
-        if !self.trusted() {
-            return;
+    pub fn begin_format(&mut self, i: usize, target: &Path, save: bool, save_as: bool, close: bool) -> bool {
+        let Some(d) = self.docs.get(i) else { return false };
+        if d.is_media() || d.temp || d.office || !self.trusted() {
+            return false;
         }
-        let Some(doc) = self.docs.get_mut(i) else { return };
-        let Some(path) = doc.path.clone() else { return };
-        let text = doc.buf.text();
-        match format_text(&path, &text) {
-            None => {
-                if !quiet {
-                    self.say("No hay herramienta de formato para este fichero", true);
-                }
+        let Some((tool, args)) = formatter(target) else {
+            if !save {
+                self.say("No hay herramienta de formato para este fichero", true);
             }
-            Some(Err(e)) => self.say(e, true),
-            Some(Ok(new)) => {
-                if new != text {
-                    let (line, col) = doc.buf.line_col(doc.caret.min(doc.buf.len_chars()));
-                    let top = doc.top;
-                    let end = doc.buf.len_chars();
-                    doc.replace_range(0, end, &new);
-                    let line = line.min(doc.buf.len_lines() - 1);
-                    let pos = doc.buf.line_start(line) + col.min(doc.buf.line_len(line));
-                    doc.set_caret(pos, false);
-                    doc.top = top;
-                    doc.reveal = false;
+            return false;
+        };
+        let d = &mut self.docs[i];
+        d.format = Some(FormatJob {
+            id: d.id, version: d.buf.version(), source: d.path.clone(), root: self.root.clone(),
+            target: target.to_owned(), disk: modified(target), tool, args,
+            save, save_as, close, cancel: Default::default(), rx: None,
+        });
+        self.say("Dando formato… (Esc para cancelar)", false);
+        self.ctx.request_repaint();
+        true
+    }
+
+    pub fn format_tick(&mut self) {
+        // Limitar los procesos simultáneos también con «Guardar todo».
+        let mut running = self.docs.iter().filter(|d| d.format.as_ref().is_some_and(|j| j.rx.is_some())).count();
+        for i in (0..self.docs.len()).rev() {
+            let d = &mut self.docs[i];
+            let Some(mut job) = d.format.take() else { continue };
+            if self.settings.ask_trust && self.trust != Some(true) {
+                self.pending_run = None;
+                self.pending_exit = None;
+                self.say("Formato cancelado al cambiar la confianza de la carpeta", true);
+                continue;
+            }
+            if !job.current(d, &self.root) {
+                self.pending_run = None;
+                self.pending_exit = None;
+                self.say(if job.save { "El documento cambió. Vuelve a guardar para incluir los cambios." } else { "Formato descartado al cambiar el documento" }, true);
+                continue;
+            }
+            if job.rx.is_none() && running < 2 {
+                job.launch(d.buf.text(), self.ctx.clone());
+                running += 1;
+            }
+            let result = match job.rx.as_ref().map(|rx| rx.try_recv()) {
+                None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {
+                    d.format = Some(job);
+                    continue;
                 }
+                Some(Ok(r)) => r,
+                Some(Err(_)) => Err("El formateador se interrumpió".into()),
+            };
+            running -= 1;
+            if job.save && modified(&job.target) != job.disk {
+                self.pending_run = None;
+                self.pending_exit = None;
+                self.say("El destino cambió en el disco. No se ha guardado.", true);
+                continue;
+            }
+            if let Ok(ref text) = result {
+                apply_format(d, text);
+            }
+            if job.save {
+                if !self.commit_save(i, job.target.clone(), job.save_as, job.close) {
+                    self.pending_run = None;
+                    self.pending_exit = None;
+                } else if let Err(e) = result {
+                    self.say(format!("Guardado sin formato. {e}"), true);
+                }
+            } else if let Err(e) = result {
+                self.say(e, true);
+            } else {
+                self.say("Formato aplicado", false);
+            }
+        }
+        if self.docs.iter().any(|d| d.format.is_some()) {
+            self.ctx.request_repaint_after(Duration::from_millis(50));
+        } else if let Some(run) = self.pending_run.take() {
+            let ctx = self.ctx.clone();
+            match run {
+                PendingRun::File(id, path, kind) if self.doc().is_some_and(|d| d.id == id && d.path.as_ref() == Some(&path) && !d.buf.dirty()) => {
+                    self.run_file(kind, &ctx);
+                }
+                PendingRun::Task(title, cmd) if !self.docs.iter().any(|d| d.buf.dirty() && d.path.is_some() && !d.temp) => {
+                    self.launch_task(title, cmd, &ctx);
+                }
+                _ => self.say("Se canceló la ejecución al cambiar los documentos", true),
             }
         }
     }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn setup(tag: &str) -> (App, egui::Context, PathBuf) {
+        let root = std::env::temp_dir().join(format!("cid-fmt-{tag}-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, root.clone(), 1);
+        app.trust = Some(true);
+        app.settings.ask_trust = true;
+        app.settings.local_history = false;
+        app.settings.trim_on_save = false;
+        app.settings.format_on_save = true;
+        for id in 1..=3 {
+            let path = root.join(format!("d{id}.cidtest"));
+            std::fs::write(&path, "original").unwrap();
+            let mut d = crate::doc::Doc::open(id, &path, &app.syn).unwrap();
+            d.insert_text("nuevo ");
+            app.docs.push(d);
+        }
+        app.active = 0;
+        (app, ctx, root)
+    }
+
+    #[cfg(unix)]
+    fn drain(app: &mut App) {
+        let start = Instant::now();
+        while app.docs.iter().any(|d| d.format.is_some()) {
+            app.format_tick();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formato_lento_y_edicion_posterior() {
+        let (mut app, ctx, root) = setup("lento");
+        app.run(Action::SaveAndClose(1), &ctx);
+        app.docs[0].format.as_mut().unwrap().args = vec!["-c".into(), "sleep 5; tr a-z A-Z".into()];
+        let start = Instant::now();
+        app.format_tick();
+        app.run(Action::Activate(1), &ctx);
+        app.docs[1].insert_text("otra pestaña");
+        app.run(Action::Activate(0), &ctx);
+        app.docs[0].insert_text("último");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // Simular un resultado ya entregado cuando se consulta el canal.
+        while start.elapsed() < Duration::from_millis(5200) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drain(&mut app);
+        assert!(app.docs[0].buf.text().contains("último"));
+        assert!(app.docs[0].dirty());
+        assert_eq!(std::fs::read_to_string(root.join("d1.cidtest")).unwrap(), "original");
+        assert!(app.docs[1].buf.text().contains("otra pestaña"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formato_y_guardado_respetan_la_pestana() {
+        let (mut app, ctx, root) = setup("pestana");
+        let copy = root.join("copia.cidtest");
+        app.run(Action::SaveAsPath(1, copy.clone(), false), &ctx);
+        app.run(Action::Activate(1), &ctx);
+        app.run(Action::SaveAll, &ctx);
+        app.format_tick();
+        assert_eq!(app.docs.iter().filter(|d| d.format.as_ref().is_some_and(|j| j.rx.is_some())).count(), 2);
+        drain(&mut app);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.docs[0].path.as_ref(), Some(&copy));
+        assert_eq!(std::fs::read_to_string(root.join("d1.cidtest")).unwrap(), "original");
+        assert!(app.docs.iter().all(|d| !d.dirty() && d.buf.text() == "NUEVO ORIGINAL"));
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "NUEVO ORIGINAL");
+        app.docs[1].insert_text("otra");
+        app.run(Action::SaveAndClose(2), &ctx);
+        assert_eq!(app.docs.len(), 3);
+        drain(&mut app);
+        assert_eq!(app.docs.len(), 2);
+        assert!(app.docs.iter().all(|d| d.id != 2));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formato_conserva_seleccion_y_deshacer() {
+        let (mut app, ctx, root) = setup("manual");
+        app.docs[0].caret = 5;
+        app.docs[0].anchor = 1;
+        app.docs[0].top = 12.5;
+        app.docs[0].left = 3.0;
+        app.run(Action::FormatDoc, &ctx);
+        drain(&mut app);
+        let d = &mut app.docs[0];
+        assert_eq!((d.caret, d.anchor, d.top, d.left), (5, 1, 12.5, 3.0));
+        assert_eq!(d.buf.text(), "NUEVO ORIGINAL");
+        d.undo();
+        assert_eq!(d.buf.text(), "nuevo original");
+        assert_eq!(std::fs::read_to_string(root.join("d1.cidtest")).unwrap(), "original");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formato_fallido_cancelado_y_destino_modificado() {
+        let (mut app, ctx, root) = setup("error");
+        let path = root.join("d1.cidtest");
+        app.trust = Some(false);
+        app.run(Action::FormatDoc, &ctx);
+        assert!(app.docs[0].format.is_none());
+        app.trust = Some(true);
+        app.run(Action::Save, &ctx);
+        app.docs[0].format.as_mut().unwrap().args = vec!["-c".into(), "sleep 5; cat".into()];
+        app.format_tick();
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        ctx.run_ui(input, |_| app.handle_keys(&ctx)).textures_delta.clear();
+        assert!(app.docs[0].format.is_none() && app.docs[0].dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        app.run(Action::SaveAndClose(1), &ctx);
+        std::fs::remove_file(&path).unwrap();
+        drain(&mut app);
+        assert!(!path.exists() && app.docs[0].dirty());
+        app.run(Action::Save, &ctx);
+        app.docs[0].format.as_mut().unwrap().args = vec!["-c".into(), "echo fallo >&2; exit 1".into()];
+        drain(&mut app);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "nuevo original");
+        assert!(app.note_bad && app.note.contains("fallo"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guardar_todo_espera_antes_de_cerrar() {
+        let (mut app, ctx, root) = setup("cerrar");
+        app.run(Action::SaveAllAndCloseWindow, &ctx);
+        assert!(app.pending_exit.is_some() && app.out.is_empty());
+        drain(&mut app);
+        app.finish_pending_exit(&ctx);
+        assert!(matches!(app.out.as_slice(), [crate::app::HostReq::Close]) && app.docs.iter().all(|d| !d.dirty()));
+        for i in 1..=3 {
+            assert_eq!(std::fs::read_to_string(root.join(format!("d{i}.cidtest"))).unwrap(), "NUEVO ORIGINAL");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tarea_lee_el_resultado_del_formateador() {
+        let (mut app, ctx, root) = setup("tarea");
+        app.settings.save_before_task = true;
+        app.run_task("prueba".into(), "cat d1.cidtest > resultado".into(), &ctx);
+        assert!(app.pending_run.is_some() && !app.output.running);
+        drain(&mut app);
+        let start = Instant::now();
+        while app.output.running {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            app.output_tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(root.join("resultado")).unwrap(), "NUEVO ORIGINAL");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn refs() {

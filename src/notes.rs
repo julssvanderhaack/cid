@@ -362,23 +362,27 @@ fn md_table(rows: &[Vec<String>]) -> String {
 }
 
 /// Las tablas de un trozo de HTML (lo que copia el navegador o una hoja de cálculo).
-pub fn html_tables(html: &str) -> Option<String> {
+pub fn html_tables(html: &str, plain: &str) -> Option<String> {
     let table = Regex::new(r"(?is)<table\b.*?</table>").unwrap();
     let tr_ = Regex::new(r"(?is)<tr\b[^>]*>(.*?)</tr>").unwrap();
     let td = Regex::new(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>").unwrap();
     let mut out = Vec::new();
+    let mut lines = Vec::new();
     for t in table.find_iter(html) {
         let rows: Vec<Vec<String>> = tr_.captures_iter(t.as_str()).map(|r| td.captures_iter(&r[1]).map(|c| cell(&c[1])).collect::<Vec<_>>()).filter(|r| !r.is_empty()).collect();
         if !rows.is_empty() {
+            if plain.contains('\n') {
+                lines.extend(rows.iter().map(|r| r.join("\t").replace("\\|", "|")));
+            }
             out.push(md_table(&rows));
         }
     }
-    (!out.is_empty()).then(|| out.join("\n"))
+    (!out.is_empty() && crate::cliphist::covers_lines(plain, &lines.join("\n"))).then(|| out.join("\n"))
 }
 
 /// Texto con tabuladores en varias líneas (de una hoja de cálculo) → tabla.
 pub fn tsv_table(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.trim_end_matches(['\n', '\r']).lines().collect();
+    let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 2 || !lines.iter().all(|l| l.contains('\t')) {
         return None;
     }
@@ -414,7 +418,7 @@ pub fn clip(mime: &str) -> Option<Vec<u8>> {
 impl App {
     /// Si el documento activo admite el pegado «rico» (notas y Markdown con ruta).
     pub fn rich_paste_doc(&self) -> bool {
-        self.doc().is_some_and(|d| d.path.is_some() && d.remote.is_none() && !d.is_media() && matches!(self.syntax_name(d).as_str(), "Markdown" | "MultiMarkdown"))
+        self.doc().is_some_and(|d| d.path.is_some() && d.remote.is_none() && !d.multi() && !d.is_media() && matches!(self.syntax_name(d).as_str(), "Markdown" | "MultiMarkdown"))
     }
 
     /// Pegar en una nota. `text` es lo que trae egui (None si solo hay una imagen).
@@ -424,7 +428,7 @@ impl App {
         let has_text = types.iter().any(|t| t.starts_with("text/plain") || t == "UTF8_STRING" || t == "STRING");
         // Una imagen: se guarda junto a la nota.
         if let Some(mime) = types.iter().find(|t| t.starts_with("image/")).cloned() {
-            if text.is_none() || !types.iter().any(|t| t == "text/html") || clip("text/html").is_some_and(|h| String::from_utf8_lossy(&h).to_lowercase().contains("<img")) || !has_text {
+            if !text.is_some_and(|t| t.contains('\n')) && (text.is_none() || !types.iter().any(|t| t == "text/html") || clip("text/html").is_some_and(|h| String::from_utf8_lossy(&h).to_lowercase().contains("<img")) || !has_text) {
                 if let Some(bytes) = clip(&mime) {
                     let ext = match mime.as_str() {
                         "image/jpeg" | "image/jpg" => "jpg",
@@ -456,11 +460,11 @@ impl App {
         // Una tabla.
         if types.iter().any(|t| t == "text/html") {
             if let Some(html) = clip("text/html").map(|h| String::from_utf8_lossy(&h).into_owned()) {
-                if let Some(md) = html_tables(&html) {
+                if let Some(md) = html_tables(&html, text) {
                     self.edit(|d| d.insert_text(&format!("\n{md}\n")));
                     return true;
                 }
-                if let Some((label, url)) = html_link(&html) {
+                if let Some((label, url)) = html_link(&html).filter(|_| !text.contains('\n')) {
                     let label = if label.is_empty() { url.clone() } else { label };
                     self.edit(|d| d.insert_text(&format!("[{label}]({url})")));
                     return true;
@@ -472,7 +476,7 @@ impl App {
             return true;
         }
         // Una dirección: enlace (con lo elegido como texto, si hay).
-        if is_url(text) {
+        if !text.contains('\n') && is_url(text) {
             let url = text.trim().to_string();
             let sel = self.doc().and_then(|d| d.selected_text()).filter(|s| !s.contains('\n') && !s.trim().is_empty());
             let md = match sel {
@@ -547,15 +551,17 @@ impl App {
     }
 
     /// Guarda una nota abierta (si tiene cambios).
-    pub fn save_note_doc(&mut self, i: usize) {
+    pub fn save_note_doc(&mut self, i: usize) -> bool {
         if let Some(nv) = self.docs.get_mut(i).and_then(|d| d.note.as_mut()) {
             if nv.dirty {
                 if let Err(e) = nv.save() {
                     self.say(format!("{} {e}", tr("No se pudo guardar la nota:")), true);
+                    return false;
                 }
                 self.notes.last_scan = None;
             }
         }
+        true
     }
 
     /// Una orden para la nota activa (del menú, de un diálogo...).
@@ -653,7 +659,10 @@ impl App {
         // Las notas abiertas de la carpeta se guardan y se cierran.
         let inside: Vec<usize> = self.docs.iter().enumerate().filter(|(_, d)| d.path.as_ref().is_some_and(|x| x.starts_with(&p))).map(|(i, _)| i).collect();
         for &i in &inside {
-            self.save_note_doc(i);
+            if !self.save_note_doc(i) || self.docs[i].dirty() {
+                self.say("Quedan cambios sin guardar en la carpeta", true);
+                return;
+            }
         }
         for i in inside.into_iter().rev() {
             self.close_doc_pub(i);
@@ -674,7 +683,9 @@ impl App {
             return;
         }
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(p.as_path())) {
-            self.save_note_doc(i);
+            if !self.save_note_doc(i) {
+                return;
+            }
         }
         let to = to_dir.join(p.file_name().unwrap_or_default());
         if to.exists() {
@@ -1052,7 +1063,8 @@ mod tests {
     #[test]
     fn paste_conversions() {
         let html = "<meta charset='utf-8'><table><tr><th>A</th><th>B|x</th></tr><tr><td><b>1</b></td><td>dos&nbsp;y</td></tr></table>";
-        assert_eq!(html_tables(html).unwrap(), "| A | B\\|x |\n| --- | --- |\n| 1 | dos y |\n");
+        assert!(html_tables(html, "inicio\nA\tB|x\n1\tdos y").is_none());
+        assert_eq!(html_tables(html, "A\tB|x\n1\tdos y").unwrap(), "| A | B\\|x |\n| --- | --- |\n| 1 | dos y |\n");
         assert_eq!(tsv_table("a\tb\n1\t2\n").unwrap(), "| a | b |\n| --- | --- |\n| 1 | 2 |\n");
         assert!(tsv_table("solo una línea\tx").is_none());
         assert!(is_url("https://x.org/a?b=1") && !is_url("hola https://x.org"));

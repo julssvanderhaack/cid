@@ -193,10 +193,12 @@ impl TermPane {
 
         // El ratón: seleccionar arrastrando, y la rueda por el historial.
         if let Some(p) = resp.interact_pointer_pos() {
-            if resp.drag_started() {
-                let (pt, side) = cell_at(p, offset);
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                let (pt, side) = cell_at(origin, offset);
                 term.selection = Some(Selection::new(SelectionType::Simple, pt, side));
-            } else if resp.dragged() {
+            }
+            if resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary) {
                 let (pt, side) = cell_at(p, offset);
                 if let Some(sel) = term.selection.as_mut() {
                     sel.update(pt, side);
@@ -267,16 +269,15 @@ impl TermPane {
                         out.extend_from_slice(s.as_bytes());
                     }
                     egui::Event::Paste(s) => {
-                        let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
-                        if bracketed {
-                            out.extend_from_slice(b"\x1b[200~");
-                        }
-                        // Sin ESC ni Ctrl+C dentro (como Alacritty): un texto con
-                        // «ESC[201~» cerraría el pegado y lo demás se ejecutaría.
-                        let s = if bracketed { s.replace(['\x1b', '\x03'], "") } else { s.clone() };
-                        out.extend_from_slice(s.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
-                        if bracketed {
-                            out.extend_from_slice(b"\x1b[201~");
+                        paste_bytes(&mut out, &s, mode.contains(TermMode::BRACKETED_PASTE));
+                    }
+                    egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift && !modifiers.alt => {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    }
+                    egui::Event::Key { key: Key::C, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift && !modifiers.alt => {
+                        if let Some(text) = term.selection_to_string().filter(|s| !s.is_empty()) {
+                            ui.ctx().copy_text(text);
+                            term.selection = None;
                         }
                     }
                     egui::Event::Copy => match term.selection_to_string() {
@@ -434,15 +435,8 @@ impl TermPane {
             }
             if ui.button(crate::i18n::tr("Pegar")).clicked() {
                 if let Some(s) = crate::sys::clip_text() {
-                    let mut bytes: Vec<u8> = Vec::new();
-                    if bracketed {
-                        bytes.extend_from_slice(b"\x1b[200~");
-                    }
-                    let s = if bracketed { s.replace(['\x1b', '\x03'], "") } else { s };
-                    bytes.extend_from_slice(s.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
-                    if bracketed {
-                        bytes.extend_from_slice(b"\x1b[201~");
-                    }
+                    let mut bytes = Vec::new();
+                    paste_bytes(&mut bytes, &s, bracketed);
                     self.write(bytes);
                 }
                 ui.close();
@@ -471,6 +465,20 @@ fn indexed(i: u8, t: &Theme) -> Color32 {
             let v = 8 + (i - 232) * 10;
             Color32::from_rgb(v, v, v)
         }
+    }
+}
+
+/// En modo delimitado se envía texto con LF, sin simular Intro en cada línea.
+/// Sin delimitadores el terminal necesita CR, como al pulsar Intro.
+fn paste_bytes(out: &mut Vec<u8>, text: &str, bracketed: bool) {
+    let text = crate::cliphist::line_endings(text);
+    if bracketed {
+        out.extend_from_slice(b"\x1b[200~");
+        // ESC y Ctrl+C no pueden interrumpir el bloque pegado.
+        out.extend(text.bytes().filter(|&b| b != 0x1b && b != 3));
+        out.extend_from_slice(b"\x1b[201~");
+    } else {
+        out.extend(text.bytes().map(|b| if b == b'\n' { b'\r' } else { b }));
     }
 }
 
@@ -562,4 +570,17 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec<u8>> 
         }
         _ => return None,
     })
+}
+
+#[test]
+fn pegar_bloque_en_terminal() {
+    let mut out = Vec::new();
+    paste_bytes(&mut out, "uno\r\n\r\ndos\rtres\n", true);
+    assert_eq!(out, b"\x1b[200~uno\n\ndos\ntres\n\x1b[201~");
+    out.clear();
+    paste_bytes(&mut out, "uno\r\n\r\ndos\rtres\n", false);
+    assert_eq!(out, b"uno\r\rdos\rtres\r");
+    out.clear();
+    paste_bytes(&mut out, "abc\x1b[201~\x03\nfin", true);
+    assert_eq!(out, b"\x1b[200~abc[201~\nfin\x1b[201~");
 }

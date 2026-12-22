@@ -56,7 +56,7 @@ jobs:
           esac
           mkdir -p "dist/$name"
           cp "target/release/$bin" README.md LICENSE "dist/$name/" 2>/dev/null || cp "target/release/$bin" README.md "dist/$name/"
-          if [ "$RUNNER_OS" = Linux ]; then cp packaging/install.sh packaging/cid.desktop packaging/cid.svg "dist/$name/"; fi
+          if [ "$RUNNER_OS" = Linux ]; then cp packaging/install.sh packaging/cid.desktop packaging/cid.png "dist/$name/"; fi
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v4

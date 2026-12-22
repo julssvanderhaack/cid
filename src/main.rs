@@ -198,10 +198,12 @@ fn after_frame(app: &mut app::App, ctx: &egui::Context) {
     app.hunk_view_ui(ctx);
     app.gitline_tick(ctx);
     app.output_tick();
+    app.format_tick();
     app.files_tick(ctx);
     app.agent_tick();
     app.agent_diff_tick(ctx);
     app.remote_tick();
+    app.finish_pending_exit(ctx);
     app.spell_tick(ctx);
     app.print_tick();
     app.debug_tick();
@@ -570,6 +572,23 @@ fn from_terminal() -> bool {
     std::io::stdin().is_terminal() || std::io::stdout().is_terminal() || std::io::stderr().is_terminal()
 }
 
+/// La ayuda de `cid --help`.
+const HELP: &str = "\
+Cid Text Editor: un editor de código ligero en Rust.
+
+Uso:
+  cid [opciones] [carpeta o fichero…]
+
+Abre la carpeta como proyecto (o la actual) y el fichero, si es un fichero.
+Si ya hay un Cid abierto, lo abre en él.
+
+Opciones:
+  --new       arrancar una instancia aparte
+  --version   decir la versión y salir
+  --help      esta ayuda
+  --          lo que sigue es un nombre, aunque empiece por guion
+";
+
 fn main() -> eframe::Result {
     // Lo que hace Cid después de medir la cobertura (sin abrir ventana).
     let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
@@ -579,6 +598,20 @@ fn main() -> eframe::Result {
     // Las herramientas de PDF para los agentes de IA (servidor MCP, sin ventana).
     if raw.first().is_some_and(|a| a == "--mcp-pdf") {
         std::process::exit(pdfmcp::run(&raw[1..]));
+    }
+    // La versión y la ayuda, antes que abrir ningún fichero.
+    if let Some(a) = raw.first() {
+        match a.as_str() {
+            "--version" | "-V" => {
+                println!("{} {}", app::APP_NAME, env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--help" | "-h" => {
+                print!("{}", HELP);
+                std::process::exit(0);
+            }
+            _ => {}
+        }
     }
     // Un solo Cid (si se compila con la característica `una-instancia`).
     let (new, args) = cli(std::env::args_os().skip(1));

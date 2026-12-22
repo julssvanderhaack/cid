@@ -548,6 +548,7 @@ impl AgentState {
                 let questions: Vec<Question> = qs
                     .iter()
                     .map(|q| Question {
+                        draft: String::new(),
                         text: q["question"].as_str().unwrap_or("").to_string(),
                         options: q["options"].as_array().into_iter().flatten().map(|o| (o["label"].as_str().unwrap_or("").to_string(), o["description"].as_str().unwrap_or("").to_string())).collect(),
                         answer: None,
@@ -557,7 +558,7 @@ impl AgentState {
                 for m in &mut self.msgs {
                     m.streaming = false;
                 }
-                let ask = Ask { id: v["id"].to_string(), tool: "AskUserQuestion".into(), title: String::new(), detail: String::new(), input: json!({"codex": "input", "ids": ids}), reviewed: false, suggestions: Value::Null, questions };
+                let ask = Ask { form: None, id: v["id"].to_string(), tool: "AskUserQuestion".into(), title: String::new(), detail: String::new(), input: json!({"codex": "input", "ids": ids}), reviewed: false, suggestions: Value::Null, questions };
                 self.push_ask(ask);
                 return;
             }
@@ -572,16 +573,8 @@ impl AgentState {
             m.streaming = false;
         }
         let tool = if input["codex"] == "file" { kind_label("edit") } else if input["codex"] == "command" { kind_label("execute") } else { title.clone() };
-        let ask = Ask { id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
+        let ask = Ask { form: None, id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
         self.push_ask(ask);
-    }
-
-    fn push_ask(&mut self, ask: Ask) {
-        if self.ask.is_some() {
-            self.ask_queue.push_back(ask);
-        } else {
-            self.ask = Some(ask);
-        }
     }
 
     /// Lo que cuenta mientras trabaja.

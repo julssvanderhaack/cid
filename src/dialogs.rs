@@ -59,7 +59,7 @@ impl Menu {
 pub enum FileMode {
     OpenFile,
     OpenFolder,
-    SaveAs,
+    SaveAs { doc: u64, close: bool },
     /// Una imagen para meter en la nota.
     Image,
     /// La imagen de la firma, para ponerla en un PDF.
@@ -79,7 +79,7 @@ pub enum FileMode {
 impl FileMode {
     /// Se elige un nombre nuevo (guardar o exportar), no un fichero que ya está.
     pub fn saves(self) -> bool {
-        matches!(self, FileMode::SaveAs | FileMode::Export(_) | FileMode::PdfSave(_))
+        matches!(self, FileMode::SaveAs { .. } | FileMode::Export(_) | FileMode::PdfSave(_))
     }
 }
 
@@ -649,6 +649,19 @@ impl App {
                             }
                         }
                         y += row_h + 6.0;
+                        label(ui, y, "Posición de los botones de la ventana");
+                        let mut x = x_ctl;
+                        for (code, name) in [("left", "Izquierda"), ("right", "Derecha"), ("hidden", "Ocultos")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = crate::winbtn::Position::from_key(&self.settings.window_buttons_position)
+                                == crate::winbtn::Position::from_key(code);
+                            if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("winbtn-position", code)), name, &lk, true, on).clicked() && !on {
+                                self.settings.window_buttons_position = code.to_string();
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                        y += row_h;
                         label(ui, y, "Botones de arriba");
                         let mut x = x_ctl;
                         for (code, name) in [("icon", "Solo icono"), ("text", "Solo texto"), ("both", "Icono y texto")] {
@@ -668,6 +681,33 @@ impl App {
                             let on = self.settings.logo_style == code || (code == "both" && !matches!(self.settings.logo_style.as_str(), "icon" | "text"));
                             if button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), id.with(("logostyle", code)), name, &lk, true, on).clicked() && !on {
                                 self.settings.logo_style = code.to_string();
+                                changed = true;
+                            }
+                            x += w + 10.0;
+                        }
+                        y += row_h;
+                        label(ui, y, "Posición del menú de Cid");
+                        let mut x = x_ctl;
+                        for (code, name) in [("left", "Izquierda"), ("right", "Derecha")] {
+                            let w = text_w(ui.painter(), &tr(name), ui_bold(s)) + 30.0;
+                            let on = if code == "left" {
+                                self.settings.cid_menu_position != "right"
+                            } else {
+                                self.settings.cid_menu_position == code
+                            };
+                            if button(
+                                ui,
+                                Rect::from_min_size(pos2(x, y), vec2(w, bh)),
+                                id.with(("cid-menu-position", code)),
+                                name,
+                                &lk,
+                                true,
+                                on,
+                            )
+                            .clicked()
+                                && !on
+                            {
+                                self.settings.cid_menu_position = code.to_string();
                                 changed = true;
                             }
                             x += w + 10.0;
@@ -1387,8 +1427,10 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Redondez de las esquinas", "Redondez de las esquinas"),
     (0, "Idioma", "Idioma"),
     (0, "Botones de la ventana", "Botones de la ventana"),
+    (0, "Posición de los botones de la ventana", "Posición de los botones de la ventana"),
     (0, "Botones de arriba", "Botones de arriba"),
     (0, "Logo de Cid", "Logo de Cid"),
+    (0, "Posición del menú de Cid", "Posición del menú de Cid"),
     (0, "Colores de las pestañas", "Colores de las pestañas"),
     (0, "Pantalla completa (F11)", "Pantalla completa (F11)"),
     (0, "Pantalla completa (F11)", "Con la barra del agente de IA"),

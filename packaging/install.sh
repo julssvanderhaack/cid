@@ -8,10 +8,10 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 bin="$HOME/.local/bin"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
 
 if [ "$1" = "--remove" ]; then
-    rm -f "$bin/cid" "$apps/cid.desktop" "$icons/cid.svg"
+    rm -f "$bin/cid" "$apps/cid.desktop" "$icons/scalable/apps/cid.svg" "$icons/512x512/apps/cid.png"
     command -v update-desktop-database >/dev/null && update-desktop-database "$apps" || true
     echo "Cid desinstalado."
     exit 0
@@ -27,12 +27,13 @@ else
     exit 1
 fi
 
-mkdir -p "$bin" "$apps" "$icons"
+mkdir -p "$bin" "$apps" "$icons/512x512/apps"
 install -m 755 "$src" "$bin/cid"
-install -m 644 "$here/cid.svg" "$icons/cid.svg"
+install -m 644 "$here/cid.png" "$icons/512x512/apps/cid.png"
+rm -f "$icons/scalable/apps/cid.svg"
 install -m 644 "$here/cid.desktop" "$apps/cid.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps" || true
-command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "${icons%/scalable/apps}" 2>/dev/null || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$icons" 2>/dev/null || true
 echo "Cid instalado en $bin/cid (y en el menú de aplicaciones)."
 
 if [ "$1" = "--default" ]; then

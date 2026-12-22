@@ -40,14 +40,50 @@ pub struct RemoteConn {
 pub struct RemoteFile {
     pub conn: RemoteConn,
     pub path: String,
+    #[serde(default)]
+    pub unsynced: bool,
+}
+
+pub struct Upload {
+    result: Receiver<Result<String, String>>,
+    pub close_after: bool,
+}
+
+// Una cola por destino, compartida por todas las ventanas. El cerrojo solo
+// protege la cola, nunca se mantiene mientras se espera a SSH.
+type Job = Box<dyn FnOnce() + Send>;
+type Destination = (String, u16, String);
+fn enqueue(key: Destination, job: Job) {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::{LazyLock, Mutex};
+    static QUEUES: LazyLock<Mutex<HashMap<Destination, VecDeque<Job>>>> = LazyLock::new(Default::default);
+    let mut queues = QUEUES.lock().unwrap();
+    if let Some(queue) = queues.get_mut(&key) {
+        queue.push_back(job);
+        return;
+    }
+    queues.insert(key.clone(), VecDeque::new());
+    drop(queues);
+    std::thread::spawn(move || {
+        let mut current = job;
+        loop {
+            current();
+            let mut queues = QUEUES.lock().unwrap();
+            match queues.get_mut(&key).and_then(VecDeque::pop_front) {
+                Some(next) => current = next,
+                None => {
+                    queues.remove(&key);
+                    break;
+                }
+            }
+        }
+    });
 }
 
 enum RMsg {
     List(RemoteConn, String, Result<Vec<(String, bool, u64)>, String>),
     /// La suma (`cksum`) y el contenido.
     Opened(RemoteConn, String, Result<(String, Vec<u8>), String>),
-    /// Subido; con la suma de lo que ha quedado allí.
-    Saved(RemoteConn, String, Result<String, String>),
     /// Ha cambiado allí: la suma nueva y el contenido.
     Changed(RemoteConn, String, String, Vec<u8>),
     /// La suma de uno que no se conocía (traído de la sesión) y no ha cambiado.
@@ -342,13 +378,26 @@ impl App {
 
     /// Tras guardar la copia local de un fichero remoto: subirla.
     pub fn remote_upload(&mut self, i: usize) {
-        let Some(d) = self.docs.get(i) else { return };
-        let (Some(rf), Some(local)) = (d.remote.clone(), d.path.clone()) else { return };
-        let Ok(bytes) = std::fs::read(&local) else { return };
-        self.remote.uploaded.insert(sum_key(&rf.conn, &rf.path), std::time::Instant::now());
+        let Some(d) = self.docs.get_mut(i) else { return };
+        let (Some(rf), Some(local)) = (d.remote.as_mut(), d.path.as_ref()) else { return };
+        rf.unsynced = true;
+        // Solo la última versión puede confirmar el guardado.
+        d.upload = None;
+        self.session_saved.clear();
+        let bytes = match std::fs::read(local) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.say(format!("{}: {e}", tr("No se pudo subir")), true);
+                return;
+            }
+        };
+        let rf = rf.clone();
+        let key = sum_key(&rf.conn, &rf.path);
+        self.remote.uploaded.insert(key.clone(), std::time::Instant::now());
         let (tx, rx) = channel();
+        d.upload = Some(Upload { result: rx, close_after: false });
         let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        enqueue((rf.conn.host.clone(), rf.conn.port, rf.path.clone()), Box::new(move || {
             let q = quote(&rf.path);
             // Primero a un temporal allí, comprobado que ha llegado entero, y
             // luego copiado encima (así se queda con sus permisos y su dueño).
@@ -359,10 +408,44 @@ impl App {
                 "t=$(mktemp) || exit 1; if cat > \"$t\" && [ \"$(wc -c < \"$t\" | tr -d ' ')\" = {n} ] && cat \"$t\" > {q}; then rm -f \"$t\"; cksum {q}; else rm -f \"$t\"; echo 'no ha llegado entero' >&2; exit 1; fi"
             );
             let r = rf.conn.run(&cmd, Some(&bytes)).map(|o| String::from_utf8_lossy(&o).split_whitespace().next().unwrap_or("").to_string());
-            let _ = tx.send(RMsg::Saved(rf.conn, rf.path, r));
+            let _ = tx.send(r);
             ctx.request_repaint();
-        });
-        self.remote.rx.push(rx);
+        }));
+        self.say(format!("Subiendo a {key}…"), false);
+    }
+
+    fn finish_uploads(&mut self) {
+        for i in (0..self.docs.len()).rev() {
+            let d = &mut self.docs[i];
+            let Some(upload) = &d.upload else { continue };
+            let close = upload.close_after;
+            let result = match upload.result.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                Err(_) => Err("Se interrumpió la subida".into()),
+            };
+            d.upload = None;
+            let Some(rf) = d.remote.as_mut() else { continue };
+            let key = sum_key(&rf.conn, &rf.path);
+            rf.unsynced = result.is_err();
+            self.session_saved.clear();
+            match result {
+                Ok(sum) => {
+                    self.remote.sums.insert(key.clone(), sum);
+                    self.say(format!("{} {key}", tr("Subido a")), false);
+                    if close && !self.docs[i].dirty() {
+                        self.close_doc_pub(i);
+                    }
+                }
+                Err(e) => self.say(format!("{} {key}: {e}", tr("No se pudo subir")), true),
+            }
+        }
+    }
+
+    fn has_unsynced(&self, conn: &RemoteConn, path: &str) -> bool {
+        self.docs.iter().filter_map(|d| d.remote.as_ref()).any(|r| {
+            r.unsynced && r.conn.host == conn.host && r.conn.port == conn.port && r.path == path
+        })
     }
 
     /// Cada poco, si algún fichero remoto abierto ha cambiado allí.
@@ -373,7 +456,7 @@ impl App {
         let files: Vec<(RemoteConn, String, Option<String>)> = self
             .docs
             .iter()
-            .filter_map(|d| d.remote.as_ref())
+            .filter_map(|d| d.remote.as_ref().filter(|r| !r.unsynced))
             .map(|rf| (rf.conn.clone(), rf.path.clone(), self.remote.sums.get(&sum_key(&rf.conn, &rf.path)).cloned()))
             .collect();
         self.remote.last_poll = Some(std::time::Instant::now());
@@ -407,6 +490,7 @@ impl App {
     }
 
     pub fn remote_tick(&mut self) {
+        self.finish_uploads();
         self.remote_poll();
         let mut msgs = Vec::new();
         self.remote.rx.retain(|rx| loop {
@@ -448,6 +532,10 @@ impl App {
                 }
                 RMsg::List(conn, _, Err(e)) => self.say(format!("{}: {e}", conn.label()), true),
                 RMsg::Opened(conn, path, Ok((sum, bytes))) => {
+                    if self.has_unsynced(&conn, &path) {
+                        self.say("Quedan cambios sin subir", true);
+                        continue;
+                    }
                     self.remote.sums.insert(sum_key(&conn, &path), sum);
                     let local = cache_path(&conn, &path);
                     if let Some(p) = local.parent() {
@@ -459,22 +547,17 @@ impl App {
                     }
                     self.open_path(&local);
                     if let Some(d) = self.docs.iter_mut().find(|d| d.path.as_deref() == Some(local.as_path())) {
-                        d.remote = Some(RemoteFile { conn: conn.clone(), path: path.clone() });
+                        d.remote = Some(RemoteFile { conn: conn.clone(), path: path.clone(), unsynced: false });
                         d.name = format!("{} ({})", d.name, conn.label());
                     }
                     self.say(format!("{} {}:{path}", tr("Abierto"), conn.label()), false);
                 }
                 RMsg::Opened(conn, path, Err(e)) => self.say(format!("{}:{path}: {e}", conn.label()), true),
-                RMsg::Saved(conn, path, Ok(sum)) => {
-                    self.remote.sums.insert(sum_key(&conn, &path), sum);
-                    self.say(format!("{} {}", tr("Subido a"), sum_key(&conn, &path)), false);
-                }
-                RMsg::Saved(conn, path, Err(e)) => self.say(format!("{} {}: {e}", tr("No se pudo subir"), sum_key(&conn, &path)), true),
                 RMsg::Changed(conn, path, sum, bytes) => {
                     // Si se ha subido después de empezar a mirar, lo leído es
                     // viejo o está a medias: no se toca la copia de aquí.
                     let key = sum_key(&conn, &path);
-                    if self.remote.uploaded.get(&key).is_some_and(|up| self.remote.last_poll.is_none_or(|p| *up >= p)) {
+                    if self.has_unsynced(&conn, &path) || self.remote.uploaded.get(&key).is_some_and(|up| self.remote.last_poll.is_none_or(|p| *up >= p)) {
                         continue;
                     }
                     // Se escribe en la copia de aquí; el vigilante de los
@@ -591,6 +674,51 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_upload_can_close_a_clean_tab() {
+        let root = std::env::temp_dir().join(format!("cid-upload-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = App::new_window(&egui::Context::default(), root.clone(), 1);
+        let mut d = crate::doc::Doc::untitled(1, 1, &app.syn);
+        d.remote = Some(RemoteFile { conn: Default::default(), path: "/a".into(), unsynced: true });
+        app.docs = vec![d];
+        let finish = |app: &mut App, result| {
+            let (tx, rx) = channel();
+            tx.send(result).unwrap();
+            app.docs[0].upload = Some(Upload { result: rx, close_after: true });
+            app.finish_uploads();
+        };
+        finish(&mut app, Err("sin conexión".into()));
+        assert!(app.docs[0].needs_explicit_save());
+        app.docs[0].insert_text("edición posterior");
+        finish(&mut app, Ok("1".into()));
+        assert!(app.docs[0].dirty() && !app.docs[0].needs_explicit_save());
+        app.docs[0].buf.mark_saved();
+        finish(&mut app, Ok("2".into()));
+        assert!(app.docs.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uploads_are_ordered_per_destination() {
+        let key = ("test".to_string(), 22, "/a".to_string());
+        let (release, wait) = channel();
+        let (tx, rx) = channel();
+        let first = tx.clone();
+        enqueue(key.clone(), Box::new(move || {
+            wait.recv().unwrap();
+            first.send(1).unwrap();
+        }));
+        enqueue(key, Box::new(move || tx.send(2).unwrap()));
+        let (other, done) = channel();
+        enqueue(("test".into(), 22, "/b".into()), Box::new(move || other.send(()).unwrap()));
+        done.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(rx.try_recv().is_err());
+        release.send(()).unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), 1);
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), 2);
+    }
 
     #[test]
     fn ssh_options() {

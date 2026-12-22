@@ -162,7 +162,7 @@ impl App {
             FileMode::OpenFile => "Abrir archivo",
             FileMode::AgentAttach => "Adjuntar a la conversación (Ctrl+clic para varios)",
             FileMode::OpenFolder => "Abrir carpeta",
-            FileMode::SaveAs => "Guardar como",
+            FileMode::SaveAs { .. } => "Guardar como",
             FileMode::Export(crate::print::Export::Html) => "Exportar a HTML",
             FileMode::Export(crate::print::Export::Markdown) => "Exportar a Markdown",
             FileMode::Export(crate::print::Export::FromPdf(_)) => "Exportar el PDF",
@@ -455,7 +455,7 @@ impl App {
             FileMode::OpenFile => "Abrir",
             FileMode::AgentAttach => "Adjuntar",
             FileMode::OpenFolder => "Abrir esta carpeta",
-            FileMode::SaveAs => "Guardar",
+            FileMode::SaveAs { .. } => "Guardar",
             FileMode::Export(_) => "Exportar",
             FileMode::PdfPick(PdfPick::Insert) => "Insertar",
             FileMode::PdfPick(PdfPick::Compare) => "Comparar",
@@ -511,7 +511,7 @@ impl App {
                         }
                     }
                 }
-                FileMode::SaveAs | FileMode::Export(_) | FileMode::PdfSave(_) => match chosen {
+                FileMode::SaveAs { .. } | FileMode::Export(_) | FileMode::PdfSave(_) => match chosen {
                     Some((name, true)) if open_sel => go = Some(fd.dir.join(name)),
                     _ if ok_clicked && !fd.name.trim().is_empty() => accept.push(fd.dir.join(fd.name.trim())),
                     _ => {}
@@ -552,15 +552,15 @@ impl App {
                     self.actions.push(Action::NoteCmd(crate::rich::Cmd::ImageFile(p)));
                 }
             }
-            FileMode::SaveAs => {
+            FileMode::SaveAs { doc, close } => {
                 let p = accept.remove(0);
-                let same = self.doc().and_then(|d| d.path.as_ref()) == Some(&p);
+                let same = self.docs.iter().find(|d| d.id == doc).and_then(|d| d.path.as_ref()) == Some(&p);
                 if p.exists() && !same {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.dialog = Some(Dialog::confirm(format!("«{name}» ya existe. ¿Sustituirlo?"), vec![("Sustituir".into(), Action::SaveAsPath(p), true)]));
+                    self.dialog = Some(Dialog::confirm(format!("«{name}» ya existe. ¿Sustituirlo?"), vec![("Sustituir".into(), Action::SaveAsPath(doc, p, close), true)]));
                     return Outcome::Replaced;
                 }
-                self.actions.push(Action::SaveAsPath(p));
+                self.actions.push(Action::SaveAsPath(doc, p, close));
             }
             FileMode::Export(what) => {
                 let mut p = accept.remove(0);

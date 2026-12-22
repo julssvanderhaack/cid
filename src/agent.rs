@@ -46,6 +46,7 @@ pub const CLIS: &[(&str, &str, &str)] = &[
 ];
 
 mod acp;
+mod form;
 pub(crate) mod claude;
 mod codex;
 
@@ -224,6 +225,7 @@ pub struct Question {
     pub text: String,
     pub options: Vec<(String, String)>,
     pub answer: Option<String>,
+    draft: String,
 }
 
 /// Lo que Claude pide antes de seguir: permiso para usar una herramienta o
@@ -242,6 +244,7 @@ pub struct Ask {
     /// Lo que propone la CLI para no volver a preguntar («Permitir siempre»).
     suggestions: Value,
     pub questions: Vec<Question>,
+    form: Option<form::Form>,
 }
 
 enum AskAct {
@@ -1008,6 +1011,14 @@ impl AgentState {
         self.write_line(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}}));
     }
 
+    fn push_ask(&mut self, ask: Ask) {
+        if self.ask.is_some() {
+            self.ask_queue.push_back(ask);
+        } else {
+            self.ask = Some(ask);
+        }
+    }
+
     fn answer(&mut self, act: AskAct) {
         let Some(mut ask) = self.ask.take() else { return };
         if self.acp_live() {
@@ -1445,6 +1456,7 @@ impl Ask {
                 .into_iter()
                 .flatten()
                 .map(|q| Question {
+                    draft: String::new(),
                     text: q["question"].as_str().unwrap_or("").to_string(),
                     options: q["options"].as_array().into_iter().flatten().map(|o| (o["label"].as_str().unwrap_or("").to_string(), o["description"].as_str().unwrap_or("").to_string())).collect(),
                     answer: None,
@@ -1454,7 +1466,7 @@ impl Ask {
             vec![]
         };
         let title = tool_summary(&json!({"name": r["display_name"].as_str().unwrap_or(&tool), "input": input}));
-        Ask { id, title, detail: ask_detail(&tool, &input), tool, input, reviewed: false, suggestions: r["permission_suggestions"].clone(), questions }
+        Ask { form: None, id, title, detail: ask_detail(&tool, &input), tool, input, reviewed: false, suggestions: r["permission_suggestions"].clone(), questions }
     }
 }
 
@@ -2230,8 +2242,8 @@ impl App {
         }
         if copilot {
             // Por el Agent Client Protocol: se queda abierta y pide los
-            // permisos aquí. Sin su formulario de preguntas (pregunta al contestar).
-            cmd.args(["--acp", "--no-ask-user"]);
+            // permisos y los formularios compatibles aquí.
+            cmd.arg("--acp");
             if !key.0.is_empty() {
                 cmd.args(["--model", &key.0]);
             }
@@ -2796,7 +2808,7 @@ impl App {
                     i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command)),
                 )
             });
-            if (img_ev || paste_key) && self.paste_image_to_agent(img_ev) {
+            if !self.clips.replaying && (img_ev || paste_key) && self.paste_image_to_agent(img_ev) {
                 child.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::PasteImage(_))));
             }
         }
@@ -2871,15 +2883,16 @@ impl App {
                     // Con Claude, Tab es del menú y Shift+Tab del modo: no pasa al siguiente control.
                     .lock_focus(cli)
                     .frame(egui::Frame::new()),
-            );
+            )
         });
+        let (response, text_h) = (out.inner, out.content_size.y);
+        crate::widgets::text_edit_context_menu(response, id, text);
         // Con el menú abierto o Claude trabajando, Esc es de aquí (cierra el
         // menú o le para): que egui no le quite el teclado a la caja.
         if has_focus && cli && (comp.is_some() || self.agent.running) {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
         // Lo que mide el texto: con eso se da el alto a la caja en el próximo fotograma.
-        let text_h = out.content_size.y;
         if (text_h - self.agent.input_h).abs() > 0.5 {
             self.agent.input_h = text_h;
             ui.ctx().request_repaint();
@@ -3372,13 +3385,27 @@ impl App {
             }
             ui.set_opacity(1.0);
             // Lo que pide el agente antes de seguir, al final de la conversación.
-            if let Some(ask) = &self.agent.ask {
+            if let Some(ask) = &mut self.agent.ask {
                 let reviewing = self.agent.review.as_ref().is_some_and(|r| r.ask_id == ask.id);
                 let btn = |ui: &mut Ui, label: &str, fill: Color32, fg: Color32| ui.add(egui::Button::new(egui::RichText::new(tr(label)).font(prop.clone()).color(fg)).fill(fill).corner_radius(6.0)).clicked();
                 let asked = egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, tint)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    if ask.questions.is_empty() {
+                    if let Some(form) = &mut ask.form {
+                        ui.strong(tr(&format!("{who} pregunta")));
+                        if !ask.title.is_empty() && ask.title != "Questions" { ui.label(&ask.title); }
+                        ui.push_id(&ask.id, |ui| {
+                            let valid = form.ui(ui);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add_enabled_ui(valid, |ui| btn(ui, "Enviar respuestas", tint, Color32::WHITE)).inner {
+                                    ask_act = Some(AskAct::Allow);
+                                }
+                                if btn(ui, "No contestar", t.surface, t.fg) {
+                                    ask_act = Some(AskAct::Deny);
+                                }
+                            });
+                        });
+                    } else if ask.questions.is_empty() {
                         let head = if ask.tool == "ExitPlanMode" { tr(&format!("{who} propone un plan")).into_owned() } else { format!("{} {}", tr(&format!("{who} quiere usar")), ask.tool) };
                         ui.label(egui::RichText::new(head).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(tint));
                         if ask.tool != "ExitPlanMode" {
@@ -3421,7 +3448,7 @@ impl App {
                         });
                     } else {
                         ui.label(egui::RichText::new(tr(&format!("{who} pregunta"))).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(tint));
-                        for (i, q) in ask.questions.iter().enumerate() {
+                        for (i, q) in ask.questions.iter_mut().enumerate() {
                             ui.label(egui::RichText::new(&q.text).font(prop.clone()).color(t.fg));
                             ui.horizontal_wrapped(|ui| {
                                 for (label, desc) in &q.options {
@@ -3431,6 +3458,12 @@ impl App {
                                     if r.clicked() {
                                         ask_act = Some(AskAct::Answer(i, label.clone()));
                                     }
+                                }
+                            });
+                            ui.push_id((&ask.id, i), |ui| {
+                                form::answer_box(ui, &mut q.draft, true, "Responder…");
+                                if !q.draft.trim().is_empty() && btn(ui, "Responder", tint, Color32::WHITE) {
+                                    ask_act = Some(AskAct::Answer(i, q.draft.clone()));
                                 }
                             });
                         }

@@ -38,7 +38,7 @@ linux() {
     local name="cid-$version-linux-$(uname -m)"
     rm -rf "dist/$name" "dist/$name.tar.gz"
     mkdir -p "dist/$name"
-    cp target/release/cid README.md packaging/install.sh packaging/cid.desktop packaging/cid.svg "dist/$name/"
+    cp target/release/cid README.md packaging/install.sh packaging/cid.desktop packaging/cid.png "dist/$name/"
     [ -f LICENSE ] && cp LICENSE "dist/$name/"
     tar czf "dist/$name.tar.gz" -C dist "$name"
     echo "   dist/$name.tar.gz"

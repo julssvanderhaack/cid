@@ -141,7 +141,14 @@ impl App {
         // Lo que no se haya guardado se guarda antes (como hace VS Code):
         // si no, Claude cambiaría lo del disco y se perdería lo del editor.
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&path) && d.buf.dirty() && d.note.is_none() && !d.temp) {
-            self.save_doc_pub(i);
+            if !self.save_for_command(i) {
+                if self.docs[i].format.is_some() {
+                    if let Some(ask) = self.agent.ask.as_mut() {
+                        ask.reviewed = false;
+                    }
+                }
+                return;
+            }
         }
         let before = std::fs::read_to_string(&path).unwrap_or_default();
         let Some(after) = propose(&tool, &input, &before) else { return };
@@ -154,6 +161,9 @@ impl App {
         let Some(dv) = d.diff.as_mut() else { return };
         dv.start_review(by_parts(&tool, &input));
         self.agent.review = Some(Review { ask_id: id, doc: d.id, path, before, tool, input });
+        // La revisión ocupa toda la ventana: se esconde la barra lateral (los
+        // iconos de la barra y «mostrar la barra lateral» la vuelven a mostrar).
+        self.settings.sidebar = false;
     }
 
     /// Se ha decidido un bloque (o todos) en la pestaña de revisión: con

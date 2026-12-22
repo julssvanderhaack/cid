@@ -284,10 +284,10 @@ impl DiffView {
     }
 
     /// Se ve como `old` (lado a lado o no, solo cambios); si es el mismo
-    /// fichero, también por donde iba. Sin otro de antes, solo los cambios.
-    pub fn like(&mut self, old: Option<&DiffView>, same_file: bool) {
+    /// fichero, también por donde iba. Sin otro de antes usa la vista indicada.
+    pub fn like(&mut self, old: Option<&DiffView>, same_file: bool, default_unified: bool) {
         self.only_changes = old.is_none_or(|o| o.only_changes);
-        self.unified = old.is_some_and(|o| o.unified);
+        self.unified = old.map_or(default_unified, |o| o.unified);
         self.layout();
         match old.filter(|_| same_file) {
             Some(o) => {
@@ -300,11 +300,12 @@ impl DiffView {
     }
 
     /// Empieza a revisar: cada bloque se acepta o se rechaza (o, sin
-    /// `parts`, todo a la vez).
+    /// `parts`, todo a la vez). Se ve unificado (como git).
     pub fn start_review(&mut self, parts: bool) {
         self.review = Some(vec![None; self.hunks.len()]);
         self.review_parts = parts;
         self.only_changes = true;
+        self.unified = true;
         self.layout();
         self.jump = true;
     }
@@ -668,13 +669,15 @@ impl DiffView {
             let in_text = body.contains(m) && m.x < body.right() - sb;
             if pressed && resp.contains_pointer() && in_text {
                 started = true;
-                let side = side_of(m.x);
-                let k = row_of(m.y);
-                let at = (k, self.col_at(k, side, m.x - text_x(side) + left, &p, &font));
+                let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(m);
+                let side = side_of(origin.x);
+                let k = row_of(origin.y);
+                let at = (k, self.col_at(k, side, origin.x - text_x(side) + left, &p, &font));
                 self.sel = Some((self.sel.filter(|_| shift && side == self.sel_side).map_or(at, |s| s.0), at));
                 self.sel_side = side;
                 self.dragging = true;
-            } else if self.dragging && down {
+            }
+            if self.dragging && (down || ui.input(|i| i.pointer.primary_released())) {
                 let side = self.sel_side;
                 let k = row_of(m.y);
                 let at = (k, self.col_at(k, side, m.x - text_x(side) + left, &p, &font));
@@ -1282,6 +1285,18 @@ mod tests {
         v.layout();
         assert!(v.sel.is_none() && v.sel_side == 0);
         assert_eq!((v.line(1, 0), v.line(2, 0)), (Some("dos"), Some("dos cambiado")));
+    }
+
+    #[test]
+    fn like_uses_default_unified_and_preserves_existing_mode() {
+        let mut v = DiffView::new("a", "antes\n", "b", "ahora\n");
+        v.like(None, false, true);
+        assert!(v.unified);
+
+        let old = DiffView::new("a", "antes\n", "b", "ahora\n");
+        let mut v = DiffView::new("a", "antes\n", "b", "ahora\n");
+        v.like(Some(&old), false, true);
+        assert!(!v.unified);
     }
 
     #[test]

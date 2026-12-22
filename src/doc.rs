@@ -89,6 +89,9 @@ pub struct Doc {
     pub git: crate::gitline::DocGit,
     /// Si es la copia local de un fichero remoto: de dónde viene.
     pub remote: Option<crate::remote::RemoteFile>,
+    /// La respuesta viaja con la pestaña si cambia de ventana.
+    pub upload: Option<crate::remote::Upload>,
+    pub format: Option<crate::tasks::FormatJob>,
     /// Ampliar la selección: de dónde se venía (cursor, ancla) y a qué se llegó.
     pub grow: Vec<((usize, usize), (usize, usize))>,
     last: Kind,
@@ -215,6 +218,8 @@ impl Doc {
             hot: Vec::new(),
             git: Default::default(),
             remote: None,
+            upload: None,
+            format: None,
             grow: Vec::new(),
             last: Kind::None,
         }
@@ -228,9 +233,16 @@ impl Doc {
         doc
     }
 
-    /// Hay algo sin guardar: el texto, o lo rellenado y las firmas de un PDF.
     pub fn dirty(&self) -> bool {
-        self.buf.dirty() || self.pdf.as_ref().is_some_and(|p| p.editable && p.dirty())
+        self.buf.dirty() || self.needs_explicit_save()
+    }
+
+    /// Cambios que la copia de texto de la sesión no puede recuperar.
+    pub fn needs_explicit_save(&self) -> bool {
+        self.format.as_ref().is_some_and(|j| j.save)
+            || self.remote.as_ref().is_some_and(|r| r.unsynced)
+            || self.note.as_ref().is_some_and(|n| n.dirty)
+            || self.pdf.as_ref().is_some_and(|p| p.editable && p.dirty())
     }
 
     pub fn is_media(&self) -> bool {
@@ -364,11 +376,10 @@ impl Doc {
         Ok(doc)
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
+    pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
         if self.office {
             return Err("es de solo lectura".into());
         }
-        let path = self.path.clone().ok_or("sin nombre")?;
         let mut text = self.buf.text();
         if self.cr_only {
             text = text.replace('\n', "\r");
@@ -381,19 +392,20 @@ impl Doc {
         } else if self.bom {
             bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
         }
-        match self.latin1.then(|| crate::encoding::encode_latin1(&text)).flatten() {
-            _ if self.utf16 != 0 => {}
-            Some(b) => bytes.extend(b),
-            None => {
-                // Con letras que no caben en Latin-1: en UTF-8 (y se avisa).
-                if self.latin1 {
-                    self.enc_note = Some(crate::i18n::tr("Tenía letras que no caben en Latin-1: se ha guardado en UTF-8").into_owned());
-                }
-                self.latin1 = false;
+        let mut converted = false;
+        if self.utf16 == 0 {
+            if let Some(b) = self.latin1.then(|| crate::encoding::encode_latin1(&text)).flatten() {
+                bytes.extend(b);
+            } else {
+                converted = self.latin1;
                 bytes.extend_from_slice(text.as_bytes());
             }
         }
-        crate::fsutil::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+        crate::fsutil::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+        if converted {
+            self.enc_note = Some(crate::i18n::tr("Tenía letras que no caben en Latin-1: se ha guardado en UTF-8").into_owned());
+            self.latin1 = false;
+        }
         self.buf.mark_saved();
         self.buf.break_group();
         self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -833,14 +845,39 @@ impl Doc {
         }
     }
 
-    /// Corta la selección (o nada); devuelve lo cortado.
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor || self.extra.iter().any(|(c, a)| c != a)
+    }
+
+    /// El clic secundario dentro de cualquier fila conserva el bloque entero.
+    pub fn context_caret(&mut self, pos: usize) {
+        if !self.cursors().iter().any(|&(c, a)| (c.min(a)..=c.max(a)).contains(&pos)) {
+            self.set_caret(pos, false);
+        }
+    }
+
+    pub fn delete_selected(&mut self) {
+        if !self.has_selection() {
+            return;
+        }
+        let delete = |d: &mut Doc| {
+            if d.delete_selection() {
+                d.last = Kind::Other;
+                d.edited();
+            }
+        };
+        if self.multi() {
+            self.each(delete);
+        } else {
+            self.buf.break_group();
+            delete(self);
+            self.buf.break_group();
+        }
+    }
+
     pub fn cut(&mut self) -> Option<String> {
-        let text = self.selected_text()?;
-        self.buf.break_group();
-        self.delete_selection();
-        self.buf.break_group();
-        self.last = Kind::Other;
-        self.edited();
+        let text = self.selected_all()?;
+        self.delete_selected();
         Some(text)
     }
 
@@ -1173,24 +1210,39 @@ impl Doc {
 
     /// Lo elegido por todos los cursores, una línea por cada uno.
     pub fn selected_all(&self) -> Option<String> {
+        if !self.multi() {
+            return self.selected_text();
+        }
+        if !self.has_selection() {
+            return None;
+        }
         let mut cs = self.cursors();
         cs.sort_by_key(|c| c.0.min(c.1));
-        let parts: Vec<String> = cs.iter().filter(|(c, a)| c != a).map(|(c, a)| self.buf.slice(*c.min(a), *c.max(a))).collect();
-        (!parts.is_empty()).then(|| parts.join("\n"))
+        // Las filas cortas de una columna también ocupan su sitio al pegar.
+        let parts: Vec<_> = cs.into_iter().map(|(c, a)| self.buf.slice(c.min(a), c.max(a))).collect();
+        Some(parts.join("\n"))
     }
 
-    /// Pegar con varios cursores: una línea en cada uno si hay tantas como cursores.
-    pub fn paste_multi(&mut self, text: &str) {
-        let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
-        let n = self.cursors().len();
-        if lines.len() == n && n > 1 {
-            let mut i = n;
-            self.each(|d| {
-                i -= 1;
-                d.insert_text(lines[i]);
-            });
+    pub fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let text = crate::cliphist::line_endings(text);
+        if !self.multi() {
+            self.insert_text(&text);
+            return;
+        }
+        // Un único salto final puede ser el terminador de la última fila.
+        // Si hay exactamente una fila por cursor, respetar la última vacía.
+        let n = 1 + self.extra.len();
+        let mut lines: Vec<_> = text.split('\n').collect();
+        if lines.len() == n + 1 && lines.last() == Some(&"") {
+            lines.pop();
+        }
+        if lines.len() == n {
+            self.each(|d| d.insert_text(lines.pop().unwrap()));
         } else {
-            self.each(|d| d.insert_text(text));
+            self.each(|d| d.insert_text(&text));
         }
     }
 
@@ -1296,8 +1348,27 @@ mod tests {
         d.add_cursor_at(1);
         d.column_select(2, 3);
         assert_eq!(d.selected_all().as_deref(), Some("no\nos\nre"));
-        d.paste_multi("1\n2\n3");
+        d.paste("1\n2\n3");
         assert_eq!(d.buf.text(), "u1\nd2\nt3s\n");
+    }
+
+    #[test]
+    fn columna_con_filas_vacias_y_saltos_mixtos() {
+        let syn = Syntaxes::new();
+        let original = "aÑb\nx\ncéd\nz";
+        let mut d = Doc::from_text(1, original, None, "t.txt".into(), &syn);
+        d.add_cursor_at(1);
+        d.column_select(3, 3);
+        assert_eq!(d.selected_all().as_deref(), Some("Ñb\n\néd\n"));
+        d.cut();
+        assert_eq!(d.buf.text(), "a\nx\nc\nz");
+        d.paste("Ñb\r\n\r\néd\r");
+        assert_eq!(d.buf.text(), original);
+        d.undo();
+        assert_eq!(d.buf.text(), "a\nx\nc\nz");
+        d.set_caret(0, false);
+        d.paste("uno\r\n\r\ndos\rtres\n");
+        assert_eq!(d.buf.text(), "uno\n\ndos\ntres\na\nx\nc\nz");
     }
 
     #[test]

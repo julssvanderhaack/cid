@@ -159,8 +159,25 @@ impl Dialog {
     }
 }
 
-/// Dibuja un panel de menú; devuelve su rectángulo y lo que se ha elegido.
-fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect, id: Id, sub: &mut Option<usize>, depth: usize) -> Option<Action> {
+/// Dónde empieza (en horizontal) un menú de ancho `w`, para que quepa. Un
+/// submenú que no cabe a la derecha se abre a la izquierda de su menú
+/// (`parent`: dónde empieza este), sin taparlo; si tampoco cabe ahí, se
+/// arrima al borde con más sitio.
+fn menu_left(x: f32, w: f32, full: Rect, parent: Option<f32>) -> f32 {
+    let (min, max) = (full.left() + 4.0, full.right() - 4.0 - w);
+    if x <= max {
+        return x;
+    }
+    match parent {
+        Some(p) if p + 3.0 - w >= min => p + 3.0 - w,
+        Some(p) if p - full.left() > full.right() - x => min,
+        _ => max,
+    }
+}
+
+/// Dibuja un panel de menú; devuelve lo que se ha elegido. `parent` es dónde
+/// empieza el menú del que sale, si es un submenú.
+fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect, id: Id, sub: &mut Option<usize>, parent: Option<f32>) -> Option<Action> {
     let t = &lk.t;
     let row_h = (lk.size * 2.25).round();
     let pad = 6.0;
@@ -173,10 +190,8 @@ fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect,
         h += row_h + if it.sep { 9.0 } else { 0.0 };
     }
     let w = w.min(560.0);
-    let mut rect = Rect::from_min_size(pos, vec2(w, h));
-    if rect.right() > full.right() - 4.0 {
-        rect = rect.translate(vec2(full.right() - 4.0 - rect.right(), 0.0));
-    }
+    let depth = usize::from(parent.is_some());
+    let mut rect = Rect::from_min_size(pos2(menu_left(pos.x, w, full, parent), pos.y), vec2(w, h));
     if rect.bottom() > full.bottom() - 4.0 {
         rect = rect.translate(vec2(0.0, full.bottom() - 4.0 - rect.bottom()));
     }
@@ -254,7 +269,7 @@ fn menu_panel(ui: &mut Ui, lk: &Look, items: &[MenuItem], pos: Pos2, full: Rect,
     }
     if let Some((i, at)) = open_sub {
         let mut none = None;
-        if let Some(a) = menu_panel(ui, lk, &items[i].sub, at, full, id.with(("sub", i)), &mut none, 1) {
+        if let Some(a) = menu_panel(ui, lk, &items[i].sub, at, full, id.with(("sub", i)), &mut none, Some(rect.left())) {
             chosen = Some(a);
         }
     }
@@ -317,7 +332,7 @@ impl App {
         let lk = self.look();
         let id = Id::unique("cid-menu");
         let blocker = ui.interact(full, id.with("block"), Sense::click());
-        let chosen = menu_panel(ui, &lk, &menu.items, menu.pos, full, id, &mut menu.sub, 0);
+        let chosen = menu_panel(ui, &lk, &menu.items, menu.pos, full, id, &mut menu.sub, None);
         let esc = ui.input(|i| i.key_pressed(Key::Escape));
         if let Some(a) = chosen {
             self.actions.push(a);
@@ -1498,6 +1513,8 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Última instrucción", "Última instrucción"),
     (2, "Última instrucción", "Dejarla fija arriba mientras se lee la respuesta"),
     (2, "Última instrucción", "Líneas que se ven de ella"),
+    (2, "Mensaje siguiente", "Mensaje siguiente"),
+    (2, "Mensaje siguiente", "Que Claude proponga qué escribirle después (Tab lo pone)"),
     (2, "Sugerencias al escribir", "Sugerencias al escribir"),
     (2, "Sugerencias al escribir", "Que la IA sugiera mientras escribes código"),
     (2, "Programa", "Programa"),
@@ -1557,5 +1574,24 @@ mod settings_tests {
         assert!(n > 30);
         assert!(settings_search("parentesis color").iter().any(|e| e.2 == "Cada pareja de paréntesis de un color"));
         assert!(settings_search("TERMINAL").iter().any(|e| e.2 == "La terminal se abre"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submenus_do_not_cover_their_menu() {
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 600.0));
+        // Cabe a la derecha.
+        assert_eq!(menu_left(300.0, 400.0, full, Some(100.0)), 300.0);
+        // No cabe: a la izquierda, acabando donde empieza su menú.
+        assert_eq!(menu_left(990.0, 400.0, full, Some(700.0)), 303.0);
+        // A ningún lado: al borde con más sitio.
+        assert_eq!(menu_left(700.0, 560.0, full, Some(450.0)), 4.0);
+        assert_eq!(menu_left(500.0, 560.0, full, Some(200.0)), 436.0);
+        // El menú principal solo se arrima al borde.
+        assert_eq!(menu_left(900.0, 300.0, full, None), 696.0);
     }
 }

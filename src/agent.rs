@@ -262,6 +262,8 @@ struct Proc {
     pub(crate) key: Key,
     /// Cómo se le habla.
     proto: Proto,
+    /// Se le ha pedido que proponga el mensaje siguiente.
+    next: bool,
 }
 
 /// El idioma de cada CLI.
@@ -439,6 +441,9 @@ pub struct AgentState {
     pub(crate) codex: codex::Codex,
     /// El programa de Claude: si está y con la sesión iniciada (ver `claude.rs`).
     pub(crate) cli: claude::Cli,
+    /// Lo que Claude propone como mensaje siguiente al acabar el turno: se ve
+    /// en gris en la caja vacía, y Tab lo pone.
+    pub(crate) next_prompt: Option<String>,
 }
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
@@ -1125,6 +1130,7 @@ impl AgentState {
 
     /// Para la CLI (y lo que haya lanzado) y olvida lo que estuviera pidiendo.
     fn kill(&mut self) {
+        self.next_prompt = None;
         if let Some(p) = self.proc.take() {
             if let Some(ch) = p.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 crate::sys::kill_tree(ch);
@@ -1410,7 +1416,12 @@ impl AgentState {
                 }
                 self.ask_queue.retain(|a| v["request_id"] != a.id.as_str());
             }
+            // Llega después del `result` del turno.
+            Some("prompt_suggestion") => {
+                self.next_prompt = v["suggestion"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            }
             Some("result") => {
+                self.next_prompt = None;
                 if let Some(c) = v["total_cost_usd"].as_f64() {
                     self.cost += c;
                 }
@@ -1892,6 +1903,7 @@ impl App {
         a.turns.clear();
         a.sent_drafts.clear();
         a.editing = None;
+        a.next_prompt = None;
         a.resume_at = None;
         a.history_view = false;
         a.focus_input = true;
@@ -2337,13 +2349,38 @@ impl App {
         });
         let a = &mut self.agent;
         a.rx = Some(rx);
-        a.proc = Some(Proc { child: shared, stdin, key: key.clone(), proto });
+        let next = proto == Proto::Claude && self.settings.agent_next_prompt;
+        a.proc = Some(Proc { child: shared, stdin, key: key.clone(), proto, next });
         match proto {
             Proto::Acp => a.acp_begin(self.root.clone(), key),
             Proto::Codex => a.codex_begin(self.root.clone(), key),
+            // Con este mensaje y no con una opción al lanzarla: una CLI que no
+            // lo conozca lo pasa por alto en lugar de no arrancar.
+            Proto::Claude if next => {
+                a.write_line(&json!({"type": "control_request", "request_id": "cid-init", "request": {"subtype": "initialize", "promptSuggestions": true}}));
+            }
             Proto::Claude => {}
         }
         true
+    }
+
+    /// El mensaje que propone Claude, si toca enseñarlo: con la caja vacía y
+    /// sin nada en marcha.
+    fn shown_next_prompt(&self) -> Option<&str> {
+        let a = &self.agent;
+        let free = self.settings.agent_next_prompt && a.is_claude() && !a.running && a.input.is_empty() && a.editing.is_none();
+        a.next_prompt.as_deref().filter(|_| free)
+    }
+
+    /// Lo pone en la caja, para mandarlo o cambiarlo antes.
+    fn accept_next_prompt(&mut self) {
+        let a = &mut self.agent;
+        if let Some(s) = a.next_prompt.take() {
+            // Que un «/» o una «@» del texto no abra el menú.
+            a.comp_closed = Some(s.clone());
+            a.input = s;
+            a.caret_end = true;
+        }
     }
 
     /// Manda un mensaje a la CLI (lanzándola si hace falta) y va leyendo lo
@@ -2386,6 +2423,7 @@ impl App {
             return;
         }
         self.agent.input.clear();
+        self.agent.next_prompt = None;
         let snippets = std::mem::take(&mut self.agent.snippets);
         if let Some(def) = self.agent.other().cloned() {
             if text.is_empty() && snippets.is_empty() {
@@ -2473,7 +2511,8 @@ impl App {
         // modelo, los permisos o el programa, se vuelve a lanzar (y retoma
         // la conversación).
         let key = self.agent_key();
-        if !busy && self.agent.proc.as_ref().is_some_and(|p| p.key != key) {
+        let next = self.settings.agent_next_prompt;
+        if !busy && self.agent.proc.as_ref().is_some_and(|p| p.key != key || (p.proto == Proto::Claude && p.next != next)) {
             self.agent.kill();
         }
         if self.agent.proc.is_none() && !self.start_agent(&key, ctx) {
@@ -2841,8 +2880,16 @@ impl App {
                 self.agent.comp_closed = Some(self.agent.input.clone());
             }
         } else if has_focus && cli {
-            // Sin menú, Tab no hace nada (ni mete un tabulador).
-            take_key(&child, egui::Key::Tab, false);
+            // Sin menú, Tab pone lo que propone Claude (→ también) o no hace
+            // nada (no mete un tabulador); Esc lo quita.
+            let tab = take_key(&child, egui::Key::Tab, false);
+            if self.shown_next_prompt().is_some() {
+                if tab || take_key(&child, egui::Key::ArrowRight, false) {
+                    self.accept_next_prompt();
+                } else if take_key(&child, egui::Key::Escape, false) {
+                    self.agent.next_prompt = None;
+                }
+            }
             let browsing = self.agent.hist_i.is_some();
             if (self.agent.input.trim().is_empty() || browsing) && child.input(|i| i.key_pressed(egui::Key::ArrowUp) && i.modifiers.is_none()) && self.prompt_history(true, &ectx, id) {
                 take_key(&child, egui::Key::ArrowUp, false);
@@ -2862,6 +2909,8 @@ impl App {
             self.apply_completion(c, k, run, &ectx, id);
             self.agent.focus_input = true;
         }
+        let next = self.shown_next_prompt().map(|s| format!("{s}   [Tab]"));
+        let proposing = next.is_some();
         let hint = match (self.agent.other().map(|d| d.nombre.clone()), self.agent.running) {
             (None, true) if !claude => tr("Añade o aclara algo mientras trabaja (Enter): va en cuanto acabe"),
             (None, false) if !claude => tr(&format!("Pregunta o pide algo a {}: / órdenes, @ ficheros, ! una orden (Enter envía, Shift+Enter: otra línea)", self.agent.name())).into_owned().into(),
@@ -2870,6 +2919,7 @@ impl App {
             (Some(n), true) => tr(&format!("{n} está buscando…")).into_owned().into(),
             (Some(n), false) => tr(&format!("Pregunta a {n} (Enter envía, Shift+Enter: otra línea)")).into_owned().into(),
         };
+        let hint = next.map(std::borrow::Cow::Owned).unwrap_or(hint);
         let text = &mut self.agent.input;
         let out = egui::ScrollArea::vertical().id_salt("agent-input-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let w = ui.available_width();
@@ -2887,9 +2937,9 @@ impl App {
         });
         let (response, text_h) = (out.inner, out.content_size.y);
         crate::widgets::text_edit_context_menu(response, id, text);
-        // Con el menú abierto o Claude trabajando, Esc es de aquí (cierra el
-        // menú o le para): que egui no le quite el teclado a la caja.
-        if has_focus && cli && (comp.is_some() || self.agent.running) {
+        // Con el menú abierto, una propuesta o Claude trabajando, Esc es de aquí
+        // (cierra el menú, la quita o le para): que egui no le quite el teclado a la caja.
+        if has_focus && cli && (comp.is_some() || proposing || self.agent.running) {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
         // Lo que mide el texto: con eso se da el alto a la caja en el próximo fotograma.
@@ -3932,6 +3982,13 @@ impl App {
             ui.painter().text(pos2(x + 6.0, *y + bh * 0.5), Align2::LEFT_CENTER, tr("si es más larga, «Mostrar más» la abre un momento"), ui_font(s * 0.9), t.muted);
             *y += row_h;
         }
+        label(ui, *y, "Mensaje siguiente");
+        let mut on = self.settings.agent_next_prompt;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-next"), "Que Claude proponga qué escribirle después (Tab lo pone)", &mut on, lk).0 {
+            self.settings.agent_next_prompt = on;
+            *changed = true;
+        }
+        *y += row_h;
         label(ui, *y, "Sugerencias al escribir");
         let mut on = self.settings.ai_suggest;
         if crate::widgets::checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-sug"), "Que la IA sugiera mientras escribes código", &mut on, lk).0 {
@@ -4112,6 +4169,38 @@ Una respuesta.
         assert_eq!((a.ctx_used, a.ctx_max, a.ctx_pct), (34807, 1000000, 3.0));
         a.handle(&json!({"type": "result", "total_cost_usd": 0.1}));
         assert!(a.activity.is_empty() && a.turn_done);
+    }
+
+    #[test]
+    fn next_prompt_from_claude() {
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, std::env::temp_dir(), 1);
+        app.settings.agent_next_prompt = true;
+        app.agent.cur.clear();
+        app.agent.handle(&json!({"type": "result"}));
+        assert!(app.shown_next_prompt().is_none());
+        app.agent.handle(&json!({"type": "prompt_suggestion", "suggestion": " haz el commit "}));
+        assert_eq!(app.shown_next_prompt(), Some("haz el commit"));
+        // Ni trabajando, ni con algo escrito, ni apagado en Ajustes.
+        app.agent.running = true;
+        assert!(app.shown_next_prompt().is_none());
+        app.agent.running = false;
+        app.agent.input = "x".into();
+        assert!(app.shown_next_prompt().is_none());
+        app.agent.input.clear();
+        app.settings.agent_next_prompt = false;
+        assert!(app.shown_next_prompt().is_none());
+        app.settings.agent_next_prompt = true;
+        app.accept_next_prompt();
+        assert_eq!(app.agent.input, "haz el commit");
+        assert!(app.agent.next_prompt.is_none() && app.agent.caret_end);
+        // El turno siguiente (o cerrar la CLI) borra la de antes.
+        app.agent.next_prompt = Some("vieja".into());
+        app.agent.handle(&json!({"type": "result"}));
+        assert!(app.agent.next_prompt.is_none());
+        app.agent.next_prompt = Some("vieja".into());
+        app.agent.kill();
+        assert!(app.agent.next_prompt.is_none());
     }
 
     #[test]

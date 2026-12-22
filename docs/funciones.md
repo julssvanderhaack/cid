@@ -798,6 +798,7 @@ ensuciar lo que Claude esté haciendo.
 (`/clear`, `/compact`, `/context`, `/model`, `/effort`, `/plan`, `/export`,
 `/diff` y las del proyecto y sus habilidades); **`@`** busca un fichero del
 proyecto y lo adjunta; **↑/↓** en la caja vacía traen lo escrito antes;
+**Tab** pone el mensaje siguiente que propone Claude al acabar (en gris);
 **`!orden`** lanza una orden en la carpeta del proyecto y su salida va con el
 próximo mensaje. Encima de la caja queda fija la **lista de tareas** de Claude
 y, mientras trabaja, se ve qué hace y cuánto lleva; lo que **razona** sale

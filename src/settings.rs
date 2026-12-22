@@ -132,6 +132,8 @@ pub struct Settings {
     /// El nivel de GNATcoverage: «stmt», «stmt+decision» o «stmt+mcdc».
     pub coverage_level: String,
     pub agent_context: bool,
+    /// Al acabar, Claude propone el mensaje siguiente (en gris, en la caja).
+    pub agent_next_prompt: bool,
     /// Darle al agente las herramientas de PDF de Cid (`cid --mcp-pdf`).
     pub agent_pdf_tools: bool,
     pub agent_cli: String,
@@ -254,6 +256,7 @@ impl Default for Settings {
             last_root: String::new(),
             coverage_level: "stmt+decision".into(),
             agent_context: true,
+            agent_next_prompt: true,
             agent_pdf_tools: true,
             agent_cli: String::new(),
             agent_width: 420.0,

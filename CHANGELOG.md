@@ -5,6 +5,8 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+- **Claude propone tu mensaje siguiente**: al acabar de contestar, sale en gris en la caja vacía del panel. **Tab** o **→** lo pone, para mandarlo o cambiarlo; **Esc** o escribir otra cosa lo quita. Se apaga en Ajustes → Modelos de IA → Mensaje siguiente.
+- Con el menú de Cid a la derecha, los submenús como «Recientes» se abren hacia la izquierda y ya no tapan el resto del menú.
 - **Logo nuevo**: la espada del Cid y la pluma cruzadas sobre un pergamino con código.
 
 ## 0.9.8 · 22 de diciembre de 2026

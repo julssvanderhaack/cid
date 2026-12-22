@@ -1404,6 +1404,8 @@ const EN: &[(&str, &str)] = &[
     ("Mostrar más", "Show more"),
     ("Mostrar menos", "Show less"),
     ("Última instrucción", "Last instruction"),
+    ("Mensaje siguiente", "Next message"),
+    ("Que Claude proponga qué escribirle después (Tab lo pone)", "Let Claude suggest what to write next (Tab accepts it)"),
     ("Dejarla fija arriba mientras se lee la respuesta", "Keep it pinned on top while reading the answer"),
     ("Líneas que se ven de ella", "Lines of it shown"),
     ("si es más larga, «Mostrar más» la abre un momento", "if it is longer, \"Show more\" opens it for a moment"),

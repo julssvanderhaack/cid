@@ -242,6 +242,7 @@ mod tests {
             child: Arc::new(Mutex::new(None)),
             key: Key::default(),
             proto: Proto::Acp,
+            next: false,
         });
         a.acp_begin(PathBuf::from("/tmp"), &Key::default());
         let request = json!({"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{

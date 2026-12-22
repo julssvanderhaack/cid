@@ -695,6 +695,8 @@ Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, 
 
 **Lo que va cambiando**: en la barra de abajo, al lado del botón del agente, salen las líneas que lleva añadidas y quitadas (**+12 −3**), también mientras trabaja. Al pulsarlas se abre una pestaña con los ficheros cambiados a la izquierda y, del elegido, el antes y el ahora en paralelo.
 
+**El mensaje siguiente**: cuando Claude acaba de contestar, propone en gris qué escribirle después, en la caja vacía. **Tab** o **→** lo pone, para mandarlo o cambiarlo antes; **Esc** o escribir otra cosa lo quita. No siempre hay propuesta: al empezar una conversación, por ejemplo, no suele haberla. Las hace la CLI de Claude y cuentan como uso de tu cuenta; se apagan en **Ajustes → Modelos de IA → Mensaje siguiente**.
+
 Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
 
 ### El mapa de los agentes

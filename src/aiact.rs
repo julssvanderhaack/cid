@@ -183,7 +183,7 @@ impl App {
             }
             // Si alguien lo ha cambiado en el disco, lo decide el usuario (files_tick).
             let disk = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
-            if self.settings.agent_save && d.remote.is_none() && disk.is_some() && disk == d.mtime && self.save_doc_pub(i) {
+            if self.settings.agent_save && !self.agent.auto && d.remote.is_none() && disk.is_some() && disk == d.mtime && self.save_doc_pub(i) {
                 continue;
             }
             left.push(p.strip_prefix(&self.root).unwrap_or(&p).to_string_lossy().into_owned());

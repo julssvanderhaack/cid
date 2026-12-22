@@ -97,8 +97,16 @@ pub fn take(dir: &Path) -> Result<String, String> {
     // Partiendo del índice de verdad, solo se leen los ficheros cambiados.
     if own.exists() {
         std::fs::copy(&own, &index.0).map_err(|e| e.to_string())?;
+        // Con su fecha: git mira con más cuidado lo cambiado en el mismo
+        // segundo que el índice, y una copia más nueva se lo escondería
+        // (guardaría lo de antes si el fichero mide lo mismo).
+        let at = std::fs::metadata(&own).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        std::fs::File::options().write(true).open(&index.0).and_then(|f| f.set_modified(at)).map_err(|e| e.to_string())?;
     }
-    git(dir, &index, &["add", "-u", "--", "."], b"")?;
+    // En un repositorio recién hecho no hay nada que mirar, y git se queja.
+    if !git(dir, &index, &["ls-files", "-z", "--", "."], b"")?.is_empty() {
+        git(dir, &index, &["add", "-u", "--", "."], b"")?;
+    }
     let new = git(dir, &index, &["ls-files", "--others", "--exclude-standard", "-z"], b"")?;
     let mut list = Vec::new();
     let mut n = 0;
@@ -312,6 +320,7 @@ impl App {
                     text.push_str(&format!("\n{} {}", tr("No se han tocado (hay otro fichero en su sitio):"), busy.iter().map(|b| b.display().to_string()).collect::<Vec<_>>().join(", ")));
                 }
                 self.agent.msgs.push(info(Role::Info, text));
+                self.turn = None;
                 self.points.back = (turn != usize::MAX).then(|| plan.now.clone());
                 self.agent.note_next = Some("El usuario ha devuelto los ficheros del proyecto a como estaban antes (un punto de control): lo que hayas cambiado o leído desde entonces puede no estar. Vuelve a leer lo que vayas a tocar.".into());
                 if turn != usize::MAX {
@@ -396,6 +405,35 @@ pub enum PointAct {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cambiar un fichero en el mismo segundo en que se preparó, sin que
+    /// cambie de tamaño: la foto lleva lo último.
+    #[test]
+    fn lo_cambiado_en_el_mismo_segundo() {
+        let dir = std::env::temp_dir().join(format!("cid-foto-s-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if crate::git::git(&dir, &["init", "-q"]).is_err() {
+            return;
+        }
+        // Recién hecho y vacío también hay foto, y se ve lo que se crea después.
+        let none = take(&dir).unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        let now = take(&dir).unwrap();
+        assert_eq!(crate::turngit::changed(&dir, &none, &now).unwrap().len(), 1);
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        // Al principio de un segundo, para que quepa todo en él.
+        while std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis() > 100 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::write(dir.join("a.txt"), "uno\n").unwrap();
+        crate::git::git(&dir, &["add", "a.txt"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "dos\n").unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let tree = take(&dir).unwrap();
+        assert_eq!(crate::git::git(&dir, &["show", &format!("{tree}:a.txt")]).unwrap(), "dos\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn foto_y_vuelta() {

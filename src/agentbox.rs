@@ -384,6 +384,7 @@ impl App {
                 info(self, format!("{} {}", tr("Modo:"), tr("Plan")));
             }
             "export" => self.agent_export(false),
+            "recuerda" | "remember" if !arg.is_empty() => self.memo_save(arg),
             "diff" => self.agent_diff_open(None),
             "login" if self.agent.is_claude() => self.claude_login(),
             _ => return false,

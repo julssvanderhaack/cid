@@ -173,6 +173,8 @@ pub enum Action {
     /// En la nota abierta, ir a ese bloque (un título, desde Navegar).
     NoteGoto(usize),
     OpenLink(String),
+    /// Un enlace de la conversación con el agente (ver `links.rs`).
+    OpenAgentLink(String),
     /// Confiar (o no) en la carpeta del proyecto.
     TrustFolder(bool),
     SetFont(bool, String),
@@ -314,6 +316,10 @@ pub enum Action {
     AiInline,
     /// Revisar los cambios que van al commit, y qué hacer con una nota.
     AiReview,
+    NewProject,
+    /// Lo de la tarjeta del turno, desde la paleta.
+    RunProject,
+    ShotProgram,
     AiNote(crate::aireview::NoteAct),
     /// Conservar, deshacer o recorrer lo que ha cambiado el agente.
     AiMark(crate::aimarks::MarkAct),
@@ -478,6 +484,16 @@ pub struct App {
     pub ai_review: crate::aireview::Review,
     pub points: crate::checkpoint::Points,
     pub ai_rows: crate::aiedit::Rows,
+    /// El turno del agente que se acaba de ver, el programa que se está
+    /// probando, la captura que se le enseña, la idea de la que sale el
+    /// proyecto y lo que se ofrece apuntar.
+    pub turn: Option<crate::turn::Turn>,
+    pub runner: crate::turn::Runner,
+    pub shot: Option<crate::shot::Shot>,
+    #[allow(clippy::type_complexity)]
+    pub shot_rx: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
+    pub idea: crate::idea::Idea,
+    pub memo: Option<String>,
     /// Dónde se abrió el menú «Mostrar» (para volver a abrirlo al cambiar algo).
     pub show_at: Option<egui::Pos2>,
     pub macro_last: Vec<egui::Event>,
@@ -656,6 +672,12 @@ impl App {
             ai_review: Default::default(),
             points: Default::default(),
             ai_rows: Default::default(),
+            turn: None,
+            runner: Default::default(),
+            shot: None,
+            shot_rx: None,
+            idea: Default::default(),
+            memo: None,
             show_at: None,
             macro_last: Vec::new(),
             gitline: Default::default(),
@@ -1042,6 +1064,7 @@ impl App {
         self.side = SideTab::Explorer;
         self.settings.save();
         self.start_index();
+        self.git_op(crate::git::GitOp::Refresh);
     }
 
     pub fn save_for_command(&mut self, i: usize) -> bool {
@@ -2122,9 +2145,10 @@ impl App {
                     self.say("Modo restringido: sin servidores de lenguaje ni formato al guardar", false);
                 }
             }
+            Action::OpenAgentLink(url) => self.open_agent_link(&url),
             Action::OpenLink(url) => {
                 if url.contains("://") || url.starts_with("mailto:") {
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                    self.open_web(&url);
                 } else if let Some(frag) = url.strip_prefix('#') {
                     // Si la vista previa no lo ha encontrado en el documento.
                     self.say(format!("{} «{frag}»", tr("No hay ninguna sección")), true);
@@ -2334,7 +2358,7 @@ impl App {
                     self.write_coverage_html();
                 }
                 if path.is_file() {
-                    ctx.open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
+                    crate::sys::open(&path);
                     self.say(format!("{} {}", tr("Informe en"), crate::chrome::short_path(&path.to_string_lossy())), false);
                 }
             }
@@ -2429,6 +2453,13 @@ impl App {
             Action::AiTerminal(explain) => self.ai_terminal(explain, ctx),
             Action::AiInline => self.inline_open(),
             Action::AiReview => self.ai_review(ctx),
+            Action::NewProject => self.new_project(),
+            Action::RunProject => {
+                if self.trusted() {
+                    self.turn_act(crate::turn::TurnAct::Run, ctx);
+                }
+            }
+            Action::ShotProgram => self.shot_take(ctx),
             Action::AiNote(a) => self.note_act(a, ctx),
             Action::AiMark(a) => self.mark_act(a),
             Action::TermCopy => {
@@ -2524,6 +2555,7 @@ impl App {
         match kind {
             PromptKind::RenameSymbol => self.rename_to(&value),
             PromptKind::Layout => self.save_layout(value),
+            PromptKind::NewProject => self.new_project_at(&value),
             PromptKind::PdfAuthor => {
                 self.settings.pdf_author = value;
                 self.settings_dirty = true;

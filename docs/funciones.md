@@ -839,6 +839,31 @@ semanas. Restaurar compara la foto con otra de ahora (`diff-tree`), enseña la
 lista y escribe o borra solo esos ficheros; la de ahora queda para volver. Si
 el agente empieza a tocar cosas antes de acabar la foto, no se ofrece.
 
+**El turno, de principio a fin** (`turn.rs`, ajuste `agent_turn_card`): al
+acabar, otro hilo compara la foto del mensaje con la de ahora (sin git, lo que
+el agente ha escrito con sus herramientas) y sale la tarjeta. Lo de cada
+carpeta va en `[projects]` de los ajustes: `check` (sin contestar, no se
+ejecuta nada solo), `check_cmd`, `run_cmd` y `commits`. La orden la deduce
+`check.rs` (Cargo, GNAT, CMake, Meson, Go, Make, npm, pytest o, si no, los
+ficheros cambiados) y corre aparte, sin tocar la Salida. Un fallo vuelve al
+agente como un mensaje a la vista, tres veces como mucho; si no cambia nada
+entre dos, para antes. No se le devuelve lo que no es culpa suya (falta el
+programa, no acaba). `turngit.rs` guarda el turno en `cid/<rama>` con
+`commit-tree` y `update-ref`; lo tuyo de antes del turno va en un commit
+aparte. Con la ventana oculta no se dibuja y todo esto espera.
+
+**Ver el programa** (`shot.rs`): la ventana se busca por el proceso de su
+terminal y sus descendientes (`hyprctl`, `swaymsg`, `xdotool`) y solo se
+captura si está a la vista; si no se encuentra, se elige con `slurp`, `import`
+o `screencapture`. El agente tiene `run_app`, `screenshot` y `stop_app` en las
+herramientas del editor: solo ven la ventana del programa que han lanzado, y
+piden permiso.
+
+**Desde una idea** (`idea.rs`) y **la memoria** (`memo.rs`, ajuste
+`agent_memory`): en una carpeta vacía el primer mensaje va en modo plan con
+unas instrucciones. Las reglas se reconocen por cómo están escritas, sin
+preguntar a ninguna IA, y van al apartado «## Preferencias» del fichero.
+
 **Lo que pide el agente** (`agentsafe.rs`): `read_only` dice si una orden solo
 mira cosas del proyecto. Es muy estricto: lo que no entiende del todo
 (variables, `$(…)`, redirecciones, `&`, opciones que ejecutan o escriben, rutas
@@ -1072,7 +1097,8 @@ español o en inglés: un clic lleva a ella y la ilumina.
 - **Modelos de IA**: mostrar el botón de Claude, el modelo, los permisos (solo
   mirar, puede editar, todo sin preguntar), el contexto, qué se guarda y se
   avisa, las marcas de sus cambios, los puntos de control, las herramientas del
-  editor, las sugerencias, el modelo de las preguntas sueltas y el programa.
+  editor, el resumen del turno, la memoria, lo de este proyecto (comprobar,
+  guardar los turnos y sus órdenes), las sugerencias, el modelo de las preguntas sueltas y el programa.
 - **Sesiones remotas**: las conexiones SSH.
 - **Atajos de teclado**: cada orden con su atajo; un clic y la combinación
   nueva lo cambia (Retroceso lo quita, «De fábrica» lo devuelve) y avisa si
@@ -1098,6 +1124,13 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/aimarks.rs` | Los cambios del agente marcados en el editor: conservar o deshacer cada bloque |
 | `src/aireview.rs` | La revisión de los cambios antes del commit, con notas en sus líneas |
 | `src/checkpoint.rs` | Los puntos de control: fotos del proyecto con git y volver a ellas |
+| `src/turn.rs` | El turno del agente: comprobarlo, contarlo, probarlo y guardarlo, y su tarjeta |
+| `src/check.rs` | Qué orden comprueba o ejecuta un proyecto, y lanzarla aparte |
+| `src/turngit.rs` | Los commits de cada turno en la rama `cid/…` |
+| `src/shot.rs` | La captura de la ventana del programa, para señalar en ella |
+| `src/idea.rs` | Empezar un proyecto desde una idea |
+| `src/links.rs` | Los enlaces de la conversación con el agente (web y ficheros con su línea) y abrir una dirección fuera |
+| `src/memo.rs` | Apuntar en `CLAUDE.md` o `AGENTS.md` lo que se le corrige al agente |
 | `src/agentsafe.rs` | Si una orden del agente solo mira, y de qué cuidarse en las demás |
 | `src/edmcp.rs` | Lo que sabe el editor, para el agente (un servidor MCP: `cid --mcp-editor`) |
 | `src/show.rs` | Los interruptores del botón «Mostrar» y sus atajos |

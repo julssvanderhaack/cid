@@ -20,8 +20,17 @@ fn base(xdg: &str, win: &str, unix: &str) -> Option<PathBuf> {
     var(xdg).or_else(|| if cfg!(windows) { var(win) } else { None }).or_else(|| home().map(|h| h.join(unix)))
 }
 
+/// En las pruebas, nada de lo del usuario: ni se lee ni se escribe.
+#[cfg(test)]
+fn test_base(name: &str) -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("cid-pruebas-{}", std::process::id())).join(name))
+}
+
 /// Donde van los ajustes (`~/.config`, `%APPDATA%`); dentro, `cid/…`.
 pub fn config_base() -> Option<PathBuf> {
+    #[cfg(test)]
+    return test_base("config");
+    #[cfg(not(test))]
     base("XDG_CONFIG_HOME", "APPDATA", ".config")
 }
 
@@ -32,6 +41,9 @@ pub fn data_base() -> Option<PathBuf> {
 
 /// Donde va el estado (`~/.local/state`, `%LOCALAPPDATA%`).
 pub fn state_base() -> Option<PathBuf> {
+    #[cfg(test)]
+    return test_base("state");
+    #[cfg(not(test))]
     base("XDG_STATE_HOME", "LOCALAPPDATA", ".local/state")
 }
 
@@ -213,7 +225,6 @@ pub fn kill_tree(child: &mut Child) {
 }
 
 /// Abre un fichero con el programa que tenga asignado.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn open(path: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -224,8 +235,27 @@ pub fn open(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(reap).is_ok()
+        let tool = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        Command::new(tool).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(reap).is_ok()
     }
+}
+
+/// Abre una dirección con el navegador (o el correo) del usuario. Quien
+/// llama ya ha mirado que sea de esas (`links::is_web`).
+pub fn open_url(url: &str) -> Result<(), String> {
+    // Las pruebas no abren nada en el escritorio.
+    if cfg!(test) {
+        return Ok(());
+    }
+    let mut c = if cfg!(windows) {
+        let mut c = command("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+    };
+    c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.spawn().map(reap).map_err(|e| e.to_string())
 }
 
 /// Cómo se llama en los menús lo que hace [`reveal`].

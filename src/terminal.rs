@@ -60,6 +60,8 @@ pub struct TermPane {
     scroll_acc: f32,
     /// La carpeta donde arrancó: las rutas relativas de la salida, desde ella.
     pub cwd: std::path::PathBuf,
+    /// El número del proceso que hay dentro.
+    pub pid: Option<u32>,
     /// Lo pulsado con Ctrl: un `fichero:línea` o una dirección web.
     pub link: Option<TermLink>,
     /// Se ha pulsado con el botón derecho: dónde poner el menú.
@@ -102,12 +104,16 @@ impl TermPane {
         }
         let ws = WindowSize { num_lines: lines as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 };
         let pty = tty::new(&options, ws, 0)?;
+        #[cfg(not(windows))]
+        let pid = Some(pty.child().id());
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map(|p| p.get());
         let config = Config { scrolling_history: 10_000, ..Default::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &Size { cols, lines }, proxy.clone())));
         let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
-        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), link: None, menu_at: None })
+        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), pid, link: None, menu_at: None })
     }
 
     /// Lo elegido con el ratón.

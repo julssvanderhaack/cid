@@ -67,6 +67,74 @@ pub fn zoom_step(z: f32, d: i32) -> f32 {
     }
 }
 
+/// Convierte en enlaces lo que lo es y no viene marcado (ver `links::find`).
+pub fn linkify(blocks: &mut [Block], known: &dyn Fn(&str) -> bool) {
+    let runs = |v: &mut Vec<Run>| {
+        let mut out = Vec::with_capacity(v.len());
+        for r in v.drain(..) {
+            let found = if r.style.link.is_some() { vec![] } else { crate::links::find(&r.text, r.style.code, known) };
+            if found.is_empty() {
+                out.push(r);
+                continue;
+            }
+            let chars: Vec<char> = r.text.chars().collect();
+            let mut cut = |a: usize, b: usize, link: Option<String>| {
+                if a < b {
+                    // La vista previa no lo usa: sin su sitio en el fuente.
+                    out.push(Run { text: chars[a..b].iter().collect(), style: Style { link, ..r.style.clone() }, line: r.line, col: r.col + a, end: NO_LINE });
+                }
+            };
+            let mut at = 0;
+            for (a, b, url) in found {
+                cut(at, a, None);
+                cut(a, b, Some(url));
+                at = b;
+            }
+            cut(at, chars.len(), None);
+        }
+        *v = out;
+    };
+    for b in blocks {
+        match b {
+            Block::Heading(_, v) | Block::Para(v) => runs(v),
+            Block::List { items, .. } => items.iter_mut().for_each(|i| linkify(i, known)),
+            Block::Quote(q) => linkify(q, known),
+            Block::Table { rows, .. } => rows.iter_mut().flatten().for_each(runs),
+            Block::Code(..) | Block::Rule | Block::Image { .. } | Block::Anchor(_) => {}
+        }
+    }
+}
+
+/// Un texto con sus direcciones web como enlaces: lo que se dibuja y dónde
+/// está cada una (en caracteres).
+pub fn web_job(text: &str, font: FontId, color: egui::Color32, link: egui::Color32, width: f32) -> (LayoutJob, Vec<(usize, usize, String)>) {
+    let mut found = Vec::new();
+    let mut n = 0;
+    if text.contains("http") {
+        for l in text.split_inclusive('\n') {
+            found.extend(crate::tasks::url_refs(l).into_iter().map(|(a, b, u)| (n + a, n + b, u)));
+            n += l.chars().count();
+        }
+    }
+    if found.is_empty() {
+        return (LayoutJob::simple(text.to_string(), font, color, width), found);
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |x| x.0);
+    let mut at = 0;
+    for (a, b, _) in &found {
+        let (a, b) = (byte(*a), byte(*b));
+        job.append(&text[at..a], 0.0, TextFormat::simple(font.clone(), color));
+        let mut f = TextFormat::simple(font.clone(), link);
+        f.underline = Stroke::new(1.0, link);
+        job.append(&text[a..b], 0.0, f);
+        at = b;
+    }
+    job.append(&text[at..], 0.0, TextFormat::simple(font, color));
+    (job, found)
+}
+
 type Cell = Vec<Run>;
 
 #[derive(Clone, Debug)]
@@ -758,11 +826,11 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
 // ---- el dibujo ----------------------------------------------------------------
 
 /// Dibuja unos bloques ya leídos donde va el siguiente elemento de `ui`, a
-/// todo su ancho y apretados (para el panel de Claude). Devuelve el enlace
-/// pulsado, si lo hay. Sus textos se añaden a `pieces` (los de toda la
+/// todo su ancho y apretados (para el panel del agente). El enlace
+/// pulsado queda en `links::take_hot`. Sus textos se añaden a `pieces` (los de toda la
 /// conversación, para elegirlos con el ratón) y `sel` es lo elegido de ellos.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &Path, pictures: &mut HashMap<String, Option<Picture>>, pieces: &mut Vec<Piece>, sel: Option<(TPos, TPos)>) -> Option<String> {
+pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &Path, pictures: &mut HashMap<String, Option<Picture>>, pieces: &mut Vec<Piece>, sel: Option<(TPos, TPos)>) {
     let w = ui.available_width();
     let at = ui.cursor().min;
     let clip = ui.clip_rect();
@@ -776,7 +844,7 @@ pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &
     // El último bloque deja aire debajo: aquí sobra.
     let h = (end - at.y - size * 0.6).max(0.0);
     let (_, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let mut clicked = None;
+    let mut over = None;
     if let Some(mouse) = resp.hover_pos() {
         // Sobre un texto, el cursor de elegirlo.
         if pieces[first..].iter().any(|pc| Rect::from_min_size(pc.at, pc.galley.size()).contains(mouse)) {
@@ -786,15 +854,14 @@ pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &
             if Rect::from_min_size(*pos, galley.size()).contains(mouse) {
                 let idx = galley.cursor_from_pos(mouse - *pos).index.0;
                 if let Some((_, _, url)) = ranges.iter().find(|(a, b, _)| idx >= *a && idx < *b) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if resp.clicked() {
-                        clicked = Some(url.clone());
-                    }
+                    over = Some(url.clone());
                 }
             }
         }
     }
-    clicked
+    if let Some(url) = &over {
+        crate::links::over(ui, resp, url);
+    }
 }
 
 pub struct PreviewState {
@@ -1285,10 +1352,10 @@ impl Cx<'_> {
                     y += self.text(runs, size, false, color, x, y, w) + size * if self.compact { 0.6 } else { 0.85 };
                 }
                 Block::Code(code, line) => {
-                    let mut job = if self.compact {
-                        LayoutJob::simple(code.clone(), mono(size * 0.9), t.fg, (w - size * 1.8).max(40.0))
+                    let (mut job, links) = if self.compact {
+                        web_job(code, mono(size * 0.9), t.fg, t.blue, (w - size * 1.8).max(40.0))
                     } else {
-                        LayoutJob::simple(code.clone(), mono(size * 0.94), t.fg, f32::INFINITY)
+                        (LayoutJob::simple(code.clone(), mono(size * 0.94), t.fg, f32::INFINITY), vec![])
                     };
                     let ranges = self.mark(&mut job);
                     let galley = self.p.layout_job(job);
@@ -1304,6 +1371,9 @@ impl Cx<'_> {
                     self.found(&ranges, &galley, at, &code_places(code, *line, &ranges));
                     self.line_mark(Some(*line), at.y);
                     self.piece(&cp, at, &galley, visible);
+                    if !links.is_empty() {
+                        self.links.push((at, galley.clone(), links));
+                    }
                     if visible {
                         cp.galley(at, galley, t.fg);
                     }

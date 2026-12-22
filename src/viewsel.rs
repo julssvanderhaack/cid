@@ -251,7 +251,7 @@ impl App {
     pub fn view_menu(&mut self, m: ViewMenu, target: Target) {
         let mut items = Vec::new();
         if let Some(url) = m.link {
-            items.push(MenuItem::new("Abrir el vínculo", "", Action::OpenLink(url.clone())));
+            items.push(MenuItem::new("Abrir el vínculo", "", if matches!(target, Target::Agent) { Action::OpenAgentLink(url.clone()) } else { Action::OpenLink(url.clone()) }));
             items.push(MenuItem::new("Copiar el vínculo", "", Action::CopyText(url)));
         }
         if let Some(path) = m.image {

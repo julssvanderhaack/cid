@@ -1005,7 +1005,7 @@ impl PdfView {
     }
 
     /// Ir a donde lleva un enlace o un marcador (lo de antes queda para volver).
-    fn follow(&mut self, to: &Target, ctx: &egui::Context) {
+    fn follow(&mut self, to: &Target) {
         match to {
             Target::Page(p, xy) => {
                 let y = xy.and_then(|(x, y)| self.geom.get(p - 1).map(|g| apply(&g.2, x, y).1 as f32));
@@ -1017,7 +1017,9 @@ impl PdfView {
             }
             Target::Uri(u) => {
                 let url = if u.contains(':') { u.clone() } else { format!("http://{u}") };
-                ctx.open_url(egui::OpenUrl::new_tab(url));
+                if crate::links::is_web(&url) {
+                    let _ = crate::sys::open_url(&url);
+                }
             }
         }
     }
@@ -1612,7 +1614,7 @@ impl PdfView {
                         Some(Hit::Widget(i)) => self.press_widget(i, &ctx),
                         Some(Hit::Link(i)) => {
                             let to = self.links[i].to.clone();
-                            self.follow(&to, &ctx);
+                            self.follow(&to);
                         }
                         Some(Hit::StampClose(i)) => {
                             self.stamps.remove(i);
@@ -2366,7 +2368,7 @@ impl PdfView {
             match to {
                 // De una miniatura, sin «volver».
                 Target::Page(p, None) if self.side == SideTab::Pages => self.go = Some((p, None)),
-                to => self.follow(&to, &ctx),
+                to => self.follow(&to),
             }
             clicked = true;
         }

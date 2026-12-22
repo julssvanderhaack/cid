@@ -65,7 +65,7 @@ fn serve(msg: &Value, call: impl Fn(&str, &Value) -> Result<String, String>) -> 
             "protocolVersion": msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "cid-editor", "title": "Cid · editor", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Lo que sabe el editor Cid del proyecto abierto. Prefiérelas a grep y a compilar: `references` y `definition` entienden el código (no el texto), `rename` cambia un símbolo en todo el proyecto de una vez, `diagnostics` da los errores del analizador tras editar un fichero, y `run_tests` pasa las pruebas y las deja en el panel del usuario. Las líneas se cuentan desde 1."
+            "instructions": "Lo que sabe el editor Cid del proyecto abierto. Prefiérelas a grep y a compilar: `references` y `definition` entienden el código (no el texto), `rename` cambia un símbolo en todo el proyecto de una vez, `diagnostics` da los errores del analizador tras editar un fichero, y `run_tests` pasa las pruebas y las deja en el panel del usuario. Para ver lo que haces: `run_app` ejecuta el programa y `screenshot` te enseña su ventana. Las líneas se cuentan desde 1."
         }),
         "ping" => json!({}),
         "tools/list" => json!({"tools": tools()}),
@@ -75,7 +75,12 @@ fn serve(msg: &Value, call: impl Fn(&str, &Value) -> Result<String, String>) -> 
                 Ok(t) => (t, false),
                 Err(e) => (e, true),
             };
-            json!({"content": [{"type": "text", "text": text}], "isError": bad})
+            let name = msg.pointer("/params/name").and_then(Value::as_str);
+            // De una captura llega la ruta: al agente va la imagen.
+            match (!bad && name == Some("screenshot")).then(|| crate::shot::read(Path::new(&text))).flatten() {
+                Some(png) => json!({"content": [{"type": "image", "mimeType": "image/png", "data": crate::agent::b64(&png)}], "isError": false}),
+                None => json!({"content": [{"type": "text", "text": text}], "isError": bad}),
+            }
         }
         m => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("no existe el método {m}")}})),
     };
@@ -99,6 +104,9 @@ fn tools() -> Value {
         tool("symbols", "Buscar símbolos", "Las funciones, tipos… del proyecto cuyo nombre empieza así, con su fichero y su línea.", json!({"query": s("El principio del nombre")}), &["query"]),
         tool("rename", "Renombrar", "Cambia el nombre de un símbolo en todo el proyecto y guarda los ficheros. No toca lo que solo se llama igual.", json!({"path": path, "line": line, "symbol": sym, "new_name": s("El nombre nuevo")}), &["path", "symbol", "new_name"]),
         tool("run_tests", "Pasar las pruebas", "Pasa las pruebas del proyecto, las de un fichero o una sola, y dice cuáles fallan y qué ha salido.", json!({"path": path, "name": s("El nombre de una prueba")}), &[]),
+        tool("run_app", "Ejecutar el programa", "Ejecuta el programa del proyecto en una terminal a la vista del usuario, espera unos segundos y devuelve lo que ha escrito y si ha acabado (y con qué código) o sigue en marcha. Para lo que tiene ventana, sigue con `screenshot`.", json!({"seconds": {"type": "integer", "description": "Cuánto esperar, de 1 a 60 (5 si no se dice)"}}), &[]),
+        tool("screenshot", "Ver el programa", "Una imagen de la ventana del programa lanzado con `run_app`. Úsala para comprobar cómo queda lo que has cambiado en una interfaz.", json!({}), &[]),
+        tool("stop_app", "Parar el programa", "Para el programa lanzado con `run_app`.", json!({}), &[]),
         tool("open_file", "Enseñar un fichero", "Abre un fichero en el editor del usuario, en esa línea. Solo si pide verlo.", json!({"path": path, "line": {"type": "integer", "description": "La línea, desde 1"}}), &["path"]),
     ])
 }
@@ -153,6 +161,9 @@ enum Step {
     /// Buscando las pruebas; luego se lanzan.
     Scan { path: Option<PathBuf>, name: Option<String> },
     Tests { which: Vec<(PathBuf, String)> },
+    /// El programa del proyecto, en marcha, hasta entonces.
+    App { until: Instant },
+    Shot { rx: Receiver<Result<PathBuf, String>> },
 }
 
 struct Work {
@@ -518,6 +529,30 @@ impl App {
                 self.rescan_tests(ctx);
                 Ok(Err(Step::Scan { path, name: a["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string) }))
             }
+            "run_app" => {
+                if !self.trusted() {
+                    return Err("El usuario no ha dado confianza a esta carpeta: no se ejecuta nada de ella".into());
+                }
+                // Que no le quite el teclado a quien está escribiendo.
+                let (focus, id) = (self.focus, ctx.memory(|m| m.focused()));
+                self.runner_start(ctx)?;
+                self.focus = focus;
+                if let Some(id) = id {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                let secs = a["seconds"].as_u64().unwrap_or(5).clamp(1, 60);
+                Ok(Err(Step::App { until: now + Duration::from_secs(secs) }))
+            }
+            "stop_app" => {
+                self.runner_stop();
+                Ok(Ok("Parado.".into()))
+            }
+            "screenshot" => {
+                let pid = self.runner.pid.filter(|_| self.runner.code.is_none()).ok_or("No hay ningún programa en marcha: lánzalo con run_app")?;
+                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let to = crate::sys::state_base().ok_or("no hay dónde guardarla")?.join("cid").join(format!("captura-{}-{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+                Ok(Err(Step::Shot { rx: crate::shot::for_agent(pid, to, ctx) }))
+            }
             "open_file" => {
                 let path = self.mcp_path(a)?;
                 let line = (a["line"].as_u64().unwrap_or(1) as usize).saturating_sub(1);
@@ -606,6 +641,21 @@ impl App {
                 *step = Step::Tests { which };
                 None
             }
+            Step::App { until } => {
+                if self.runner.code.is_none() && self.runner.since.is_some() && now < *until {
+                    return None;
+                }
+                let end = match self.runner.code {
+                    Some(c) => format!("Ha acabado con el código {c}."),
+                    None if self.runner.since.is_none() => "El usuario ha cerrado su terminal.".to_string(),
+                    None => "Sigue en marcha (párala con stop_app cuando termines).".to_string(),
+                };
+                Some(Ok(format!("{end} Lo que ha escrito:\n{}", crate::aiact::tail(&self.runner.out, 200))))
+            }
+            Step::Shot { rx } => match rx.try_recv() {
+                Ok(r) => Some(r.map(|p| p.to_string_lossy().into_owned())),
+                Err(_) => late.then(|| Err("La captura no ha llegado a tiempo".into())),
+            },
             Step::Tests { which } => {
                 if self.output.running || self.tests.running.is_some() {
                     return late.then(|| Err("Las pruebas siguen en marcha después de mucho rato; el usuario las tiene en el panel Salida".into()));
@@ -683,7 +733,7 @@ impl App {
             match self.mcp_start(&c.tool, &c.args, ctx) {
                 Ok(Ok(t)) => drop(c.reply.send(Ok(t))),
                 Ok(Err(step)) => {
-                    let wait = if matches!(step, Step::Scan { .. }) { TESTS } else { LSP };
+                    let wait = if matches!(step, Step::Scan { .. } | Step::App { .. }) { TESTS } else { LSP };
                     self.edmcp.work.push(Work { step, reply: c.reply, end: Instant::now() + wait });
                 }
                 Err(e) => drop(c.reply.send(Err(e))),

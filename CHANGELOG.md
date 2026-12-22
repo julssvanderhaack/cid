@@ -5,6 +5,15 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+### Dirigir al agente
+
+- **Resumen del turno**: al acabar el agente sale una tarjeta con los ficheros que ha cambiado y botones para probarlo, comprobarlo, darlo por bueno o volver atrás. «Explícamelo» cuenta en lenguaje llano qué ha cambiado y qué conviene mirar.
+- **Comprobar solo cada turno**: Cid compila el proyecto y pasa sus pruebas al acabar el agente. Si algo falla, se lo devuelve para que lo arregle, tres veces como mucho. Lo pregunta la primera vez en cada carpeta, porque ejecuta código del proyecto y gasta de tu cuenta de IA.
+- **Un commit por turno bueno**, si lo enciendes, en una rama aparte (`cid/…`). Tu rama, lo preparado y tus ficheros no se tocan.
+- **Probarlo y señalar**: lanza el programa y, con «Capturar y señalar», marcas en una captura de su ventana lo que quieres cambiar. El agente también puede lanzarlo y verlo él (te pide permiso).
+- **Empezar desde una idea**: en una carpeta vacía, escribe qué programa quieres. El agente propone un plan y, cuando lo apruebas, lo crea y lo deja compilando. También en Cid → «Proyecto nuevo con IA…».
+- **Memoria del proyecto**: si le corriges algo («no uses esa biblioteca»), Cid ofrece apuntarlo en `CLAUDE.md` o `AGENTS.md`. También con `/recuerda …`.
+
 ### La IA, dentro del editor
 
 - **Editar aquí con IA (Ctrl+I)**: elige código, escribe qué quieres y ve el cambio ahí mismo, con lo que quita y lo que pone. Intro lo aplica, Esc lo deja y puedes pedir otra cosa sobre lo propuesto. No pasa por la conversación.
@@ -25,8 +34,11 @@ Todo se apaga en Ajustes → Modelos de IA.
 
 ### Lo demás
 
+- **Los enlaces del agente se abren**: las direcciones web, en el navegador; los ficheros del proyecto (`src/main.rs:12`), en el editor y en su línea, aunque el agente no los escriba como enlace. Al pasar el ratón se ve a dónde van, y con el botón derecho se copian.
+- **Los enlaces web no se abrían en ninguna parte de Cid** (vista previa, PDF, terminal, «Acerca de»), ni el informe de cobertura. Ya se abren.
 - **Claude propone tu mensaje siguiente**: al acabar de contestar, sale en gris en la caja vacía del panel. **Tab** o **→** lo pone, para mandarlo o cambiarlo; **Esc** o escribir otra cosa lo quita. Se apaga en Ajustes → Modelos de IA → Mensaje siguiente.
 - Con el menú de Cid a la derecha, los submenús como «Recientes» se abren hacia la izquierda y ya no tapan el resto del menú.
+- El explorador enseña los ficheros que crea o borra el agente sin tener que recargarlo, y al abrir otra carpeta la barra de abajo enseña enseguida su rama de git.
 - **Logo nuevo**: la espada del Cid y la pluma cruzadas sobre un pergamino con código.
 
 ## 0.9.8 · 22 de diciembre de 2026

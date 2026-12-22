@@ -699,9 +699,33 @@ Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, 
 
 **El mensaje siguiente**: cuando Claude acaba de contestar, propone en gris qué escribirle después, en la caja vacía. **Tab** o **→** lo pone, para mandarlo o cambiarlo antes; **Esc** o escribir otra cosa lo quita. No siempre hay propuesta: al empezar una conversación, por ejemplo, no suele haberla. Las hace la CLI de Claude y cuentan como uso de tu cuenta; se apagan en **Ajustes → Modelos de IA → Mensaje siguiente**.
 
+Los **enlaces** de sus respuestas se abren con un clic: las direcciones web en el navegador y los ficheros del proyecto (`src/main.rs:12`) en el editor, en esa línea. Al pasar el ratón se ve a dónde van; con el botón derecho se copian.
+
 Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
 
 Al mandar un mensaje, Cid **guarda** lo que tengas sin guardar, para que el agente lea lo último. Si acaba o te pide algo mientras estás en otra ventana, sale un **aviso en el escritorio**.
+
+### Al acabar cada turno
+
+Si el agente ha cambiado algo, sale una tarjeta con los ficheros y lo que puedes hacer:
+
+- **Comprobar** compila el proyecto y pasa sus pruebas. La primera vez en cada carpeta, Cid pregunta si quieres que lo haga solo cada vez. Si lo aceptas y algo falla, se lo devuelve al agente para que lo arregle, tres veces como mucho. Ejecuta código del proyecto y gasta de tu cuenta de IA.
+- **Probarlo** lanza el programa en la terminal. Si falla, «Que lo arregle» le manda la salida.
+- **Capturar y señalar** hace una captura de la ventana del programa: marca con el ratón lo que quieras cambiar, escribe qué («esto, más grande») y mándasela. La ves siempre antes de mandarla. En Hyprland, Sway y X11 encuentra la ventana sola; en otros escritorios se elige con el ratón y, si no hay con qué, puedes pegar tú una captura en la caja.
+- **Explícamelo** cuenta en lenguaje llano qué ha cambiado y qué conviene que mires. Con la comprobación encendida sale solo.
+- **Dar por bueno** quita la tarjeta y las marcas. **Restaurar el proyecto a este punto** vuelve atrás.
+
+En **Ajustes → Modelos de IA → Este proyecto** se cambian las órdenes de comprobar y de ejecutar, y se enciende **guardar cada turno que pase en una rama aparte** (`cid/` y el nombre de la tuya). Tu rama y tus ficheros no se tocan; al final, «Commit limpio…» te lleva al panel de Git para hacer uno solo en la tuya.
+
+La comprobación espera a que la ventana de Cid esté a la vista.
+
+### Empezar desde una idea
+
+En una carpeta vacía, o con **Cid → Proyecto nuevo con IA…**, elige el lenguaje (o que lo elija el agente) y escribe qué programa quieres. Te propone un plan; al aprobarlo, lo crea con una prueba y lo deja compilando. La casilla «Comprobar cada turno y guardar cada avance en git» viene marcada: crea el repositorio y enciende las dos cosas en esa carpeta.
+
+### Lo que tiene que recordar
+
+Cuando un mensaje tuyo suena a regla («no uses boost», «a partir de ahora, comentarios en español»), Cid ofrece apuntarla en `CLAUDE.md` (con Claude) o en `AGENTS.md` (con los demás), que el agente lee en cada conversación. Puedes cambiarla antes de guardarla. `/recuerda …` la apunta directamente.
 
 ### Editar aquí con IA
 

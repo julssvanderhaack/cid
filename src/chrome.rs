@@ -377,6 +377,7 @@ impl App {
                 MenuItem::new("Ventana nueva", "Ctrl+Alt+N", Action::NewWindow),
                 MenuItem::new("Abrir archivo…", "Ctrl+O", Action::OpenFileDialog),
                 MenuItem::new("Abrir carpeta…", "Ctrl+Shift+O", Action::OpenFolderDialog),
+                MenuItem::new("Proyecto nuevo con IA…", "", Action::NewProject),
                 MenuItem::sub("Recientes", recent),
                 MenuItem::new("Recargar del disco", "", Action::Reload).sep().enabled(self.doc().is_some_and(|d| d.path.is_some())),
                 MenuItem::new("Historial local…", "", Action::LocalHistory).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),

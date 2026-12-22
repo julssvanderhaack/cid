@@ -104,6 +104,8 @@ pub enum PromptKind {
     PdfAuthor,
     /// La escala de las medidas de un PDF.
     PdfScale,
+    /// La carpeta de un proyecto nuevo con IA.
+    NewProject,
 }
 
 pub use crate::filedialog::FileDialog;
@@ -1158,7 +1160,7 @@ impl App {
                     ui.painter().text(pos2(lx, ly), Align2::LEFT_CENTER, tr(label), ui_font(s), color);
                     ui.painter().hline(lx..=lx + w, ly + s * 0.65, Stroke::new(1.0, color));
                     if resp.clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        let _ = crate::sys::open_url(&url);
                     }
                     resp.on_hover_text(url);
                     lx += w + 30.0;
@@ -1527,6 +1529,15 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Puntos de control", "Guardar cómo estaba todo el proyecto en cada mensaje (con git, sin tocar la rama)"),
     (2, "Herramientas del editor", "Herramientas del editor"),
     (2, "Herramientas del editor", "Que el agente use lo que sabe Cid: errores, usos, renombrar y pruebas"),
+    (2, "Resumen del turno", "Resumen del turno"),
+    (2, "Resumen del turno", "Al acabar el agente, una tarjeta con lo que ha cambiado, para comprobarlo y probarlo"),
+    (2, "Memoria del proyecto", "Memoria del proyecto"),
+    (2, "Memoria del proyecto", "Cuando le corriges algo, ofrecer apuntarlo en CLAUDE.md o AGENTS.md"),
+    (2, "Este proyecto", "Este proyecto"),
+    (2, "Este proyecto", "Comprobar solo cada turno y, si falla, devolvérselo (3 veces como mucho)"),
+    (2, "Este proyecto", "Guardar cada turno que pase en una rama aparte (cid/…), sin tocar la tuya"),
+    (2, "Este proyecto", "Cómo se comprueba"),
+    (2, "Este proyecto", "Cómo se ejecuta"),
     (2, "Sugerencias al escribir", "Sugerencias al escribir"),
     (2, "Sugerencias al escribir", "Que la IA sugiera mientras escribes código"),
     (2, "Próxima edición", "Próxima edición"),

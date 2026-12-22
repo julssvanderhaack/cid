@@ -12,6 +12,20 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 
 pub const RECENT_MAX: usize = 12;
 
+/// Lo que el usuario ha decidido para una carpeta.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    /// Compilar y pasar las pruebas al acabar cada turno del agente (sin contestar: no).
+    pub check: Option<bool>,
+    /// Con qué orden (vacía: la que se deduce del proyecto).
+    pub check_cmd: String,
+    /// Cómo se ejecuta el programa (vacía: lo mismo).
+    pub run_cmd: String,
+    /// Guardar cada turno bueno en la rama `cid/…`.
+    pub commits: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -154,6 +168,10 @@ pub struct Settings {
     pub agent_checkpoints: bool,
     /// Darle lo que sabe el editor: errores, usos, renombrar, pruebas (`cid --mcp-editor`).
     pub agent_editor_tools: bool,
+    /// La tarjeta al acabar cada turno: qué ha cambiado, comprobarlo, probarlo…
+    pub agent_turn_card: bool,
+    /// Ofrecer apuntar en CLAUDE.md o AGENTS.md lo que se le corrige.
+    pub agent_memory: bool,
     pub agent_cli: String,
     pub agent_width: f32,
     /// El agente de la barra: «» Claude, «copilot» GitHub Copilot,
@@ -167,6 +185,8 @@ pub struct Settings {
     pub layouts: Vec<crate::layouts::Layout>,
     /// Los atajos cambiados: nombre de la orden → «Ctrl+Shift+K» ("" = ninguno).
     pub keys: std::collections::BTreeMap<String, String>,
+    /// Lo de cada carpeta (su ruta entera): comprobar los turnos del agente, cómo se ejecuta…
+    pub projects: std::collections::BTreeMap<String, Project>,
     /// El corrector ortográfico y su diccionario.
     pub spell_check: bool,
     pub spell_lang: String,
@@ -282,12 +302,15 @@ impl Default for Settings {
             agent_hunks: true,
             agent_checkpoints: true,
             agent_editor_tools: true,
+            agent_turn_card: true,
+            agent_memory: true,
             agent_cli: String::new(),
             agent_width: 420.0,
             agent_active: String::new(),
             remotes: Vec::new(),
             layouts: Vec::new(),
             keys: Default::default(),
+            projects: Default::default(),
             spell_check: false,
             spell_lang: crate::spell::lang_default(),
             printer: String::new(),
@@ -332,6 +355,10 @@ impl Default for Settings {
 }
 
 fn path() -> Option<PathBuf> {
+    // Cada prueba empieza con los de fábrica y no deja nada para las demás.
+    if cfg!(test) {
+        return None;
+    }
     Some(crate::sys::config_base()?.join("cid").join("settings.toml"))
 }
 

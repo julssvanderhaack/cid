@@ -129,7 +129,20 @@ pub fn url_refs(line: &str) -> Vec<(usize, usize, String)> {
             continue;
         }
         let len = rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')).unwrap_or(rest.len());
-        let url = rest[..len].trim_end_matches(['.', ',', ')', ']', ';', ':']);
+        let mut url = &rest[..len];
+        // Sin lo que es de la frase; un paréntesis solo si no se abre dentro.
+        while let Some(c) = url.chars().next_back() {
+            let extra = match c {
+                '.' | ',' | ';' | ':' | '!' | '?' | '*' | '»' | '”' => true,
+                ')' => url.matches(')').count() > url.matches('(').count(),
+                ']' => url.matches(']').count() > url.matches('[').count(),
+                _ => false,
+            };
+            if !extra {
+                break;
+            }
+            url = &url[..url.len() - c.len_utf8()];
+        }
         let a = line[..k].chars().count();
         out.push((a, a + url.chars().count(), url.to_string()));
         from = k + len.max(1);

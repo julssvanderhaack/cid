@@ -386,6 +386,8 @@ pub struct AgentState {
     pub plan_doc: Option<u64>,
     /// Lo que hay que contarle a Claude con el próximo mensaje.
     pub note_next: Option<String>,
+    /// El mensaje que se está mandando no lo ha escrito el usuario (ver `turn.rs`).
+    pub(crate) auto: bool,
     /// El cambio que se está revisando en su pestaña (ver `review.rs`).
     pub review: Option<crate::review::Review>,
     /// Una herramienta ha acabado: lo que haya escrito se lee ya.
@@ -470,14 +472,21 @@ pub struct AgentState {
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
 /// el ratón: se apunta en `pieces` y se pinta lo elegido de él.
 fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces: &mut Vec<crate::viewsel::Piece>, sel: Option<(crate::viewsel::TPos, crate::viewsel::TPos)>, sel_col: Color32) -> Rect {
-    let galley = ui.painter().layout(text.to_string(), font, color, ui.available_width());
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    let (job, links) = crate::preview::web_job(text, font, color, ui.visuals().hyperlink_color, ui.available_width());
+    let galley = ui.painter().layout_job(job);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), if links.is_empty() { egui::Sense::hover() } else { egui::Sense::click() });
     if ui.is_rect_visible(rect) {
         crate::viewsel::paint_piece(ui.painter(), sel, pieces.len(), rect.min, &galley, sel_col);
         ui.painter().galley(rect.min, galley.clone(), color);
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    if let Some(m) = resp.hover_pos().filter(|_| !links.is_empty()) {
+        let at = galley.cursor_from_pos(m - rect.min).index.0;
+        if let Some((_, _, url)) = links.iter().find(|(a, b, _)| at >= *a && at < *b) {
+            crate::links::over(ui, resp, url);
+        }
     }
     let sep = if pieces.is_empty() { "" } else { "\n\n" };
     pieces.push(crate::viewsel::Piece { at: rect.min, galley, sep, lead: String::new() });
@@ -894,7 +903,7 @@ fn load_models() -> Vec<(String, String, String)> {
     out
 }
 
-fn b64(data: &[u8]) -> String {
+pub(crate) fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
@@ -1577,6 +1586,8 @@ impl App {
         }
         if std::mem::take(&mut self.agent.touched) {
             self.watch.last_check = None;
+            // Lo que haya creado o borrado, a la vista.
+            self.explorer.refresh();
         }
         // El agente elegido (en Ajustes, que comparten las ventanas): si ya
         // no está en agentes.json (ni es Copilot, OpenCode o Codex), Claude.
@@ -1663,7 +1674,16 @@ impl App {
             self.got_reply(q, r);
         }
         self.sync_agent_mode();
-        self.agent_notices(turn_done || !keep);
+        // Si ahora se va a comprobar, se avisa cuando se sepa cómo ha ido.
+        let hold = turn_done && keep && self.turn.is_some() && self.turn_checks() && !self.agent.told.load(std::sync::atomic::Ordering::Relaxed);
+        self.agent_notices((turn_done && !hold) || !keep);
+        if turn_done && keep {
+            // Los demás no piden que se apruebe: se les contesta que adelante.
+            if !self.agent.is_claude() {
+                self.idea_planned();
+            }
+            self.turn_ended();
+        }
         if turn_done || !keep {
             // Lo que Claude haya cambiado se vuelve a leer (files_tick), y la lista de conversaciones.
             self.refresh_history();
@@ -1671,7 +1691,7 @@ impl App {
     }
 
     /// Avisa en el escritorio si ha acabado o pide algo y Cid no está delante.
-    fn agent_notices(&mut self, done: bool) {
+    pub(crate) fn agent_notices(&mut self, done: bool) {
         let who = self.agent.name();
         let id = self.agent.ask.as_ref().map(|k| k.id.clone()).unwrap_or_default();
         let new_ask = !id.is_empty() && id != self.agent.asked;
@@ -1717,6 +1737,8 @@ impl App {
         // Solo trabaja una IA: el agente de antes se para, y con él lo que
         // estuviera sugiriendo al escribir (ahora sugiere el nuevo).
         self.stop_agent();
+        self.turn = None;
+        self.memo = None;
         self.ai.clear();
         self.ai.error = None;
         let a = &mut self.agent;
@@ -1952,6 +1974,7 @@ impl App {
 
     pub fn new_conversation(&mut self) {
         self.stop_agent();
+        self.idea_planned();
         let a = &mut self.agent;
         a.map.reset();
         a.msgs.clear();
@@ -1962,6 +1985,8 @@ impl App {
         a.ctx_pct = 0.0;
         a.undo_ask = None;
         a.note_next = None;
+        self.turn = None;
+        self.memo = None;
         a.sel.clear();
         a.session = None;
         a.cost = 0.0;
@@ -1976,6 +2001,8 @@ impl App {
 
     pub fn open_conversation(&mut self, id: String) {
         self.stop_agent();
+        self.turn = None;
+        self.memo = None;
         self.agent.sent_drafts.clear();
         self.agent.editing = None;
         self.agent.resume_at = None;
@@ -2492,7 +2519,7 @@ impl App {
         let mut text = self.agent.input.trim().to_string();
         let cli = self.agent.is_cli();
         // «/btw …»: una pregunta aparte, sin parar ni tocar la conversación (con Claude).
-        if cli {
+        if cli && !self.agent.auto {
             if let Some(q) = btw_question(&text).filter(|_| self.agent.is_claude()) {
                 self.agent.input.clear();
                 self.remember_prompt(&text);
@@ -2506,7 +2533,8 @@ impl App {
                 return;
             }
         }
-        if !text.is_empty() {
+        let auto = self.agent.auto;
+        if !text.is_empty() && !auto {
             self.remember_prompt(&text);
         }
         // Un mensaje editado: la conversación sigue desde antes del original.
@@ -2555,6 +2583,12 @@ impl App {
         // Va todo en el primer párrafo (ver `strip_context`).
         let mut context: Vec<String> = Vec::new();
         context.extend(self.save_for_agent());
+        if !busy && !auto {
+            context.extend(self.idea_start());
+        }
+        if !auto && self.agent.msgs.iter().any(|m| m.role == Role::User) {
+            self.memo_look(&text);
+        }
         if self.settings.agent_context {
             if let Some(d) = self.doc().filter(|d| !d.is_media() && !d.temp) {
                 if let Some(p) = &d.path {
@@ -2608,9 +2642,13 @@ impl App {
             self.agent.queued.push((uuid.clone(), shown));
             self.agent.drafts.insert(uuid.clone(), draft);
         } else {
+            if !auto {
+                self.turn_close();
+            }
             self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
             self.agent.sent_drafts.insert(self.agent.msgs.len() - 1, draft.clone());
             self.checkpoint_take(ctx);
+            self.turn_begin();
         }
         // La CLI sigue viva de un mensaje al siguiente; si han cambiado el
         // modelo, los permisos o el programa, se vuelve a lanzar (y retoma
@@ -3247,6 +3285,7 @@ impl App {
         let s = lk.size;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(8.0, 6.0))));
         child.visuals_mut().override_text_color = Some(t.fg);
+        child.visuals_mut().hyperlink_color = t.blue;
         // Lo de la conversación se elige con el ratón aquí (de un mensaje a
         // otro, con su menú), no con la selección de etiquetas de egui.
         child.style_mut().interaction.selectable_labels = false;
@@ -3256,7 +3295,9 @@ impl App {
             let c = list.center();
             let p = ui.painter_at(list);
             crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(c.x, c.y - 40.0), vec2(48.0, 48.0)), self.agent.icon(), color, color);
+            let idea = self.idea_ready();
             match self.agent.other() {
+                None if idea => self.idea_ui(ui, Rect::from_min_max(pos2(list.left() + 14.0, c.y - 4.0), list.max), lk),
                 None => {
                     p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿En qué te ayudo?"), ui_bold(s * 1.1), t.fg);
                     p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
@@ -3320,6 +3361,12 @@ impl App {
             _ => tr("Pensando…").into_owned(),
         };
         let mut think_toggle: Option<usize> = None;
+        let mut turn_act = None;
+        let mut memo_act = None;
+        let project = self.project();
+        let memo_file = self.memo_file();
+        // Solo cuando se va a ver: mira el disco.
+        let can_run = self.turn.as_ref().is_some_and(|t| t.state != crate::turn::State::Working) && self.run_project_cmd().is_some();
         // La última instrucción: si se va de la vista, queda fija arriba.
         let last_user = self.agent.msgs.iter().rposition(|m| m.role == Role::User);
         let mut last_user_rect: Option<Rect> = None;
@@ -3328,15 +3375,24 @@ impl App {
         // Las respuestas se leen como Markdown solo cuando cambian.
         let a = &mut self.agent;
         a.md.retain(|(k, _, _)| *k < a.msgs.len());
+        // Las direcciones y los ficheros del proyecto, como enlaces aunque
+        // no vengan marcados. Buscarlos por todo el proyecto, cuando acaba.
+        let all = self.code.index.as_ref().map(|ix| ix.files.as_slice());
+        let root = &self.root;
+        let read = |m: &Msg| {
+            let mut b = crate::preview::markdown_blocks(&m.text);
+            crate::preview::linkify(&mut b, &|p| crate::links::exists(p, root, all.filter(|_| !m.streaming)));
+            b
+        };
         for (i, m) in a.msgs.iter().enumerate() {
             if m.role != Role::Assistant {
                 continue;
             }
-            let len = m.text.len();
+            let len = m.text.len() * 2 + m.streaming as usize;
             match a.md.iter_mut().find(|(k, _, _)| *k == i) {
                 Some(e) if e.1 == len => {}
-                Some(e) => *e = (i, len, crate::preview::markdown_blocks(&m.text)),
-                None => a.md.push((i, len, crate::preview::markdown_blocks(&m.text))),
+                Some(e) => *e = (i, len, read(m)),
+                None => a.md.push((i, len, read(m))),
             }
         }
         let base = self.root.clone();
@@ -3450,9 +3506,7 @@ impl App {
                     Role::Assistant => {
                         // Con su formato: títulos, listas, tablas, código y enlaces.
                         if let Some((_, _, blocks)) = md.iter().find(|(k, _, _)| *k == i) {
-                            if let Some(url) = crate::preview::draw_compact(ui, blocks, lk, s, &base, pictures, &mut pieces, sel) {
-                                clicked = Some(url);
-                            }
+                            crate::preview::draw_compact(ui, blocks, lk, s, &base, pictures, &mut pieces, sel);
                         }
                         if m.streaming {
                             // El cursor de lo que va llegando (pintado: no todas las fuentes traen «▍»).
@@ -3546,6 +3600,14 @@ impl App {
             ui.set_opacity(1.0);
             if let Some(a) = App::checkpoint_ui(&self.points, ui, usize::MAX, running, &t, s) {
                 point = Some(a);
+            }
+            // El turno que se acaba de ver y lo que se ofrece apuntar.
+            if let Some(turn) = &self.turn {
+                let around = crate::turn::Around { runner: &self.runner, points: &self.points, project: &project, can_run, busy: running };
+                turn_act = crate::turn::card(turn, &around, ui, &t, s);
+            }
+            if let Some(rule) = &mut self.memo {
+                memo_act = crate::memo::card(rule, memo_file, ui, &t, s);
             }
             // Lo que pide el agente antes de seguir, al final de la conversación.
             if let Some(ask) = &mut self.agent.ask {
@@ -3729,6 +3791,18 @@ impl App {
         if btw_close {
             self.agent.btw = None;
         }
+        if let Some(a) = turn_act {
+            let ctx = ui.ctx().clone();
+            self.turn_act(a, &ctx);
+        }
+        match memo_act {
+            Some(true) => {
+                let rule = self.memo.take().unwrap_or_default();
+                self.memo_save(&rule);
+            }
+            Some(false) => self.memo = None,
+            None => {}
+        }
         if let Some(i) = edit_click {
             self.edit_sent(i);
         }
@@ -3814,6 +3888,7 @@ impl App {
         let (mouse, pressed) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_pressed()));
         let hot = !modal && ui.rect_contains_pointer(area) && !mouse.is_some_and(|m| ask_rect.is_some_and(|r| r.contains(m)) || pin_rect.is_some_and(|r| r.contains(m)));
         let out = self.agent.sel.interact(ui, area, hot, &pieces);
+        let hot = crate::links::take_hot(ui.ctx());
         if out.scroll != 0.0 {
             self.agent.scroll_to = Some((shown.state.clamped_offset().y + out.scroll).max(0.0));
         }
@@ -3825,19 +3900,19 @@ impl App {
             self.agent.keys = false;
         }
         if let Some(at) = out.menu {
-            self.view_menu(crate::viewsel::ViewMenu { at, copy: out.chosen, ..Default::default() }, crate::viewsel::Target::Agent);
+            self.view_menu(crate::viewsel::ViewMenu { at, copy: out.chosen, link: hot.over, ..Default::default() }, crate::viewsel::Target::Agent);
         }
-        if let Some(url) = clicked {
-            // Claude habla con rutas de la carpeta del proyecto, no de la del fichero abierto.
-            let url = if url.contains("://") || url.starts_with("mailto:") || url.starts_with('#') || Path::new(&url).is_absolute() {
-                url
-            } else {
-                self.root.join(&url).to_string_lossy().into_owned()
-            };
-            self.actions.push(Action::OpenLink(url));
+        if let Some(path) = clicked {
+            self.actions.push(Action::OpenLink(path));
+        } else if let Some(url) = hot.clicked {
+            self.actions.push(Action::OpenAgentLink(url));
         }
         if let Some(act) = ask_act {
+            let plan = matches!(act, AskAct::Allow) && self.agent.ask.as_ref().is_some_and(|a| a.tool == "ExitPlanMode");
             self.agent.answer(act);
+            if plan {
+                self.idea_planned();
+            }
         }
         if let Some((id, cmd)) = explain {
             let ctx = ui.ctx().clone();
@@ -4047,6 +4122,48 @@ impl App {
         }
     }
 
+    /// Lo de la carpeta abierta: comprobar y guardar los turnos, y sus órdenes.
+    #[allow(clippy::too_many_arguments)]
+    fn project_settings(&mut self, ui: &mut Ui, y: &mut f32, x_label: f32, x_ctl: f32, bh: f32, row_h: f32, lk: &Look, id: Id) {
+        let (t, s) = (&lk.t, lk.size);
+        let label = |ui: &Ui, y: f32, text: &str| {
+            ui.painter().text(pos2(x_label, y + bh * 0.5), Align2::LEFT_CENTER, tr(text), ui_font(s), t.fg);
+        };
+        let old = self.project();
+        let mut p = old.clone();
+        label(ui, *y, "Este proyecto");
+        ui.painter().text(pos2(x_ctl, *y + bh * 0.5), Align2::LEFT_CENTER, self.root.display().to_string(), ui_font(s * 0.9), t.muted);
+        *y += row_h;
+        let mut on = p.check == Some(true);
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-check"), "Comprobar solo cada turno y, si falla, devolvérselo (3 veces como mucho)", &mut on, lk).0 {
+            p.check = Some(on);
+        }
+        *y += row_h;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-commits"), "Guardar cada turno que pase en una rama aparte (cid/…), sin tocar la tuya", &mut p.commits, lk).0 && p.commits {
+            // Solo se guarda lo comprobado.
+            p.check = Some(true);
+        }
+        *y += row_h;
+        // Lo que se deduce, de pista (mirar el disco en cada cuadro sería mucho).
+        let hints = ui.data_mut(|d| d.get_temp::<(std::path::PathBuf, f64, String, String)>(id.with("ai-cmds"))).filter(|h| h.0 == self.root && ui.input(|i| i.time) - h.1 < 3.0);
+        let (_, _, check, run) = hints.unwrap_or_else(|| {
+            let run = crate::check::run_command(&self.root).unwrap_or_default();
+            let h = (self.root.clone(), ui.input(|i| i.time), crate::check::command(&self.root, &[]).unwrap_or_default(), run);
+            ui.data_mut(|d| d.insert_temp(id.with("ai-cmds"), h.clone()));
+            h
+        });
+        for (name, val, hint, key) in [("Cómo se comprueba", &mut p.check_cmd, check, "ai-check-cmd"), ("Cómo se ejecuta", &mut p.run_cmd, run, "ai-run-cmd")] {
+            label(ui, *y, name);
+            let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(360.0, bh));
+            crate::widgets::field(ui, fr, id.with(key), val, if hint.is_empty() { "una orden" } else { &hint }, lk, true);
+            ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("vacía: la que se deduce"), ui_font(s * 0.9), t.muted);
+            *y += row_h;
+        }
+        if p != old {
+            self.set_project(|x| *x = p);
+        }
+    }
+
     /// Ajustes → Modelos de IA.
     #[allow(clippy::too_many_arguments)]
     pub fn ai_settings(&mut self, ui: &mut Ui, y: &mut f32, x_label: f32, x_ctl: f32, bh: f32, row_h: f32, lk: &Look, id: Id, changed: &mut bool) {
@@ -4179,6 +4296,23 @@ impl App {
             *changed = true;
         }
         *y += row_h;
+        label(ui, *y, "Resumen del turno");
+        let mut on = self.settings.agent_turn_card;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-turn"), "Al acabar el agente, una tarjeta con lo que ha cambiado, para comprobarlo y probarlo", &mut on, lk).0 {
+            self.settings.agent_turn_card = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Memoria del proyecto");
+        let mut on = self.settings.agent_memory;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-memory"), "Cuando le corriges algo, ofrecer apuntarlo en CLAUDE.md o AGENTS.md", &mut on, lk).0 {
+            self.settings.agent_memory = on;
+            *changed = true;
+        }
+        *y += row_h;
+        if self.settings.agent_turn_card {
+            self.project_settings(ui, y, x_label, x_ctl, bh, row_h, lk, id);
+        }
         label(ui, *y, "Sugerencias al escribir");
         let mut on = self.settings.ai_suggest;
         if crate::widgets::checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-sug"), "Que la IA sugiera mientras escribes código", &mut on, lk).0 {
@@ -4292,6 +4426,36 @@ mod tests {
 
     /// Lo elegido en la conversación va de un mensaje a otro: la pregunta
     /// (una etiqueta) y la respuesta (Markdown ya leído).
+    /// Las casillas de «Este proyecto», pulsadas de verdad.
+    #[test]
+    fn lo_de_este_proyecto() {
+        let d = std::env::temp_dir().join(format!("cid-proy-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let mut app = App::new_window(&ctx, d.clone(), 1);
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 600.0))), events, ..Default::default() };
+            let mut y = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let lk = app.look();
+                app.project_settings(ui, &mut y, 10.0, 200.0, 30.0, 40.0, &lk, Id::unique("t"));
+            });
+            out.textures_delta.clear();
+            (y, app.project())
+        };
+        assert_eq!(frame(vec![]).0, 200.0);
+        // Guardar los turnos enciende también comprobarlos.
+        let at = pos2(210.0, 95.0);
+        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![b(true)]);
+        frame(vec![b(false)]);
+        let p = frame(vec![]).1;
+        assert_eq!((p.check, p.commits), (Some(true), true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn select_across_messages() {
         use crate::viewsel::{Piece, TextSel};

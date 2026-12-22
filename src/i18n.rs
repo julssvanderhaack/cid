@@ -1197,6 +1197,11 @@ const EN: &[(&str, &str)] = &[
     ("La carpeta está vacía", "The folder is empty"), ("Nada coincide con el filtro", "Nothing matches the filter"),
     ("Nombre del archivo", "File name"), ("Abrir todos", "Open all"), ("Abrir esta carpeta", "Open this folder"),
     ("Ver los ocultos", "Show hidden"), ("{} elegidos", "{} selected"), ("{} elementos", "{} items"),
+    ("Crear una carpeta aquí (Ctrl+Shift+N)", "Create a folder here (Ctrl+Shift+N)"), ("Nombre de la carpeta", "Folder name"),
+    ("Cambiar el nombre de la carpeta elegida (F2)", "Rename the selected folder (F2)"),
+    ("Elige una carpeta de la lista para cambiarle el nombre", "Select a folder in the list to rename it"),
+    ("Ese nombre no vale para una carpeta", "That is not a valid folder name"),
+    ("Cid está usando esa carpeta (es la del proyecto o la de las notas, o las contiene)", "Cid is using that folder (it is, or contains, the project or the notes)"),
     ("Subir a la carpeta de arriba (Retroceso)", "Go to the parent folder (Backspace)"),
     ("ahora mismo", "just now"), ("hace {} min", "{} min ago"), ("hace {} h", "{} h ago"), ("ayer", "yesterday"), ("hace {} días", "{} days ago"),
     // ---- git ----

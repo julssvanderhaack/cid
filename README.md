@@ -228,6 +228,8 @@ Dos trucos: `:25` va a la línea 25 del fichero abierto, y `#nombre` busca funci
 
 **Ctrl+O** abre el diálogo de Cid: lugares a la izquierda (inicio, documentos, el proyecto, recientes), filtro al escribir, columnas con el tamaño y la fecha, y Ctrl+clic para abrir varios a la vez. Ctrl+Shift+O abre una carpeta como proyecto.
 
+En este diálogo, y en los de guardar y exportar, **Nueva carpeta** (Ctrl+Shift+N) crea una carpeta y entra en ella. El lápiz (F2) cambia el nombre de la carpeta elegida. También puedes hacerlo con el clic derecho en la lista.
+
 ![El diálogo de abrir archivo](docs/capturas/manual-abrir-archivo.png)
 
 ### Plantillas

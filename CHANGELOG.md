@@ -3,6 +3,11 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## Sin publicar
+
+- **Carpetas en los diálogos de guardar, exportar y abrir**: el botón «Nueva carpeta» (Ctrl+Shift+N) crea una y entra en ella, y el lápiz (F2) cambia el nombre de la elegida. También están en el clic derecho de la lista.
+- Al renombrar una carpeta, los archivos y las notas abiertos que hay dentro siguen apuntando a su sitio.
+
 ## 0.9.8 · 22 de diciembre de 2026
 
 ### Archivos grandes

@@ -336,6 +336,10 @@ impl App {
         let _ = ctrl;
         let mut close = esc;
         let bh = (s * 2.5).round(); // el alto de los botones
+        if let (true, Dialog::File(fd)) = (esc, &mut dialog) {
+            // Esc cierra primero el menú o el nombre que se escribe.
+            close = !egui::Popup::is_any_open(ui.ctx()) && !fd.cancel_edit();
+        }
         match &mut dialog {
             Dialog::Settings => {
                 let row_h = (s * 2.9).round();

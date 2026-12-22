@@ -3,6 +3,7 @@
 //! ruta que se puede escribir, un filtro que criba según se teclea, y la
 //! lista con tamaño y fecha, que se ordena pulsando las cabeceras. Con las
 //! flechas y Enter se maneja sin ratón; Ctrl+clic elige varios ficheros.
+//! También crea carpetas y les cambia el nombre, escribiendo en la lista.
 
 use crate::app::{Action, App};
 use crate::dialogs::{dialog_frame, expand_home, Dialog, FileMode};
@@ -22,6 +23,15 @@ struct Entry {
     mtime: Option<SystemTime>,
 }
 
+/// El nombre de carpeta que se está escribiendo en la lista.
+struct NameEdit {
+    /// La carpeta a la que se le cambia el nombre; sin ella, es una nueva.
+    old: Option<String>,
+    text: String,
+    first: bool,
+    error: Option<String>,
+}
+
 pub struct FileDialog {
     pub mode: FileMode,
     pub dir: PathBuf,
@@ -37,6 +47,9 @@ pub struct FileDialog {
     hidden: bool,
     sort: (u8, bool),
     reveal: bool,
+    edit: Option<NameEdit>,
+    /// Lo que se elige al volver a leer la carpeta (la que se ha renombrado).
+    reselect: Option<String>,
 }
 
 pub enum Outcome {
@@ -63,7 +76,51 @@ impl FileDialog {
             hidden: false,
             sort: (0, false),
             reveal: false,
+            edit: None,
+            reselect: None,
         }
+    }
+
+    /// Esc deja de escribir el nombre de una carpeta. Devuelve si se escribía.
+    pub fn cancel_edit(&mut self) -> bool {
+        let was = self.edit.take().is_some();
+        self.first |= was;
+        was
+    }
+
+    fn start_edit(&mut self, old: Option<String>) {
+        self.reveal = old.is_some();
+        let text = old.clone().unwrap_or_default();
+        self.edit = Some(NameEdit { old, text, first: true, error: None });
+    }
+}
+
+/// Las teclas de este diálogo que fuera de él son atajos de Cid: crear una
+/// carpeta (Ctrl+Shift+N) y cambiarle el nombre (F2).
+pub fn own_key(key: Key, m: egui::Modifiers) -> bool {
+    match key {
+        Key::N => m.command && m.shift && !m.alt,
+        Key::F2 => !(m.command || m.ctrl || m.shift || m.alt),
+        _ => false,
+    }
+}
+
+/// El nombre vale para una sola carpeta (no es una ruta).
+fn valid_name(name: &str) -> bool {
+    let bad = |c: char| c == '/' || c == '\0' || (cfg!(windows) && (c.is_control() || r#"\<>:"|?*"#.contains(c)));
+    !matches!(name, "" | "." | "..") && !name.contains(bad) && !(cfg!(windows) && name.ends_with('.'))
+}
+
+/// Crea la carpeta `name` en `dir`. Si ya hay algo con ese nombre, es un error.
+fn make_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    if !valid_name(name) {
+        return Err("Ese nombre no vale para una carpeta".into());
+    }
+    let p = dir.join(name);
+    match std::fs::create_dir(&p) {
+        Ok(()) => Ok(p),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("Ya existe {name}")),
+        Err(e) => Err(format!("No se pudo crear: {e}")),
     }
 }
 
@@ -155,6 +212,43 @@ fn places(root: &Path, recent: &[String]) -> Vec<(String, PathBuf, bool)> {
 }
 
 impl App {
+    /// Lleva a cabo el nombre escrito. Devuelve la carpeta nueva, si es nueva.
+    fn finish_folder_edit(&mut self, fd: &mut FileDialog) -> Option<PathBuf> {
+        let mut ed = fd.edit.take()?;
+        let name = ed.text.trim().to_string();
+        if name.is_empty() || ed.old.as_deref() == Some(ed.text.as_str()) || ed.old.as_ref() == Some(&name) {
+            fd.first = true;
+            return None;
+        }
+        // Con la ruta real, como la de los documentos abiertos.
+        let dir = crate::sys::canon(&fd.dir);
+        let done = match &ed.old {
+            None => make_folder(&dir, &name).map(|p| {
+                self.explorer.refresh();
+                self.index_changed(&p);
+                Some(fd.dir.join(&name))
+            }),
+            Some(_) if !valid_name(&name) => Err("Ese nombre no vale para una carpeta".into()),
+            Some(old) => self.rename_path(&dir.join(old), &dir.join(&name)).map(|()| None),
+        };
+        match done {
+            Ok(new) => {
+                fd.first = true;
+                if new.is_none() {
+                    fd.loaded = None;
+                    fd.reselect = Some(name);
+                }
+                new
+            }
+            Err(e) => {
+                ed.error = Some(e);
+                ed.first = true;
+                fd.edit = Some(ed);
+                None
+            }
+        }
+    }
+
     pub fn file_dialog_ui(&mut self, ui: &mut Ui, full: Rect, fd: &mut FileDialog, lk: &Look, id: Id, enter: bool, bh: f32) -> Outcome {
         let t = lk.t.clone();
         let s = lk.size;
@@ -197,6 +291,11 @@ impl App {
         let mut go: Option<PathBuf> = None;
         let mut accept: Vec<PathBuf> = Vec::new();
         let mut close = false;
+        // Mientras se escribe el nombre de una carpeta, Enter y las flechas son
+        // suyos, y pulsar en otro sitio solo termina de escribirlo.
+        let editing = fd.edit.is_some();
+        let enter = enter && !editing;
+        let mut start: Option<Option<String>> = None;
 
         // Arriba: subir, la ruta y el filtro.
         let top = rect.top() + 60.0;
@@ -207,8 +306,11 @@ impl App {
         }
         resp.on_hover_text(tr("Subir a la carpeta de arriba (Retroceso)"));
         let filter_w = 210.0f32.min(rect.width() * 0.28);
+        // Si no cabe el texto del botón, un «+».
+        let new_w = if rect.width() < 700.0 { fh } else { text_w(ui.painter(), &tr("Nueva carpeta"), ui_bold(s)) + 28.0 };
+        let tools_w = new_w + fh + 16.0;
         let pid = id.with("file-path");
-        let pr = Rect::from_min_max(pos2(up.right() + 8.0, top), pos2(rect.right() - 24.0 - filter_w - 8.0, top + fh));
+        let pr = Rect::from_min_max(pos2(up.right() + 8.0, top), pos2(rect.right() - 24.0 - filter_w - 8.0 - tools_w, top + fh));
         let presp = field(ui, pr, pid, &mut fd.path_text, "Carpeta", lk, true);
         if presp.lost_focus() && enter {
             let p = PathBuf::from(expand_home(fd.path_text.trim()));
@@ -223,7 +325,7 @@ impl App {
             }
         }
         let fid = id.with("file-filter");
-        let fr = Rect::from_min_max(pos2(pr.right() + 8.0, top), pos2(rect.right() - 24.0, top + fh));
+        let fr = Rect::from_min_max(pos2(rect.right() - 24.0 - filter_w, top), pos2(rect.right() - 24.0, top + fh));
         let before = fd.filter.clone();
         let fresp = field(ui, fr, fid, &mut fd.filter, "Filtrar…", lk, false);
         if fd.filter != before {
@@ -256,12 +358,35 @@ impl App {
             y.dir.cmp(&x.dir).then(if desc { ord.reverse() } else { ord })
         });
         let n = view.len();
+        if let Some(name) = fd.reselect.take() {
+            fd.sel = view.iter().position(|i| fd.entries[*i].name == name);
+            fd.reveal = true;
+        }
+
+        // Crear una carpeta aquí o cambiarle el nombre a la elegida.
+        let sel_dir = fd.sel.and_then(|k| view.get(k)).map(|i| &fd.entries[*i]).filter(|e| e.dir).map(|e| e.name.clone());
+        let nb = Rect::from_min_size(pos2(pr.right() + 8.0, top), vec2(new_w, fh));
+        let resp = if new_w > fh { outline_button(ui, nb, id.with("new-folder"), "Nueva carpeta", lk, false) } else { icon_button(ui, nb, id.with("new-folder"), Icon::Plus, lk, false, false) };
+        let (key_new, key_ren) = ui.input(|i| {
+            let hit = |k: Key| i.events.iter().any(|ev| matches!(ev, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && own_key(*key, *modifiers)));
+            (hit(Key::N), hit(Key::F2))
+        });
+        if resp.clicked() || key_new {
+            start = Some(None);
+        }
+        resp.on_hover_text(tr("Crear una carpeta aquí (Ctrl+Shift+N)"));
+        let rb = Rect::from_min_size(pos2(nb.right() + 8.0, top), vec2(fh, fh));
+        let resp = ui.add_enabled_ui(sel_dir.is_some(), |ui| icon_button(ui, rb, id.with("rename-folder"), Icon::Edit, lk, false, sel_dir.is_none())).inner;
+        if let (true, Some(name)) = (resp.clicked() || key_ren, &sel_dir) {
+            start = Some(Some(name.clone()));
+        }
+        resp.on_hover_text(tr("Cambiar el nombre de la carpeta elegida (F2)")).on_disabled_hover_text(tr("Elige una carpeta de la lista para cambiarle el nombre"));
 
         // El teclado: flechas, Enter y Retroceso.
         let (down, upk, back, pgdn, pgup) = ui.input(|i| {
             (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Backspace), i.key_pressed(Key::PageDown), i.key_pressed(Key::PageUp))
         });
-        if (filter_focus || no_field) && n > 0 {
+        if !editing && (filter_focus || no_field) && n > 0 {
             let step: isize = if down { 1 } else if upk { -1 } else if pgdn { 12 } else if pgup { -12 } else { 0 };
             if step != 0 {
                 let cur = fd.sel.map(|k| k as isize).unwrap_or(if step > 0 { -1 } else { n as isize });
@@ -269,7 +394,7 @@ impl App {
                 fd.reveal = true;
             }
         }
-        if back && ((filter_focus && before.is_empty()) || no_field) {
+        if back && !editing && ((filter_focus && before.is_empty()) || no_field) {
             go = fd.dir.parent().map(|p| p.to_path_buf());
         }
         let mut open_sel = false;
@@ -353,7 +478,17 @@ impl App {
             }
         }
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, t.border));
-        if ui.rect_contains_pointer(list) {
+        // La carpeta nueva se escribe en una fila encima de las demás.
+        let mut edit_at: Option<Rect> = None;
+        let list = if fd.edit.as_ref().is_some_and(|e| e.old.is_none()) {
+            let r = Rect::from_min_size(list.min, vec2(list.width(), row_h));
+            draw_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(14.0, 14.0)), Icon::Folder, t.blue, t.blue);
+            edit_at = Some(r);
+            Rect::from_min_max(pos2(list.left(), r.bottom()), list.max)
+        } else {
+            list
+        };
+        if !editing && ui.rect_contains_pointer(list) {
             fd.scroll -= ui.input(|i| i.smooth_scroll_delta().y);
         }
         if std::mem::take(&mut fd.reveal) {
@@ -400,17 +535,38 @@ impl App {
                 p.hline(b.left() + 3.0..=b.right() - 3.0, b.center().y - 1.5, Stroke::new(1.0, color));
                 p.hline(b.left() + 3.0..=b.right() - 3.0, b.center().y + 1.5, Stroke::new(1.0, color));
             }
+            let renaming = e.dir && fd.edit.as_ref().is_some_and(|ed| ed.old.as_ref() == Some(&e.name));
+            if renaming {
+                edit_at = Some(r);
+            }
             let name_room = if wide { x_size - x - 34.0 } else { r.width() - 46.0 };
             let font = if e.dir { ui_bold(s) } else { ui_font(s) };
             let name = elide(&p, &e.name, font.clone(), name_room);
-            p.text(pos2(x + 26.0, r.center().y), Align2::LEFT_CENTER, name, font, if hidden { t.muted } else { t.fg });
+            if !renaming {
+                p.text(pos2(x + 26.0, r.center().y), Align2::LEFT_CENTER, name, font, if hidden { t.muted } else { t.fg });
+            }
             if wide {
                 if !e.dir {
                     p.text(pos2(x_date - 14.0, r.center().y), Align2::RIGHT_CENTER, size_text(e.size), ui_font(s * 0.92), t.muted);
                 }
                 p.text(pos2(x_date + 12.0, r.center().y), Align2::LEFT_CENTER, when_text(e.mtime), ui_font(s * 0.92), t.muted);
             }
-            if resp.double_clicked() {
+            resp.context_menu(|ui| {
+                if ui.button(tr("Nueva carpeta")).clicked() {
+                    start = Some(None);
+                    ui.close();
+                }
+                if e.dir && ui.button(tr("Renombrar…")).clicked() {
+                    start = Some(Some(e.name.clone()));
+                    ui.close();
+                }
+            });
+            if editing {
+                // Solo termina de escribirse el nombre.
+            } else if resp.secondary_clicked() {
+                fd.picked.clear();
+                fd.sel = Some(k);
+            } else if resp.double_clicked() {
                 fd.sel = Some(k);
                 open_sel = true;
             } else if resp.clicked() {
@@ -431,7 +587,45 @@ impl App {
                 }
             }
         }
-        if n == 0 {
+        // El hueco sin filas también tiene su menú.
+        let rows_end = list.top() + n as f32 * row_h - fd.scroll;
+        if rows_end < list.bottom() {
+            let r = Rect::from_min_max(pos2(list.left(), rows_end.max(list.top())), list.max);
+            ui.interact(r, id.with("list-empty"), Sense::click()).context_menu(|ui| {
+                if ui.button(tr("Nueva carpeta")).clicked() {
+                    start = Some(None);
+                    ui.close();
+                }
+            });
+        }
+        let mut finish = false;
+        if let Some(ed) = fd.edit.as_mut() {
+            let eid = id.with("folder-name");
+            if let Some(r) = edit_at {
+                let x1 = if wide { x_size - 8.0 } else { r.right() - 8.0 };
+                let er = Rect::from_min_max(pos2(r.left() + 32.0, r.top() + 1.0), pos2(x1, r.bottom() - 1.0));
+                if std::mem::take(&mut ed.first) {
+                    // Con todo elegido: al escribir se cambia entero.
+                    use egui::text::CCursorRange;
+                    let mut st = egui::TextEdit::load_state(ui.ctx(), eid).unwrap_or_default();
+                    st.cursor.set_char_range(Some(CCursorRange::select_all_str(&ed.text)));
+                    egui::TextEdit::store_state(ui.ctx(), eid, st);
+                    ui.memory_mut(|m| m.request_focus(eid));
+                }
+                if field(ui, er, eid, &mut ed.text, "Nombre de la carpeta", lk, false).changed() {
+                    ed.error = None;
+                }
+            }
+            if !ui.memory(|m| m.has_focus(eid)) {
+                if egui::Popup::is_any_open(ui.ctx()) {
+                    // El menú del clic derecho del propio campo.
+                    ui.memory_mut(|m| m.request_focus(eid));
+                } else {
+                    finish = true;
+                }
+            }
+        }
+        if n == 0 && !editing {
             let msg = if fd.entries.is_empty() { "La carpeta está vacía" } else { "Nada coincide con el filtro" };
             p.text(list.center(), Align2::CENTER_CENTER, tr(msg), ui_font(s), t.muted);
         }
@@ -472,7 +666,11 @@ impl App {
             fd.hidden = hidden;
             fd.sel = None;
         }
-        let info = if fd.mode == FileMode::OpenFolder {
+        let error = fd.edit.as_ref().and_then(|e| e.error.as_ref());
+        let info_color = if error.is_some() { t.red } else { t.muted };
+        let info = if let Some(e) = error {
+            tr(e).into_owned()
+        } else if fd.mode == FileMode::OpenFolder {
             fd.dir.to_string_lossy().into_owned()
         } else if fd.picked.len() > 1 {
             tr(&format!("{} elegidos", fd.picked.len())).into_owned()
@@ -480,7 +678,7 @@ impl App {
             tr(&format!("{n} elementos")).into_owned()
         };
         let info = elide(ui.painter(), &info, ui_font(s), (cancel.left() - end - 30.0).max(10.0));
-        ui.painter().text(pos2(end + 18.0, ok.center().y), Align2::LEFT_CENTER, info, ui_font(s), t.muted);
+        ui.painter().text(pos2(end + 18.0, ok.center().y), Align2::LEFT_CENTER, info, ui_font(s), info_color);
         if outline_button(ui, cancel, id.with("cancel"), "Cancelar", lk, false).clicked() {
             close = true;
         }
@@ -517,6 +715,15 @@ impl App {
                     _ => {}
                 },
             }
+        }
+        if editing {
+            go = None;
+            accept.clear();
+            if finish && !close {
+                go = self.finish_folder_edit(fd);
+            }
+        } else if let Some(old) = start {
+            fd.start_edit(old);
         }
         if let Some(d) = go {
             fd.dir = d;
@@ -577,5 +784,118 @@ impl App {
             }
         }
         Outcome::Close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Rig {
+        ctx: egui::Context,
+        app: App,
+        t: f64,
+    }
+
+    impl Rig {
+        fn new(root: &Path) -> Self {
+            let ctx = egui::Context::default();
+            let app = App::new_window(&ctx, root.to_path_buf(), 1);
+            crate::fonts::install(&ctx, "", "", &[]);
+            Self { ctx, app, t: 0.0 }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.t += 0.05;
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(self.t), events, ..Default::default() }, |ui| {
+                // Como en la ventana: primero pasan los atajos de Cid.
+                app.handle_keys(&ui.ctx().clone());
+                app.draw_dialog(ui, rect);
+            });
+            out.textures_delta.clear();
+        }
+
+        fn key(&mut self, key: Key, modifiers: egui::Modifiers) {
+            self.frame(vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+            self.frame(vec![egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }, egui::Event::ModifiersChanged(Default::default())]);
+            self.frame(vec![]);
+        }
+
+        fn text(&mut self, s: &str) {
+            self.frame(vec![egui::Event::Text(s.into())]);
+        }
+
+        fn fd(&mut self) -> &mut FileDialog {
+            match self.app.dialog.as_mut() {
+                Some(Dialog::File(fd)) => fd,
+                _ => panic!("no está el diálogo"),
+            }
+        }
+    }
+
+    const NEW: egui::Modifiers = egui::Modifiers { alt: false, ctrl: true, shift: true, mac_cmd: false, command: true };
+
+    #[test]
+    fn creates_and_renames_folders_from_save_as() {
+        let base = std::env::temp_dir().join(format!("cid-filedlg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("proyecto");
+        std::fs::create_dir_all(root.join("vieja")).unwrap();
+        std::fs::create_dir_all(root.join("otra")).unwrap();
+        let base = crate::sys::canon(&base);
+        let root = base.join("proyecto");
+        std::fs::write(root.join("vieja").join("a.txt"), "hola").unwrap();
+        let mut rig = Rig::new(&root);
+        let doc = crate::doc::Doc::open(1, &root.join("vieja").join("a.txt"), &rig.app.syn).unwrap();
+        rig.app.docs = vec![doc];
+        rig.app.dialog = Some(Dialog::file(FileMode::SaveAs { doc: 1, close: false }, root.clone(), "a.txt".into()));
+        rig.frame(vec![]);
+
+        // Esc quita el nombre a medias, no el diálogo.
+        rig.key(Key::N, NEW);
+        rig.text("nada");
+        rig.key(Key::Escape, Default::default());
+        assert!(rig.fd().edit.is_none() && !root.join("nada").exists());
+
+        // Un nombre repetido se avisa y se puede corregir.
+        rig.key(Key::N, NEW);
+        rig.text("otra");
+        rig.key(Key::Enter, Default::default());
+        assert!(rig.fd().edit.as_ref().unwrap().error.is_some());
+        rig.text("nueva");
+        rig.key(Key::Enter, Default::default());
+        // La nueva se abre, y Enter no ha guardado nada todavía.
+        assert_eq!(rig.fd().dir, root.join("nueva"));
+        assert!(root.join("nueva").is_dir() && rig.app.actions.is_empty());
+        rig.key(Key::Enter, Default::default());
+        assert!(rig.app.actions.iter().any(|a| matches!(a, Action::SaveAsPath(1, p, false) if *p == root.join("nueva").join("a.txt"))));
+
+        // Renombrar: el documento abierto de dentro sigue a su carpeta.
+        rig.app.dialog = Some(Dialog::file(FileMode::Export(crate::print::Export::Html), root.clone(), "a.html".into()));
+        rig.frame(vec![]);
+        rig.fd().sel = Some(2);
+        rig.key(Key::F2, Default::default());
+        assert_eq!(rig.fd().edit.as_ref().unwrap().text, "vieja");
+        rig.text("cambiada");
+        rig.key(Key::Enter, Default::default());
+        assert!(rig.fd().edit.is_none() && !root.join("vieja").exists());
+        assert_eq!(rig.app.docs[0].path.as_ref(), Some(&root.join("cambiada").join("a.txt")));
+        assert_eq!(rig.fd().sel, Some(0));
+
+        // Ni se pisa otra carpeta ni se mueve la del proyecto abierto.
+        assert!(rig.app.rename_path(&root.join("otra"), &root.join("nueva")).is_err());
+        assert!(rig.app.rename_path(&root, &base.join("x")).is_err());
+        assert!(root.join("otra").is_dir());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn folder_names() {
+        for bad in ["", ".", "..", "a/b"] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+        assert!(valid_name("Año 2026") && valid_name(".oculta"));
     }
 }

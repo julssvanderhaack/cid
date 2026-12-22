@@ -397,7 +397,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Abrir archivo** renovado: lugares (inicio, documentos, proyecto,
   recientes), filtro al teclear, tamaño y fecha, ordenar por columnas, ver
   ocultos, manejo con flechas / Enter / Retroceso y `Ctrl+clic` para abrir
-  varios.
+  varios. Aquí y al guardar o exportar se crean carpetas (`Ctrl+Shift+N`) y se
+  renombran (`F2`), también con el clic derecho.
 - **Idioma**: español o inglés, en Ajustes, al momento.
 - **Texto en una cuerda (rope)**: insertar y borrar es rápido en ficheros
   grandes. Deshacer y rehacer por pasos.

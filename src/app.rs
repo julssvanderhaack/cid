@@ -739,12 +739,36 @@ impl App {
 
     /// Si un fichero o una carpeta abiertos se han movido, que la pestaña siga
     /// ese mismo fichero en su sitio nuevo.
+    /// Cambia el nombre de un fichero o una carpeta, sin pisar nada, y pone al
+    /// día lo que lo usa: los documentos abiertos, el índice y el explorador.
+    pub fn rename_path(&mut self, old: &Path, new: &Path) -> Result<(), String> {
+        let used = crate::sys::canon(&self.root).starts_with(old) || crate::notes::dir().starts_with(old);
+        if used {
+            return Err("Cid está usando esa carpeta (es la del proyecto o la de las notas, o las contiene)".into());
+        }
+        // En Windows, cambiar solo mayúsculas encuentra el mismo fichero.
+        let same = cfg!(windows) && old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase();
+        if new.symlink_metadata().is_ok() && !same {
+            return Err(format!("Ya existe {}", new.display()));
+        }
+        std::fs::rename(old, new).map_err(|e| format!("No se pudo renombrar: {e}"))?;
+        self.index_changed(old);
+        self.index_changed(new);
+        self.retarget_open_docs(old, new);
+        self.explorer.refresh();
+        self.psearch.rerun = true;
+        Ok(())
+    }
+
     fn retarget_open_docs(&mut self, old: &Path, new: &Path) {
         let syn = &self.syn;
         for d in self.docs.iter_mut() {
             if let Some(p) = d.path.clone() {
                 if let Ok(rest) = p.strip_prefix(old) {
                     let np = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
+                    if let Some(nv) = d.note.as_mut() {
+                        nv.path = np.clone();
+                    }
                     d.set_path(np, syn);
                 }
             }
@@ -2518,20 +2542,8 @@ impl App {
                 }
             }
             PromptKind::Rename(old) => {
-                let new = old.with_file_name(&value);
-                if new.exists() {
-                    self.say(format!("Ya existe {}", new.display()), true);
-                    return;
-                }
-                match std::fs::rename(&old, &new) {
-                    Ok(()) => {
-                        self.index_changed(&old);
-                        self.index_changed(&new);
-                        self.retarget_open_docs(&old, &new);
-                        self.explorer.refresh();
-                        self.psearch.rerun = true;
-                    }
-                    Err(e) => self.say(format!("No se pudo renombrar: {e}"), true),
+                if let Err(e) = self.rename_path(&old, &old.with_file_name(&value)) {
+                    self.say(e, true);
                 }
             }
         }
@@ -3161,11 +3173,16 @@ impl App {
             self.key_capture = None;
             return;
         }
+        let files = matches!(self.dialog, Some(crate::dialogs::Dialog::File(_)));
         let mut acts = Vec::new();
         let mut alt_hit = false;
         ctx.input_mut(|i| {
             i.events.retain(|ev| {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                    // Crear y renombrar carpetas, en el diálogo de ficheros.
+                    if files && crate::filedialog::own_key(*key, *modifiers) {
+                        return true;
+                    }
                     // Los atajos cambiados mandan.
                     if let Some(c) = crate::keys::combo(*key, *modifiers) {
                         match crate::keys::lookup(&c, term) {

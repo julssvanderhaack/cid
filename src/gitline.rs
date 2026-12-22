@@ -174,6 +174,12 @@ impl App {
                 d.git.key = None;
             }
         }
+        // En un documento grande, ni marcas ni autor: compararlo entero cuesta.
+        if let Some(d) = self.docs.get_mut(self.active).filter(|d| d.big()) {
+            d.git = Default::default();
+            self.gitline.blame = None;
+            return;
+        }
         let Some(repo) = self.git.repo.clone() else { return };
         let on = self.settings.git_gutter;
         // Fuera del repositorio no hay autor de la línea (ni el de otro fichero).

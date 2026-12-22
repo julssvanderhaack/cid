@@ -16,7 +16,7 @@ struct SDoc {
     /// El fichero con el texto sin guardar, si lo hay.
     backup: Option<String>,
     caret: usize,
-    top: f32,
+    top: f64,
     syntax: Option<String>,
     preview: bool,
     /// La copia de aquí de un fichero de otra máquina: cuál.
@@ -76,12 +76,12 @@ pub struct Guest {
     pub id: u64,
     pub state: u64,
     pub caret: usize,
-    pub top: f32,
+    pub top: f64,
     pub path: Option<PathBuf>,
     pub name: String,
     pub syntax: Option<String>,
     pub preview: bool,
-    pub text: Option<String>,
+    pub text: Option<ropey::Rope>,
     pub remote: Option<crate::remote::RemoteFile>,
 }
 
@@ -104,7 +104,7 @@ impl Guest {
             name: d.name.clone(),
             syntax: d.path.is_none().then(|| syn.name(d.syn.syntax).to_string()),
             preview: d.preview.is_some(),
-            text: dirty.then(|| d.buf.text()),
+            text: dirty.then(|| d.buf.rope().clone()),
             remote: d.remote.clone(),
         })
     }
@@ -180,6 +180,7 @@ impl App {
             return false;
         }
         let mut ok = true;
+        let mut later = false;
         let mut keep: Vec<String> = Vec::new();
         let mut s = Session { active: self.active, untitled: self.untitled, ..Default::default() };
         s.breakpoints = self.debug.breakpoints.iter().map(|(p, l)| (p.to_string_lossy().into_owned(), l.iter().copied().collect())).collect();
@@ -194,8 +195,13 @@ impl App {
                 let state = (d.id, d.buf.state());
                 let written = self.backups_written.contains(&state) || async_done(state);
                 if !written || !dir.join(&name).exists() {
-                    let text = d.buf.text();
-                    if !force && text.len() > 256 * 1024 {
+                    // (la cuerda se comparte: copiarla no copia el texto)
+                    let text = d.buf.rope().clone();
+                    if !force && d.big() && backup_serves(&dir.join(&name), d.mtime) && !(d.buf.idle_for().as_secs() >= 2 && d.io_rested()) {
+                        // Uno grande no se reescribe entero cada pocos segundos: vale
+                        // la copia de antes hasta que se pare un poco, y se vuelve a mirar.
+                        later = true;
+                    } else if !force && text.len_bytes() > 256 * 1024 {
                         // Las copias periódicas de un fichero grande, aparte: escribirlo
                         // entero cada pocos segundos daba tirones al escribir. Cuenta
                         // como hecha cuando de verdad se ha escrito (al salir, si no,
@@ -203,11 +209,11 @@ impl App {
                         let file = dir.join(&name);
                         let ticket = next_ticket();
                         std::thread::spawn(move || {
-                            if write_backup(&file, text.as_bytes(), ticket).is_ok() {
+                            if write_backup(&file, &text, ticket).is_ok() {
                                 ASYNC_DONE.lock().unwrap_or_else(|e| e.into_inner()).push(state);
                             }
                         });
-                    } else if write_backup(&dir.join(&name), text.as_bytes(), next_ticket()).is_err() {
+                    } else if write_backup(&dir.join(&name), &text, next_ticket()).is_err() {
                         ok = false;
                         continue;
                     } else {
@@ -241,7 +247,7 @@ impl App {
                     let name = format!("backup-w{}-{}.txt", g.win, g.id);
                     let state = ((g.win << 40) | g.id, g.state);
                     if !self.backups_written.contains(&state) || !dir.join(&name).exists() {
-                        if crate::fsutil::write_atomic(&dir.join(&name), text.as_bytes()).is_err() {
+                        if write_rope(&dir.join(&name), text).is_err() {
                             ok = false;
                             continue;
                         }
@@ -281,7 +287,9 @@ impl App {
                 }
             }
         }
-        self.session_saved = key;
+        if !later {
+            self.session_saved = key;
+        }
         true
     }
 
@@ -370,7 +378,7 @@ impl App {
                 continue;
             }
             if let Some(text) = backup {
-                if d.buf.text() != text {
+                if *d.buf.rope() != text {
                     restore_text(d, &text);
                 }
             }
@@ -379,7 +387,7 @@ impl App {
             d.anchor = pos;
             d.top = sd.top;
             d.reveal = false;
-            if sd.preview {
+            if sd.preview && !d.big() {
                 if let Some(html) = d.previewable() {
                     d.preview = Some(Box::new(crate::preview::PreviewState::new(html).with_zoom(self.settings.preview_zoom)));
                 }
@@ -401,19 +409,28 @@ impl App {
 /// Pone el texto sin guardar encima del que hay en el disco, tocando solo
 /// lo que cambia (así las marcas de línea dicen qué estaba sin guardar).
 pub(crate) fn restore_text(d: &mut Doc, text: &str) {
-    let old = d.buf.text();
-    let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), text.chars().collect());
-    let mut pre = 0;
-    while pre < o.len() && pre < n.len() && o[pre] == n[pre] {
+    let old = d.buf.rope();
+    let (n_old, n_new) = (old.len_chars(), text.chars().count());
+    // Lo que tienen igual por delante y por detrás (caracteres y bytes).
+    let (mut pre, mut pre_b) = (0, 0);
+    for (a, b) in old.chars().zip(text.chars()) {
+        if a != b {
+            break;
+        }
         pre += 1;
+        pre_b += b.len_utf8();
     }
-    let mut suf = 0;
-    while suf < o.len() - pre && suf < n.len() - pre && o[o.len() - 1 - suf] == n[n.len() - 1 - suf] {
+    let (mut suf, mut suf_b) = (0, 0);
+    let rest = n_old.min(n_new) - pre;
+    for (a, b) in old.chars_at(n_old).reversed().zip(text.chars().rev()).take(rest) {
+        if a != b {
+            break;
+        }
         suf += 1;
+        suf_b += b.len_utf8();
     }
-    let mid: String = n[pre..n.len() - suf].iter().collect();
     d.buf.break_group();
-    d.replace_range(pre, o.len() - suf, &mid);
+    d.replace_range(pre, n_old - suf, &text[pre_b..text.len() - suf_b]);
     d.buf.break_group();
 }
 
@@ -431,16 +448,64 @@ fn next_ticket() -> u64 {
     TICKET.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Si la copia que ya hay vale mientras no se escribe otra: la ha escrito este
+/// proceso (los números se repiten de una sesión a otra: podría ser de otro
+/// documento) y no es anterior a lo último guardado en el fichero.
+fn backup_serves(file: &std::path::Path, saved: Option<std::time::SystemTime>) -> bool {
+    let ours = WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(f, _)| f == file);
+    let at = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    ours && at.is_some_and(|at| saved.is_none_or(|s| at > s))
+}
+
+fn write_rope(file: &std::path::Path, text: &ropey::Rope) -> std::io::Result<()> {
+    crate::fsutil::write_atomic_with(file, &mut |w| crate::textio::write(text, &Default::default(), w))
+}
+
 /// Escribe una copia de seguridad, de una en una y sin que una más vieja
 /// (de un hilo que se ha retrasado) pise a una más nueva.
-fn write_backup(file: &std::path::Path, bytes: &[u8], ticket: u64) -> std::io::Result<()> {
+fn write_backup(file: &std::path::Path, text: &ropey::Rope, ticket: u64) -> std::io::Result<()> {
     let mut w = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if w.iter().any(|(f, t)| f == file && *t > ticket) {
         return Ok(()); // ya hay una más nueva
     }
-    crate::fsutil::write_atomic(file, bytes)?;
+    write_rope(file, text)?;
     w.retain(|(f, _)| f != file);
     w.push((file.to_path_buf(), ticket));
     Ok(())
 }
 
+
+#[cfg(test)]
+mod big_tests {
+    use super::*;
+
+    #[test]
+    fn una_copia_ajena_o_vieja_no_vale() {
+        let dir = std::env::temp_dir().join(format!("cid-copias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("backup-2.txt");
+        std::fs::write(&f, "de otra sesión").unwrap();
+        assert!(!backup_serves(&f, None));
+        write_backup(&f, &ropey::Rope::from_str("mío"), next_ticket()).unwrap();
+        let at = std::fs::metadata(&f).unwrap().modified().unwrap();
+        let sec = std::time::Duration::from_secs(1);
+        assert!(backup_serves(&f, None) && backup_serves(&f, Some(at - sec)));
+        // Se guardó el fichero después: la copia ya es más vieja.
+        assert!(!backup_serves(&f, Some(at + sec)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restaurar_toca_solo_lo_que_cambia() {
+        let syn = crate::syntax::Syntaxes::new();
+        for (a, b) in [("uno\ndos ñ 👍\ntres", "uno\nDOS ñ é 👍\ntres"), ("aaa", "aa"), ("aa", "aaaa"), ("", "x"), ("ñ", ""), ("igual", "igual")] {
+            let mut d = Doc::from_text(1, a, None, "a.txt".into(), &syn);
+            restore_text(&mut d, b);
+            assert_eq!(d.buf.text(), b);
+            while d.buf.can_undo() {
+                d.undo();
+            }
+            assert_eq!(d.buf.text(), a);
+        }
+    }
+}

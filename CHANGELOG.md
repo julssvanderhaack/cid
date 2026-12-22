@@ -3,6 +3,23 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## 0.9.8 · 22 de diciembre de 2026
+
+### Archivos grandes
+
+- **Hasta 512 MB** (antes, 64). Cid lee y escribe por bloques: abrir o guardar ya no necesita varias copias del texto en memoria. Con un archivo de 500 MB, el máximo al abrir baja de 1,6 GB a 0,6 GB.
+- **Líneas larguísimas** (JSON o JavaScript en una sola línea): a partir de 10.000 caracteres la línea se ve partida en filas y solo se prepara el trozo visible. Con 10 MB en una línea, cada tecla tardaba 8 segundos y ahora menos de un milisegundo.
+- **Aviso «Archivo grande»** en la barra de abajo desde 8 MB, 300.000 líneas o una línea de 100.000 caracteres. Se edita, se busca y se guarda igual, pero sin coloreado, plegado, símbolos, marcas de git, corrector, autocompletado del servidor, vista previa, ni formato y recorte al guardar. Al pasar el ratón por el aviso se ve la lista.
+- **Buscar** no copia las líneas, y al escribir en un archivo grande espera a que pares para volver a buscar.
+- Las copias de la sesión, el autoguardado y la relectura de un archivo que cambia en el disco se espacian según lo que tarda el archivo en leerse o guardarse.
+
+### Arreglos
+
+- AvPág y RePág con el ajuste de línea avanzaban una sola fila. Ahora avanzan una página.
+- Con millones de líneas, el desplazamiento perdía precisión al final del archivo.
+- Con el ajuste de línea, las filas con letras de otros alfabetos empiezan en su sitio.
+- El aviso de que un archivo tenía bytes rotos al abrirlo se borraba antes de poder leerlo.
+
 ## 0.9.7 · 22 de diciembre de 2026
 
 ### Guardado y recuperación

@@ -18,6 +18,8 @@ mod lens;
 mod langguess;
 mod layouts;
 mod merge;
+mod grandes;
+mod textio;
 mod perfgate;
 mod agentbox;
 mod agentmap;

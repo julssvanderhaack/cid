@@ -1,6 +1,6 @@
 # Cid · Plan de estabilización y rendimiento hasta la versión 1.0
 
-**Actualizado el 21 de diciembre de 2026** · Versión de partida **0.9.5**
+**Actualizado el 22 de diciembre de 2026** · Versión de partida **0.9.5**
 
 El objetivo es proteger el trabajo del usuario, mantener la interfaz fluida y facilitar el mantenimiento de Cid. Las versiones son hitos propuestos. Las casillas marcadas indican trabajo realizado en el código local. La publicación se comprueba por separado.
 
@@ -8,7 +8,7 @@ El objetivo es proteger el trabajo del usuario, mantener la interfaz fluida y fa
 | --- | --- | --- | --- |
 | [0.9.6](#096-guardado-y-recuperación) | Crítica | Guardado y recuperación | Implementación inicial terminada, validación pendiente |
 | [0.9.7](#097-rendimiento-al-guardar) | Alta | Índice incremental y formateo asíncrono | Implementado en local |
-| [0.9.8](#098-archivos-grandes) | Alta | Memoria y archivos grandes | Pendiente |
+| [0.9.8](#098-archivos-grandes) | Alta | Memoria y archivos grandes | Implementado |
 | [0.9.9](#099-mantenimiento-y-diagnóstico) | Media | Arquitectura, diagnóstico y pruebas | Pendiente |
 | [1.0](#10-validación-y-publicación) | Alta | Validación en Linux y Windows | Pendiente |
 
@@ -74,11 +74,15 @@ Archivos principales: [index.rs](src/index.rs), [code.rs](src/code.rs), [tasks.r
 
 ## 0.9.8 Archivos grandes
 
-- [ ] Medir apertura, búsqueda, edición, guardado y consumo máximo de memoria con documentos de 1, 10, 100 y 500 MB. Incluir líneas largas y texto multilingüe.
-- [ ] Identificar dónde se materializan copias completas del búfer. Priorizar las operaciones con mayor coste medido.
-- [ ] Escribir y convertir por bloques cuando sea viable, conservando el reemplazo atómico, la codificación, la marca BOM y los finales de línea.
-- [ ] Medir el coste del historial local y evaluar diferencias entre versiones con puntos de recuperación completos.
-- [ ] Definir umbrales medidos para limitar las funciones costosas en archivos grandes e indicar al usuario qué se ha limitado.
+**Resultados** · [Comparación de tiempos y memoria con la línea base](docs/rendimiento-0.9.8.md). El historial local sigue con copias completas de archivos de hasta 4 MB. Las diferencias ahorrarían en torno al 90 % del espacio, pero el máximo actual (unos 200 MB por archivo) no justifica todavía complicar la recuperación.
+
+- [x] Medir apertura, búsqueda, edición, guardado y consumo máximo de memoria con documentos de 1, 10, 100 y 500 MB. Incluir líneas largas y texto multilingüe.
+- [x] Identificar dónde se materializan copias completas del búfer. Priorizar las operaciones con mayor coste medido.
+- [x] Escribir y convertir por bloques cuando sea viable, conservando el reemplazo atómico, la codificación, la marca BOM y los finales de línea.
+- [x] Medir el coste del historial local y evaluar diferencias entre versiones con puntos de recuperación completos.
+- [x] Definir umbrales medidos para limitar las funciones costosas en archivos grandes e indicar al usuario qué se ha limitado.
+
+**Pendiente para más adelante** · Abrir, buscar y guardar siguen en el hilo de la interfaz: con 500 MB la detienen unos segundos. Al guardar sobre un archivo con enlaces duros o de otro dueño, el contenido anterior se guarda entero en memoria para poder reponerlo.
 
 **Criterio de cierre** · Publicar la comparación de tiempos y memoria frente a la línea base. Comprobar que abrir y guardar sin editar conserva los bytes en los casos compatibles, con formato y recorte de espacios desactivados.
 
@@ -110,5 +114,6 @@ Registrar cada medición con el mismo conjunto de archivos y perfil de compilaci
 | Fecha y revisión | Sistema y equipo | Escenario | Medida inicial | Medida final | Observaciones |
 | --- | --- | --- | --- | --- | --- |
 | 21/12/2026 · 0.9.7 local | Linux · i5-5287U | Guardar un archivo entre 10.000 | 10.000 archivos analizados | 1 archivo analizado | [Tiempos de guardado y actualización](docs/rendimiento-0.9.7.md) |
+| 22/12/2026 · 0.9.8 | Linux · i5-5287U | Abrir 500 MB, memoria máxima | 1.610 MB | 611 MB | [Archivos grandes](docs/rendimiento-0.9.8.md) |
 
 Las propuestas adicionales de mantenimiento y funciones se conservan en [FUTUROS_CAMBIOS.md](FUTUROS_CAMBIOS.md).

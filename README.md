@@ -19,8 +19,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.7-linux-x86_64.tar.gz
-cd cid-0.9.7-linux-x86_64
+tar xf cid-0.9.8-linux-x86_64.tar.gz
+cd cid-0.9.8-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -803,6 +803,7 @@ Los más útiles:
 ## Pruebas
 
 - `cargo test` pasa las pruebas, entre ellas miles de teclas y textos al azar contra el editor, Vim y el comparador (`CID_FUZZ=30000 cargo test fuzz` para más rondas).
+- `pruebas/grandes.sh` mide tiempo y memoria con ficheros de 1 a 500 MB (los deja en `target/medidas`, 1 GB más o menos).
 - `python3 pruebas/raros.py /tmp/raros` crea ficheros difíciles y `pruebas/humo.sh target/debug/cid /tmp/raros` los abre uno a uno en un Cid sin pantalla (hace falta sway y grim) y comprueba que no se cae.
 
 ---

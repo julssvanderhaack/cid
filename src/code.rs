@@ -102,7 +102,9 @@ pub fn word_at(doc: &Doc, pos: usize) -> Option<(usize, usize, String)> {
     let n = doc.buf.len_chars();
     let pos = pos.min(n);
     let (mut a, mut b) = (pos, pos);
-    while a > 0 && doc.buf.char_at(a - 1).is_some_and(is_word) {
+    // (algo de miles de letras seguidas, como un base64, no es una palabra)
+    let (lo, n) = (pos.saturating_sub(1000), n.min(pos + 1000));
+    while a > lo && doc.buf.char_at(a - 1).is_some_and(is_word) {
         a -= 1;
     }
     while b < n && doc.buf.char_at(b).is_some_and(is_word) {
@@ -168,7 +170,7 @@ impl App {
     pub(crate) fn lsp_at(&mut self, pos: usize) -> Option<(String, PathBuf, usize, usize)> {
         let ctx = self.ctx.clone();
         let doc = self.docs.get(self.active)?;
-        if doc.is_media() || doc.buf.len_chars() > 2_000_000 {
+        if doc.is_media() || doc.big() || doc.buf.len_chars() > 2_000_000 {
             return None;
         }
         let path = doc.path.clone()?;

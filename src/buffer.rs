@@ -25,8 +25,14 @@ struct Edit {
     prev: Vec<u64>, // las marcas de sus líneas antes
 }
 
+/// Desde cuántos caracteres una línea es «larga»: se dibuja partida en filas
+/// y solo se prepara el trozo que se ve.
+pub const LONG_LINE: usize = 10_000;
+
 pub struct Buffer {
     rope: Rope,
+    /// Las líneas largas, por orden: (línea, caracteres).
+    longs: Vec<(usize, usize)>,
     seqs: Vec<u64>, // por línea: el cambio que la tocó (0: como vino)
     edits: Vec<Edit>,
     done: usize, // [0, done) aplicados; el resto se puede rehacer
@@ -50,12 +56,18 @@ impl Buffer {
     pub fn check(&self) {
         assert_eq!(self.seqs.len(), self.rope.len_lines(), "una marca por línea");
         assert!(self.done <= self.edits.len());
+        assert_eq!(self.longs, long_lines(&self.rope), "las líneas largas");
     }
 
     pub fn new(text: &str) -> Self {
-        let rope = Rope::from_str(text);
+        Self::from_rope(Rope::from_str(text))
+    }
+
+    /// Con un texto que ya está en su cuerda (los saltos, como «\n»).
+    pub fn from_rope(rope: Rope) -> Self {
         let n = rope.len_lines();
         Self {
+            longs: long_lines(&rope),
             rope,
             seqs: vec![0; n],
             edits: vec![],
@@ -95,6 +107,22 @@ impl Buffer {
         } else {
             n
         }
+    }
+    /// Los caracteres de la línea, si es una línea larga.
+    pub fn long_len(&self, line: usize) -> Option<usize> {
+        self.longs.binary_search_by_key(&line, |l| l.0).ok().map(|i| self.longs[i].1)
+    }
+    pub fn longs(&self) -> &[(usize, usize)] {
+        &self.longs
+    }
+    /// Los caracteres de la línea, sin su salto y sin copiarla.
+    pub fn line_chars(&self, line: usize) -> impl Iterator<Item = char> + '_ {
+        let line = (line < self.len_lines()).then(|| self.rope.line(line));
+        line.into_iter().flat_map(|l| l.chars()).take_while(|c| *c != '\n')
+    }
+    /// El principio de la línea: como mucho `max` caracteres.
+    pub fn line_head(&self, line: usize, max: usize) -> String {
+        self.line_chars(line).take(max).collect()
     }
     pub fn line_end(&self, line: usize) -> usize {
         self.line_start(line) + self.line_len(line)
@@ -163,6 +191,9 @@ impl Buffer {
             }
             self.seqs.splice(line + 1..line + 1, fresh);
         }
+        // Por dentro de lo insertado solo hay que mirar si trae alguna larga.
+        let inner = breaks > 1 && text.split('\n').any(|l| l.len() > LONG_LINE);
+        self.relong(line, 0, breaks, inner);
         at + text.chars().count()
     }
 
@@ -181,6 +212,25 @@ impl Buffer {
             self.seqs.drain(sl + 1..=el);
         }
         self.rope.remove(start..end);
+        self.relong(sl, el - sl, 0, false);
+    }
+
+    /// Pone al día las líneas largas: `line` y las `gone` siguientes son ahora
+    /// `line` y las `new` siguientes. `inner`: mirar también las de en medio.
+    fn relong(&mut self, line: usize, gone: usize, new: usize, inner: bool) {
+        let a = self.longs.partition_point(|l| l.0 < line);
+        let b = self.longs.partition_point(|l| l.0 <= line + gone);
+        for l in &mut self.longs[b..] {
+            l.0 = l.0 - gone + new;
+        }
+        let long = |l: usize| Some((l, self.line_len(l))).filter(|x| x.1 > LONG_LINE);
+        let fresh: Vec<(usize, usize)> = if inner {
+            (line..=line + new).filter_map(long).collect()
+        } else {
+            let last = (new > 0).then_some(line + new);
+            std::iter::once(line).chain(last).filter_map(long).collect()
+        };
+        self.longs.splice(a..b, fresh);
     }
 
     fn record(&mut self, insert: bool, at: usize, len: usize, text: String, prev: Vec<u64>) {
@@ -340,9 +390,66 @@ impl Buffer {
     }
 }
 
+/// Busca las líneas largas de un texto, trozo a trozo.
+fn long_lines(rope: &Rope) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut line, mut run) = (0, 0);
+    let chars = ropey::str_utils::byte_to_char_idx;
+    for chunk in rope.chunks() {
+        let b = chunk.as_bytes();
+        let Some(first) = b.iter().position(|c| *c == b'\n') else {
+            run += chars(chunk, b.len());
+            continue;
+        };
+        run += chars(&chunk[..first], first);
+        if run > LONG_LINE {
+            out.push((line, run));
+        }
+        // (dentro de un trozo de la cuerda, de 1 KB, no cabe una larga)
+        let last = b.iter().rposition(|c| *c == b'\n').unwrap_or(first);
+        line += b.iter().filter(|c| **c == b'\n').count();
+        run = chars(&chunk[last + 1..], b.len() - last - 1);
+    }
+    if run > LONG_LINE {
+        out.push((line, run));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lineas_largas_al_dia() {
+        let long = "ñ".repeat(LONG_LINE + 5);
+        let mut b = Buffer::new(&format!("a\n{long}\nb\n{long}"));
+        assert_eq!(b.longs(), [(1, LONG_LINE + 5), (3, LONG_LINE + 5)]);
+        b.insert(0, "x\ny\n");
+        b.check();
+        assert_eq!(b.long_len(3), Some(LONG_LINE + 5));
+        // Partirla por la mitad, y volver a juntarla deshaciendo.
+        b.break_group();
+        b.insert(b.line_start(3) + 6000, "\n");
+        b.check();
+        assert_eq!(b.longs().len(), 1);
+        b.undo();
+        b.check();
+        assert_eq!(b.longs().len(), 2);
+        // Pegar varias, con una larga en medio; borrar de una larga a otra.
+        b.break_group();
+        b.insert(1, &format!("1\n{long}{long}\n2"));
+        b.check();
+        assert_eq!(b.longs().len(), 3);
+        b.break_group();
+        b.delete(b.line_start(1) + 3, b.line_end(b.len_lines() - 1) - 3);
+        b.check();
+        assert_eq!(b.longs().len(), 0);
+        b.undo();
+        b.check();
+        assert_eq!(b.longs().len(), 3);
+        assert_eq!(b.line_head(1, 3), "ñññ");
+    }
 
     #[test]
     fn insert_delete_undo_redo() {

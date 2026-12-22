@@ -6,7 +6,13 @@ use crate::syntax::{DocSyntax, Syntaxes};
 use std::path::{Path, PathBuf};
 
 pub const TAB_W: usize = 4;
-pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Lo más grande que se abre: hasta donde se ha medido (docs/rendimiento-0.9.8.md).
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Desde aquí un documento es «grande»: se edita, se busca y se guarda, pero
+/// sin lo que cuesta según su tamaño (el coloreado, git, el corrector…).
+const BIG_BYTES: usize = 8 * 1024 * 1024;
+const BIG_LINES: usize = 300_000;
+const BIG_LINE: usize = 100_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -39,7 +45,8 @@ pub struct Doc {
     pub wrap_cols: Option<usize>,
     /// La etiqueta HTML que se está renombrando junto con su pareja.
     pub tag_link: Option<crate::tags::Link>,
-    pub top: f32,                // desplazamiento, en píxeles
+    /// Desplazamiento, en píxeles (con millones de líneas no cabe en un f32).
+    pub top: f64,
     pub left: f32,
     pub max_w: f32,
     pub syn: DocSyntax,
@@ -54,6 +61,13 @@ pub struct Doc {
     pub center: bool,
     /// Con el ajuste de línea: en qué fila de pantalla empieza cada línea.
     pub wrap: crate::editor::WrapMap,
+    /// Las columnas que caben a lo ancho (lo pone el editor al dibujar): en
+    /// ellas se parten las líneas largas, también sin el ajuste de línea.
+    pub view_cols: usize,
+    /// Lo que tardó la última vez en leerse o guardarse: lo que se hace solo
+    /// (releer, autoguardar, la copia de la sesión) se espacia según eso.
+    pub io_time: std::time::Duration,
+    pub io_at: std::time::Instant,
     /// Lo que no es texto: una imagen o un PDF, que se ven en lugar del editor.
     pub image: Option<Box<crate::media::ImageView>>,
     pub pdf: Option<Box<crate::media::PdfView>>,
@@ -138,9 +152,11 @@ pub fn src_col(text: &str, dcol: usize) -> usize {
     text.chars().count()
 }
 
-fn detect_indent(text: &str) -> String {
+fn detect_indent(rope: &ropey::Rope) -> String {
     let (mut tabs, mut two, mut four) = (0, 0, 0);
-    for line in text.lines().take(400) {
+    for line in rope.lines().take(400) {
+        // Solo cómo empieza: una línea puede ser larguísima.
+        let line: String = line.chars().take(5).collect();
         if line.starts_with('\t') {
             tabs += 1;
         } else if line.starts_with("    ") {
@@ -171,11 +187,16 @@ impl Doc {
     }
 
     pub(crate) fn from_text(id: u64, text: &str, path: Option<PathBuf>, name: String, syn: &Syntaxes) -> Self {
-        let first = text.lines().next().unwrap_or("");
-        let syntax = DocSyntax::for_file(syn, &name, first);
+        Self::from_rope(id, ropey::Rope::from_str(text), path, name, syn)
+    }
+
+    fn from_rope(id: u64, rope: ropey::Rope, path: Option<PathBuf>, name: String, syn: &Syntaxes) -> Self {
+        let indent = detect_indent(&rope);
+        let buf = Buffer::from_rope(rope);
+        let syntax = DocSyntax::for_file(syn, &name, &buf.line_head(0, 1000));
         Self {
             id,
-            buf: Buffer::new(text),
+            buf,
             path,
             name,
             crlf: false,
@@ -184,7 +205,7 @@ impl Doc {
             latin1: false,
             enc_note: None,
             utf16: 0,
-            indent: detect_indent(text),
+            indent,
             caret: 0,
             anchor: 0,
             want_col: None,
@@ -201,6 +222,9 @@ impl Doc {
             col_anchor: None,
             center: false,
             wrap: Default::default(),
+            view_cols: 100,
+            io_time: Default::default(),
+            io_at: std::time::Instant::now(),
             image: None,
             note: None,
             pdf: None,
@@ -243,6 +267,47 @@ impl Doc {
             || self.remote.as_ref().is_some_and(|r| r.unsynced)
             || self.note.as_ref().is_some_and(|n| n.dirty)
             || self.pdf.as_ref().is_some_and(|p| p.editable && p.dirty())
+    }
+
+    /// Un documento grande (por lo que ocupa, por sus líneas o por alguna
+    /// larguísima): se le quita lo que cuesta según su tamaño.
+    pub fn big(&self) -> bool {
+        self.buf.rope().len_bytes() > BIG_BYTES || self.buf.len_lines() > BIG_LINES || self.buf.longs().iter().any(|l| l.1 > BIG_LINE)
+    }
+
+    /// Si ya toca hacer solo algo que lee o escribe el documento entero: con
+    /// uno grande, que no se vaya en eso más de la vigésima parte del tiempo.
+    pub fn io_rested(&self) -> bool {
+        self.io_at.elapsed() >= self.io_time * 20
+    }
+
+    fn io_done(&mut self, start: std::time::Instant) {
+        self.io_time = start.elapsed();
+        self.io_at = std::time::Instant::now();
+    }
+
+    fn shape(&self) -> crate::textio::Shape {
+        crate::textio::Shape { crlf: self.crlf, cr_only: self.cr_only, bom: self.bom, latin1: self.latin1, utf16: self.utf16 }
+    }
+
+    /// En qué columnas se parte una línea larga y en cuántas filas; `None` si
+    /// no lo es. En ella cada carácter cuenta una columna (también un
+    /// tabulador): así no hay que recorrerla.
+    pub fn long_rows(&self, line: usize) -> Option<(usize, usize)> {
+        crate::editor::long_rows(&self.buf, line, self.view_cols)
+    }
+
+    /// La columna de pantalla del carácter `col` de una línea.
+    pub fn dcol_of(&self, line: usize, col: usize) -> usize {
+        if self.buf.long_len(line).is_some() { col } else { disp_col(&self.buf.line_text(line), col) }
+    }
+
+    /// El carácter de la línea que está en la columna de pantalla `dcol`.
+    pub fn col_at(&self, line: usize, dcol: usize) -> usize {
+        match self.buf.long_len(line) {
+            Some(n) => dcol.min(n),
+            None => src_col(&self.buf.line_text(line), dcol),
+        }
     }
 
     pub fn is_media(&self) -> bool {
@@ -330,44 +395,31 @@ impl Doc {
             return Ok(doc);
         }
         if meta.len() > MAX_BYTES {
-            return Err("el fichero es demasiado grande (más de 64 MB)".into());
+            return Err("el fichero es demasiado grande (más de 512 MB)".into());
         }
-        let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let fp = crate::fpdump::is_fp(&name);
-        if fp {
-            crate::fpdump::clean(&mut bytes);
-        }
         // UTF-16 con su marca (lo que guardan el Bloc de notas «Unicode», los
-        // .reg, algunos registros de Windows): se lee como texto.
-        let utf16 = crate::encoding::utf16_kind(&bytes);
-        if utf16 == 0 && bytes.contains(&0) {
-            return Err("no es un fichero de texto (tiene bytes nulos)".into());
-        }
-        let (bom, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-            Some(rest) => (true, rest),
-            None => (false, &bytes[..]),
-        };
-        let (mut text, how) = if utf16 != 0 {
-            (crate::encoding::decode_utf16(&bytes).ok_or("no es un UTF-16 que se pueda leer")?, crate::encoding::Read::Utf8)
+        // .reg, algunos registros de Windows) también se lee como texto.
+        let got = if fp {
+            let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            crate::fpdump::clean(&mut bytes);
+            crate::textio::load(|| Ok(&bytes[..]), bytes.len() as u64)?
         } else {
-            crate::encoding::decode(body)
+            crate::textio::load(|| std::fs::File::open(path), meta.len())?
         };
-        let latin1 = how == crate::encoding::Read::Latin1;
-        let crlf = crate::encoding::mostly_crlf(&text);
-        let cr_only = !text.contains('\n') && text.contains('\r');
-        if text.contains('\r') {
-            text = text.replace("\r\n", "\n").replace('\r', "\n");
-        }
-        let mut doc = Self::from_text(id, &text, Some(path.to_path_buf()), name, syn);
-        doc.crlf = crlf;
-        doc.cr_only = cr_only;
-        doc.bom = bom;
-        doc.latin1 = latin1;
-        doc.utf16 = utf16;
-        if let crate::encoding::Read::Repaired(n) = how {
+        let mut doc = Self::from_rope(id, got.rope, Some(path.to_path_buf()), name, syn);
+        doc.crlf = got.shape.crlf;
+        doc.cr_only = got.shape.cr_only;
+        doc.bom = got.shape.bom;
+        doc.latin1 = got.shape.latin1;
+        doc.utf16 = got.shape.utf16;
+        if got.repaired > 0 {
+            let n = got.repaired;
             doc.enc_note = Some(crate::i18n::tr(&format!("Tenía {n} bytes que no eran UTF-8: se han leído como Windows-1252 y se guardará en UTF-8")).into_owned());
         }
+        doc.io_done(start);
         doc.mtime = meta.modified().ok();
         // Los marcadores de un volcado son sus secciones, las que reconoce fpview.
         if fp {
@@ -380,28 +432,13 @@ impl Doc {
         if self.office {
             return Err("es de solo lectura".into());
         }
-        let mut text = self.buf.text();
-        if self.cr_only {
-            text = text.replace('\n', "\r");
-        } else if self.crlf {
-            text = text.replace('\n', "\r\n");
-        }
-        let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 3);
-        if self.utf16 != 0 {
-            bytes = crate::encoding::encode_utf16(&text, self.utf16 == 2);
-        } else if self.bom {
-            bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        }
-        let mut converted = false;
-        if self.utf16 == 0 {
-            if let Some(b) = self.latin1.then(|| crate::encoding::encode_latin1(&text)).flatten() {
-                bytes.extend(b);
-            } else {
-                converted = self.latin1;
-                bytes.extend_from_slice(text.as_bytes());
-            }
-        }
-        crate::fsutil::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
+        let mut shape = self.shape();
+        // Con letras que no caben en Latin-1, en UTF-8 (UTF-16 manda sobre lo demás).
+        let converted = shape.latin1 && shape.utf16 == 0 && !crate::textio::fits_latin1(self.buf.rope());
+        shape.latin1 &= !converted;
+        let rope = self.buf.rope();
+        crate::fsutil::write_atomic_with(path, &mut |w| crate::textio::write(rope, &shape, w)).map_err(|e| e.to_string())?;
         if converted {
             self.enc_note = Some(crate::i18n::tr("Tenía letras que no caben en Latin-1: se ha guardado en UTF-8").into_owned());
             self.latin1 = false;
@@ -409,12 +446,13 @@ impl Doc {
         self.buf.mark_saved();
         self.buf.break_group();
         self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.io_done(start);
         Ok(())
     }
 
     pub fn set_path(&mut self, path: PathBuf, syn: &Syntaxes) {
         self.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let first = self.buf.line_text(0);
+        let first = self.buf.line_head(0, 1000);
         let s = syn.detect(&self.name, &first);
         let fp = crate::fpdump::is_fp(&self.name);
         if fp {
@@ -481,6 +519,8 @@ impl Doc {
     pub fn word_prefix(&self) -> (usize, String) {
         let ls = self.buf.line_start(self.buf.line_of(self.caret));
         let mut a = self.caret;
+        // (en una línea larguísima, una «palabra» puede no acabar nunca)
+        let ls = ls.max(a.saturating_sub(256));
         while a > ls && self.buf.char_at(a - 1).is_some_and(is_word) {
             a -= 1;
         }
@@ -570,11 +610,18 @@ impl Doc {
     }
 
     pub fn move_v(&mut self, delta: isize, extend: bool) {
-        if let Some(wc) = self.wrap_cols.filter(|w| *w > 0) {
-            return self.move_row(delta, extend, wc);
+        if self.wrap_cols.is_some_and(|w| w > 0) || !self.buf.longs().is_empty() {
+            for _ in 0..delta.unsigned_abs() {
+                let before = self.caret;
+                self.move_row(delta.signum(), extend);
+                if self.caret == before {
+                    break;
+                }
+            }
+            return;
         }
         let (line, col) = self.buf.line_col(self.caret);
-        let want = self.want_col.unwrap_or_else(|| disp_col(&self.buf.line_text(line), col));
+        let want = self.want_col.unwrap_or_else(|| self.dcol_of(line, col));
         let last = self.buf.len_lines() as isize - 1;
         let mut target = (line as isize + delta).clamp(0, last) as usize;
         // Lo plegado se salta.
@@ -589,24 +636,35 @@ impl Doc {
         } else if target == line && delta > 0 {
             self.buf.line_end(line)
         } else {
-            self.buf.line_start(target) + src_col(&self.buf.line_text(target), want)
+            self.buf.line_start(target) + self.col_at(target, want)
         };
         self.set_caret(pos, extend);
         self.want_col = Some(want);
     }
 
-    /// ↑ ↓ con el ajuste de línea: una fila de pantalla, que puede ser otro
-    /// trozo de la misma línea. `want_col` es entonces la columna dentro de la fila.
-    fn move_row(&mut self, delta: isize, extend: bool, wc: usize) {
+    /// En qué columnas se parte una línea (todas, si no se parte) y en cuántas filas.
+    fn rows_of(&self, line: usize) -> (usize, usize) {
+        if let Some(r) = self.long_rows(line) {
+            return r;
+        }
+        match self.wrap_cols.filter(|w| *w > 0) {
+            Some(wc) => (wc, self.dcol_of(line, self.buf.line_len(line)).div_ceil(wc).max(1)),
+            None => (usize::MAX, 1),
+        }
+    }
+
+    /// ↑ ↓ con el ajuste de línea (o con líneas largas): una fila de pantalla,
+    /// que puede ser otro trozo de la misma línea. `want_col` es entonces la
+    /// columna dentro de la fila.
+    fn move_row(&mut self, delta: isize, extend: bool) {
         let (line, col) = self.buf.line_col(self.caret);
-        let text = self.buf.line_text(line);
-        let rows_of = |t: &str| disp_col(t, t.chars().count()).div_ceil(wc).max(1);
-        let dcol = disp_col(&text, col);
-        let k = (dcol / wc).min(rows_of(&text) - 1);
-        let want = self.want_col.unwrap_or(dcol - k * wc).min(wc - 1);
+        let (wc, line_rows) = self.rows_of(line);
+        let dcol = self.dcol_of(line, col);
+        let k = (dcol / wc).min(line_rows - 1);
+        let want = self.want_col.unwrap_or(dcol - k * wc);
         let last = self.buf.len_lines() - 1;
         let (target, row) = if delta > 0 {
-            if k + 1 < rows_of(&text) {
+            if k + 1 < line_rows {
                 (line, k + 1)
             } else {
                 let mut t = (line + 1).min(last);
@@ -628,19 +686,18 @@ impl Doc {
                     t = line;
                 }
             }
-            (t, if t == line { 0 } else { rows_of(&self.buf.line_text(t)) - 1 })
+            (t, if t == line { 0 } else { self.rows_of(t).1 - 1 })
         };
         let pos = if target == line && row == k {
             // Arriba del todo o abajo del todo.
             if delta < 0 { self.buf.line_start(line) } else { self.buf.line_end(line) }
         } else {
-            let t = self.buf.line_text(target);
             // Que no se pase al trozo siguiente: el final de una fila es el
             // principio de la de abajo.
-            let rows = rows_of(&t);
-            let mut c = src_col(&t, row * wc + want);
-            if row + 1 < rows && disp_col(&t, c) >= (row + 1) * wc {
-                c = src_col(&t, (row + 1) * wc - 1);
+            let (wc, rows) = self.rows_of(target);
+            let mut c = self.col_at(target, row * wc + want.min(wc - 1));
+            if row + 1 < rows && self.dcol_of(target, c) >= (row + 1) * wc {
+                c = self.col_at(target, (row + 1) * wc - 1);
             }
             self.buf.line_start(target) + c
         };
@@ -651,8 +708,7 @@ impl Doc {
     /// Inicio: primero a lo que no es espacio, y luego al principio.
     pub fn home(&mut self, extend: bool) {
         let (line, col) = self.buf.line_col(self.caret);
-        let text = self.buf.line_text(line);
-        let first = text.chars().take_while(|c| c.is_whitespace()).count();
+        let first = self.buf.line_chars(line).take_while(|c| c.is_whitespace()).count();
         let to = if col == first { 0 } else { first };
         self.set_caret(self.buf.line_start(line) + to, extend);
     }
@@ -733,8 +789,7 @@ impl Doc {
             if !word && self.indent != "\t" {
                 let (line, col) = self.buf.line_col(self.caret);
                 let n = self.indent.len();
-                let text = self.buf.line_text(line);
-                if col > 0 && col % n == 0 && text.chars().take(col).all(|c| c == ' ') {
+                if col > 0 && col % n == 0 && self.buf.line_chars(line).take(col).all(|c| c == ' ') {
                     from = self.caret - n;
                 }
             }
@@ -763,11 +818,11 @@ impl Doc {
         self.buf.break_group();
         self.delete_selection();
         let (line, col) = self.buf.line_col(self.caret);
-        let text = self.buf.line_text(line);
         let mut ins = String::from("\n");
-        ins.extend(text.chars().take(col).take_while(|c| *c == ' ' || *c == '\t'));
-        let before = text.chars().take(col).collect::<String>();
-        if matches!(before.trim_end().chars().last(), Some('{' | '[' | '(' | ':')) && col >= before.trim_end().chars().count() {
+        ins.extend(self.buf.line_chars(line).take(col).take_while(|c| *c == ' ' || *c == '\t'));
+        // Lo último que hay antes del cursor, sin contar los espacios.
+        let last = self.buf.rope().chars_at(self.caret).reversed().take(col).find(|c| !c.is_whitespace());
+        if matches!(last, Some('{' | '[' | '(' | ':')) {
             ins.push_str(&self.indent);
         }
         self.caret = self.buf.insert(self.caret, &ins);
@@ -786,7 +841,7 @@ impl Doc {
                 "\t".to_string()
             } else {
                 let (line, col) = self.buf.line_col(a);
-                let d = disp_col(&self.buf.line_text(line), col);
+                let d = self.dcol_of(line, col);
                 let n = self.indent.len();
                 " ".repeat(n - d % n)
             };
@@ -1165,9 +1220,9 @@ impl Doc {
         if (down && line >= last) || (!down && line == 0) {
             return;
         }
-        let dcol = self.want_col.unwrap_or_else(|| disp_col(&self.buf.line_text(line), col));
+        let dcol = self.want_col.unwrap_or_else(|| self.dcol_of(line, col));
         let target = if down { line + 1 } else { line - 1 };
-        let pos = self.buf.line_start(target) + src_col(&self.buf.line_text(target), dcol);
+        let pos = self.buf.line_start(target) + self.col_at(target, dcol);
         let mut cs: Vec<(usize, usize, bool)> = self.cursors().into_iter().map(|(c, a)| (c, a, false)).collect();
         // Volver sobre el anterior lo quita.
         if let Some(i) = cs.iter().skip(1).position(|c| c.0 == pos) {
@@ -1186,7 +1241,7 @@ impl Doc {
         cs.push((pos, pos, true));
         self.set_cursors(cs);
         let (line, col) = self.buf.line_col(pos);
-        self.col_anchor = Some((line, disp_col(&self.buf.line_text(line), col)));
+        self.col_anchor = Some((line, self.dcol_of(line, col)));
     }
 
     /// La selección en columna, de donde empezó a (línea, columna de pantalla).
@@ -1195,9 +1250,8 @@ impl Doc {
         let (from, to) = (l0.min(line), l0.max(line).min(self.buf.len_lines() - 1));
         let mut cs = Vec::new();
         for l in from..=to {
-            let text = self.buf.line_text(l);
             let ls = self.buf.line_start(l);
-            let (a, c) = (ls + src_col(&text, d0), ls + src_col(&text, dcol));
+            let (a, c) = (ls + self.col_at(l, d0), ls + self.col_at(l, dcol));
             cs.push((c, a, l == line));
         }
         if !cs.iter().any(|c| c.2) {

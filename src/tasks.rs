@@ -569,7 +569,8 @@ impl App {
 
     pub fn begin_format(&mut self, i: usize, target: &Path, save: bool, save_as: bool, close: bool) -> bool {
         let Some(d) = self.docs.get(i) else { return false };
-        if d.is_media() || d.temp || d.office || !self.trusted() {
+        // (uno grande no se da por la tubería al formateador en cada guardado)
+        if d.is_media() || d.temp || d.office || (save && d.big()) || !self.trusted() {
             return false;
         }
         let Some((tool, args)) = formatter(target) else {

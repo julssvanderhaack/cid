@@ -15,9 +15,58 @@ fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
-/// Todas las veces que `query` sale en el texto (dentro de una línea).
+/// Todas las veces que `query` sale en el texto (dentro de una línea). Va
+/// letra a letra por los trozos de la cuerda, sin copiar ninguna línea.
 pub fn find_all(buf: &Buffer, query: &str, ignore_case: bool) -> Vec<Match> {
-    find_in(buf.rope().lines().map(|l| l.chars()), query, ignore_case)
+    let mut out = Vec::new();
+    let fold = |c: char| if !ignore_case { c } else if c.is_ascii() { c.to_ascii_lowercase() } else { lower(c) };
+    let q: Vec<char> = query.chars().map(fold).collect();
+    let Some(&q0) = q.first() else { return out };
+    // Cuánto de lo buscado vale todavía cuando la letra `i` no coincide (KMP).
+    let mut back = vec![0; q.len()];
+    let mut k = 0;
+    for i in 1..q.len() {
+        while k > 0 && q[i] != q[k] {
+            k = back[k - 1];
+        }
+        k += (q[i] == q[k]) as usize;
+        back[i] = k;
+    }
+    let rope = buf.rope();
+    let (mut at, mut have) = (0, 0); // el byte del trozo y cuántas letras coinciden ya
+    for chunk in rope.chunks() {
+        let ascii = chunk.is_ascii();
+        if have == 0 && ascii {
+            // Sin la primera letra no empieza ninguna aquí.
+            let starts = |b: &u8| fold(*b as char) == q0;
+            if !q0.is_ascii() || !chunk.as_bytes().iter().any(starts) {
+                at += chunk.len();
+                continue;
+            }
+        }
+        for (b, c) in chunk.char_indices() {
+            let f = fold(c);
+            while have > 0 && f != q[have] {
+                have = back[have - 1];
+            }
+            have += (f == q[have]) as usize;
+            if have == q.len() {
+                have = 0;
+                let end = rope.byte_to_char(at + b) + 1;
+                let start = end - q.len();
+                let line = rope.char_to_line(start);
+                let ls = rope.line_to_char(line);
+                out.push(Match { line, start: start - ls, end: end - ls });
+                if out.len() >= MATCH_MAX {
+                    return out;
+                }
+            } else if c == '\n' {
+                have = 0; // una coincidencia no pasa de línea
+            }
+        }
+        at += chunk.len();
+    }
+    out
 }
 
 /// Lo mismo en unos textos sueltos (los párrafos y las celdas de una nota):
@@ -78,6 +127,18 @@ pub fn adapt_case(found: &str, replacement: &str, ignore_case: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn por_trozos_igual_que_por_lineas() {
+        // Varios KB, para que haya coincidencias partidas entre dos trozos.
+        let text = "aab aaab AaB İstanbul K ñandú ÑANDÚ 日本語\naa\nab x".repeat(700);
+        let b = Buffer::new(&text);
+        for q in ["aab", "a", "aa", "ñandú", "istanbul", "k", "本語", "x", "zz", "b aaab AaB", "\n", "b\n"] {
+            for ic in [false, true] {
+                assert_eq!(find_all(&b, q, ic), find_in(b.rope().lines().map(|l| l.chars()), q, ic), "{q:?} {ic}");
+            }
+        }
+    }
 
     #[test]
     fn finds_and_adapts() {

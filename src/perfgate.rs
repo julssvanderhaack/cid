@@ -27,30 +27,30 @@ fn big_rust(n: usize) -> String {
     s
 }
 
-fn stats(mut v: Vec<Duration>) -> (Duration, Duration) {
+pub(crate) fn stats(mut v: Vec<Duration>) -> (Duration, Duration) {
     v.sort();
     let med = v[v.len() / 2];
     let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
     (med, p95)
 }
 
-struct Rig {
+pub(crate) struct Rig {
     ctx: egui::Context,
-    syn: Syntaxes,
+    pub(crate) syn: Syntaxes,
     theme: crate::theme::Theme,
     rect: Rect,
     t: f64,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, "", "", &[]);
         Self { ctx, syn: Syntaxes::new(), theme: crate::theme::builtin().remove(0), rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0)), t: 0.0 }
     }
 
     /// Un fotograma del editor con `events`; devuelve cuánto ha tardado.
-    fn frame(&mut self, doc: &mut Doc, events: Vec<egui::Event>) -> Duration {
+    pub(crate) fn frame(&mut self, doc: &mut Doc, events: Vec<egui::Event>) -> Duration {
         self.t += 1.0 / 60.0;
         let cx = EdCx {
             theme: &self.theme,

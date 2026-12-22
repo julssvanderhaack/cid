@@ -1,6 +1,6 @@
 //! Escribir ficheros sin dejarlos a medias.
 
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 
 /// La carpeta personal: `HOME` y, en Windows, `USERPROFILE`.
@@ -44,12 +44,13 @@ fn in_place(_target: &Path) -> bool {
 /// Escribe encima del fichero (cuando no se puede con un temporal): sin
 /// vaciarlo antes, y si algo falla a medias (disco lleno…) vuelve a poner lo
 /// que había. (`fs::write` lo vaciaba primero: un fallo lo dejaba a medias.)
-fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_in_place(path: &Path, body: Body) -> std::io::Result<()> {
     let old = std::fs::read(path).ok();
     let res = (|| {
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
-        f.write_all(bytes)?;
-        f.set_len(bytes.len() as u64)?;
+        put(&mut f, body)?;
+        let end = f.stream_position()?;
+        f.set_len(end)?;
         f.sync_all()
     })();
     if res.is_err() {
@@ -70,12 +71,27 @@ fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// permisos y sigue los enlaces simbólicos. Si no se puede crear el temporal
 /// (carpeta sin permiso de escritura), escribe encima como antes.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, &mut |w| w.write_all(bytes))
+}
+
+/// Lo que escribe el contenido, por trozos.
+type Body<'a> = &'a mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>;
+
+fn put(f: &mut std::fs::File, body: Body) -> std::io::Result<()> {
+    let mut w = std::io::BufWriter::with_capacity(256 << 10, f);
+    body(&mut w)?;
+    w.flush()
+}
+
+/// Como `write_atomic`, con el contenido por trozos: no hace falta tenerlo
+/// entero en memoria.
+pub fn write_atomic_with(path: &Path, body: Body) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return write_in_place(path, bytes);
+        return write_in_place(path, body);
     };
     if in_place(&target) {
-        return write_in_place(&target, bytes);
+        return write_in_place(&target, body);
     }
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     // Uno distinto por escritura: también se escribe desde otros hilos.
@@ -84,10 +100,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = dir.join(format!(".{}.cid-{}-{n}.tmp", name.to_string_lossy(), std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else {
-        return write_in_place(&target, bytes);
+        return write_in_place(&target, body);
     };
     let res = (|| {
-        f.write_all(bytes)?;
+        put(&mut f, body)?;
         if let Ok(meta) = std::fs::metadata(&target) {
             let _ = f.set_permissions(meta.permissions());
         }

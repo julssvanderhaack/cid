@@ -14,10 +14,19 @@ const CP1252: [char; 32] = [
     '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
-fn byte_char(b: u8) -> char {
+pub(crate) fn byte_char(b: u8) -> char {
     if (0x80..0xA0).contains(&b) { CP1252[(b - 0x80) as usize] } else { b as char }
 }
 
+/// La letra como byte de Windows-1252, si cabe.
+pub(crate) fn char_byte(c: char) -> Option<u8> {
+    match c as u32 {
+        0..=0x7F | 0xA0..=0xFF => Some(c as u8),
+        _ => CP1252.iter().position(|&x| x == c).map(|i| 0x80 + i as u8),
+    }
+}
+
+#[cfg(test)]
 /// Cómo se ha leído.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Read {
@@ -28,6 +37,9 @@ pub enum Read {
     Repaired(usize),
 }
 
+/// Lee un texto entero de una vez: es la regla con la que las pruebas comparan
+/// lo que `textio.rs` lee por bloques.
+#[cfg(test)]
 pub fn decode(bytes: &[u8]) -> (String, Read) {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return (s.to_string(), Read::Utf8);
@@ -55,28 +67,31 @@ pub fn decode_latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| byte_char(b)).collect()
 }
 
+#[cfg(test)]
 /// El texto en Windows-1252; `None` si tiene letras que no caben.
 pub fn encode_latin1(text: &str) -> Option<Vec<u8>> {
-    text.chars()
-        .map(|c| match c as u32 {
-            0..=0x7F | 0xA0..=0xFF => Some(c as u8),
-            _ => CP1252.iter().position(|&x| x == c).map(|i| 0x80 + i as u8),
-        })
-        .collect()
+    text.chars().map(char_byte).collect()
 }
 
-/// Si es UTF-16 con marca: 0 no, 1 little endian, 2 big endian.
-pub fn utf16_kind(bytes: &[u8]) -> u8 {
+/// La marca de UTF-16 con que empieza: 0 ninguna, 1 little endian, 2 big endian.
+pub fn utf16_mark(head: &[u8]) -> u8 {
     // (FF FE 00 00 sería UTF-32: no se lee como UTF-16)
-    if bytes.starts_with(&[0xFF, 0xFE]) && !bytes.starts_with(&[0xFF, 0xFE, 0, 0]) && bytes.len() % 2 == 0 {
+    if head.starts_with(&[0xFF, 0xFE]) && !head.starts_with(&[0xFF, 0xFE, 0, 0]) {
         1
-    } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() % 2 == 0 {
+    } else if head.starts_with(&[0xFE, 0xFF]) {
         2
     } else {
         0
     }
 }
 
+/// Si es UTF-16 con marca (y un número par de bytes): como `utf16_mark`.
+#[cfg(test)]
+pub fn utf16_kind(bytes: &[u8]) -> u8 {
+    if bytes.len() % 2 == 0 { utf16_mark(bytes) } else { 0 }
+}
+
+#[cfg(test)]
 /// El texto de un UTF-16 con marca (sin ella); `None` si está roto.
 pub fn decode_utf16(bytes: &[u8]) -> Option<String> {
     let be = utf16_kind(bytes) == 2;
@@ -84,6 +99,7 @@ pub fn decode_utf16(bytes: &[u8]) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
+#[cfg(test)]
 /// El texto en UTF-16, con su marca.
 pub fn encode_utf16(text: &str, be: bool) -> Vec<u8> {
     let mut out = if be { vec![0xFE, 0xFF] } else { vec![0xFF, 0xFE] };

@@ -85,6 +85,9 @@ pub fn word_items(doc: &Doc, prefix: &str, syntax: &str) -> Vec<Item> {
         let first = line.saturating_sub(AROUND);
         let last = (line + AROUND).min(doc.buf.len_lines());
         let (a, b) = (doc.buf.line_start(first), if last >= doc.buf.len_lines() { doc.buf.len_chars() } else { doc.buf.line_start(last) });
+        // Con líneas larguísimas alrededor, un trozo a cada lado del cursor.
+        const REACH: usize = 200_000;
+        let (a, b) = (a.max(doc.caret.saturating_sub(REACH)), b.min(doc.caret + REACH));
         pos = a;
         for chunk in doc.buf.rope().slice(a..b).chunks() {
             for c in chunk.chars() {

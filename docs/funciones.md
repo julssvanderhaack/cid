@@ -401,6 +401,13 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Idioma**: español o inglés, en Ajustes, al momento.
 - **Texto en una cuerda (rope)**: insertar y borrar es rápido en ficheros
   grandes. Deshacer y rehacer por pasos.
+- **Archivos grandes**, hasta 512 MB: se leen y se escriben por bloques.
+  Desde 8 MB, 300.000 líneas o una línea de 100.000 caracteres, la barra de
+  abajo dice «Archivo grande» y se quita lo que cuesta según el tamaño
+  (coloreado, plegado, símbolos, git, corrector, servidor de lenguaje, vista
+  previa, y formato y recorte al guardar). Una línea de más de 10.000
+  caracteres se ve partida en filas, también sin el ajuste de línea. El
+  historial local guarda copias de ficheros de hasta 4 MB.
 - **Historial de cambios por línea, como Notepad++**: una barrita junto al
   número, naranja mientras la línea no se ha guardado y verde una vez
   guardada. Deshacer devuelve a cada línea la marca que tenía.
@@ -1078,6 +1085,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/unimark.rs` | Los caracteres invisibles o que engañan |
 | `src/langguess.rs` | Adivinar el lenguaje de lo pegado |
 | `src/perfgate.rs` | Las pruebas de rendimiento |
+| `src/grandes.rs` | Las mediciones y pruebas con ficheros grandes (`pruebas/grandes.sh`) |
 | `src/split.rs` | La vista partida |
 | `src/diff.rs` | El comparador de textos |
 | `src/git.rs` | El panel de git |
@@ -1098,6 +1106,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/gitline.rs` | Las marcas de git, el blame y los conflictos |
 | `src/tasks.rs` | Tareas, la salida y dar formato |
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
+| `src/textio.rs` | Leer y escribir ficheros por bloques, sin copias enteras en memoria |
 | `src/encoding.rs` | Leer y escribir UTF-8, Latin-1 / Windows-1252 y UTF-16, y adivinar el fin de línea |
 | `src/fuzz.rs` | Las pruebas a lo bruto (solo en `cargo test`): teclas, órdenes y textos al azar |
 | `src/spell.rs` | El corrector ortográfico |

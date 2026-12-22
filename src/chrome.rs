@@ -24,6 +24,10 @@ struct Sn {
 /// La pestaña «Depurar» entre las de abajo.
 const DEBUG_TAB: usize = usize::MAX;
 
+/// Qué se ha quitado en un documento grande.
+pub const BIG_NOTE: &str =
+    "Archivo grande: sin coloreado, plegado, símbolos, marcas de git, corrector, autocompletado del servidor, vista previa ni formato y recorte al guardar";
+
 impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -1152,6 +1156,9 @@ impl App {
             self.symbols = nv.headings().into_iter().map(|(b, name, depth)| crate::syntax::Symbol { line: b, name, kind: 4, depth }).collect();
             self.symbols_key = (u64::MAX, 0, 0);
             caret_line = nv.cur.b;
+        } else if self.docs.get(self.active).is_some_and(|d| d.big()) {
+            // En un documento grande no hay símbolos (los vacía la ruta).
+            self.ensure_symbols();
         } else if let Some(doc) = self.docs.get_mut(self.active) {
             let last = doc.buf.len_lines().saturating_sub(1);
             pending = !doc.syn.ensure(&self.syn, &doc.buf, last, std::time::Duration::from_millis(5));
@@ -1591,7 +1598,7 @@ impl App {
             self.settings.save();
         }
         y += bh + 8.0;
-        self.refresh_search();
+        self.search_again(true);
 
         // La lista de líneas encontradas.
         let list = Rect::from_min_max(pos2(rect.left(), y), rect.max);
@@ -1621,7 +1628,7 @@ impl App {
         let mut pick = None;
         if let Some(doc) = self.docs.get(self.active) {
             for i in first..n.min(first + (list.height() / row_h) as usize + 2) {
-                let m = self.search.matches[i];
+                let mut m = self.search.matches[i];
                 let r = Rect::from_min_size(pos2(list.left() + 10.0, list.top() + i as f32 * row_h - scroll), vec2(list.width() - 20.0, row_h));
                 let resp = ui.interact(r.intersect(list), Id::unique(("match", i)), Sense::click());
                 let current = self.search.current == Some(i);
@@ -1637,7 +1644,16 @@ impl App {
                         if !doc.office {
                             p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, m.line + 1, ui_font(s), t.muted);
                         }
-                        doc.buf.line_text(m.line).to_string()
+                        if doc.buf.long_len(m.line).is_some() {
+                            // De una línea larga, solo lo de alrededor.
+                            let ls = doc.buf.line_start(m.line);
+                            let from = m.start.saturating_sub(40);
+                            let text = doc.buf.slice(ls + from, (ls + m.end + 80).min(doc.buf.line_end(m.line)));
+                            m = crate::search::Match { start: m.start - from, end: m.end - from, ..m };
+                            text
+                        } else {
+                            doc.buf.line_text(m.line)
+                        }
                     }
                 };
                 // En un Word, la línea como se lee (sin las etiquetas del HTML).
@@ -2041,7 +2057,7 @@ impl App {
                 self.ai.tick(Some(&self.docs[self.active]), copilot, &cli, &model, &self.root, &syntax, &ctx);
             }
             let ghost = if self.ai_on() && editor_keys { self.ai.display(&self.docs[self.active]) } else { None };
-            { let _t = crate::prof::t("refresh_search"); self.refresh_search(); }
+            { let _t = crate::prof::t("refresh_search"); self.search_again(true); }
             let show_matches = self.search_active();
             let hints = self.eol_hints();
             let test_marks = self.test_marks();
@@ -2935,6 +2951,19 @@ impl App {
                 self.trusted();
             }
             resp.on_hover_text(tr("Sin servidores de lenguaje ni formato al guardar: pulsa para confiar en la carpeta"));
+            right_edge = r.left() - 12.0;
+        }
+        // Un documento grande va sin algunas cosas: cuáles, al pasar por encima.
+        if self.doc().is_some_and(|d| d.big() && !d.is_media() && !d.office) {
+            let label = tr("Archivo grande");
+            let w = text_w(&p, &label, ui_bold(s)) + 16.0;
+            let r = Rect::from_min_max(pos2(right_edge - w, bar.top() + 3.0), pos2(right_edge, bar.bottom() - 2.0));
+            let resp = ui.interact(r, Id::unique("status-big"), Sense::hover());
+            if resp.hovered() {
+                p.rect_filled(r, lk.radius.min(r.height() * 0.5), t.raised);
+            }
+            p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, ui_bold(s), t.warn);
+            resp.on_hover_text(tr(BIG_NOTE));
             right_edge = r.left() - 12.0;
         }
         // Los errores y avisos del fichero: se pulsan para verlos en lista.

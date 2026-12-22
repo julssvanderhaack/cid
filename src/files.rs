@@ -108,7 +108,7 @@ impl App {
                 if e.0 != v {
                     *e = (v, Instant::now());
                 }
-                if e.1.elapsed() > Duration::from_millis(1500) {
+                if e.1.elapsed() > Duration::from_millis(1500) && d.io_rested() {
                     // Si ha cambiado en el disco no se pisa: lo decide el aviso de abajo.
                     let disk = d.path.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
                     if self.dialog.is_none() && (d.mtime.is_none() || disk == d.mtime) {
@@ -144,6 +144,10 @@ impl App {
                 continue;
             }
             if !d.dirty() {
+                // Un registro grande que no para de crecer no se relee sin parar.
+                if !d.io_rested() {
+                    continue;
+                }
                 if let Ok(mut fresh) = crate::doc::Doc::open(d.id, &p, &self.syn) {
                     if d.preview.is_some() {
                         fresh.preview = d.preview.take();
@@ -256,7 +260,7 @@ impl App {
 
     pub fn set_encoding(&mut self, which: u8) {
         let Some(d) = self.docs.get_mut(self.active) else { return };
-        if which == 2 && crate::encoding::encode_latin1(&d.buf.text()).is_none() {
+        if which == 2 && !crate::textio::fits_latin1(d.buf.rope()) {
             self.say("Hay caracteres que no caben en Latin-1", true);
             return;
         }

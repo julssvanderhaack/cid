@@ -348,6 +348,15 @@ impl DocSyntax {
         self.fp = true;
     }
 
+    /// Suelta lo analizado (y su memoria): un documento grande va sin colorear.
+    pub fn forget(&mut self) {
+        if !self.spans.is_empty() || !self.states.is_empty() {
+            self.states = vec![];
+            self.spans = vec![];
+            self.depths = vec![];
+        }
+    }
+
     pub fn invalidate(&mut self, line: usize) {
         // En un volcado, una línea cambiada puede hacer (o deshacer) títulos de tabla las de encima.
         let line = if self.fp { line.saturating_sub(crate::fpdump::HEADER_REACH) } else { line };

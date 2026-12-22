@@ -52,13 +52,15 @@ fn list(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
 }
 
 /// Guarda una copia de lo que se acaba de guardar (en otro hilo).
-pub fn record(path: &Path, text: String) {
-    if text.len() > MAX_SIZE {
+pub fn record(path: &Path, text: &ropey::Rope) {
+    // (se mira antes de copiar nada: de un fichero grande no se guarda copia)
+    if text.len_bytes() > MAX_SIZE {
         return;
     }
+    let text = text.clone();
     let Some(dir) = dir_for(path) else { return };
     let path = path.to_path_buf();
-    std::thread::spawn(move || save_copy(&dir, &path, &text));
+    std::thread::spawn(move || save_copy(&dir, &path, &text.to_string()));
 }
 
 fn save_copy(dir: &Path, path: &Path, text: &str) {

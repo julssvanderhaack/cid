@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "Cid Text Editor";
 /// La fecha de esta versión (la 0.6).
-pub const RELEASE_DATE: &str = "13 de diciembre de 2026";
+pub const RELEASE_DATE: &str = "22 de diciembre de 2026";
 /// El aviso de la licencia, en «Acerca de».
 pub const WARRANTY: &str = "Este programa es software libre: puede redistribuirlo y/o modificarlo bajo los términos de la Licencia Pública General de GNU publicada por la Free Software Foundation, versión 3 o (a su elección) cualquier versión posterior.\n\nEste programa no tiene ningún tipo de garantía de uso: se distribuye tal cual, con la esperanza de que sea útil, pero SIN NINGUNA GARANTÍA, ni siquiera la garantía implícita de COMERCIABILIDAD o de IDONEIDAD PARA UN PROPÓSITO PARTICULAR. El autor no se hace responsable de los daños que pueda causar su uso. Consulte la Licencia Pública General de GNU para más detalles.";
 pub const DEFAULT_FONT: f32 = 14.0;
@@ -919,9 +919,8 @@ impl App {
             match opened {
                 Ok(mut doc) => {
                     self.next_id += 1;
-                    if let Some(note) = doc.enc_note.take() {
-                        self.say(note, true);
-                    }
+                    let big = doc.big();
+                    let note = doc.enc_note.take();
                     // Una pestaña «sin título» vacía y sin tocar deja su sitio.
                     let replace = self.docs.len() == 1
                         && self.docs[0].path.is_none()
@@ -936,7 +935,12 @@ impl App {
                     }
                     Settings::add_recent(&mut self.settings.recent_files, &path.to_string_lossy());
                     self.settings.save();
-                    self.say("", false);
+                    // (al final: antes, el «» de abajo borraba el aviso)
+                    match (note, big) {
+                        (Some(note), _) => self.say(note, true),
+                        (None, true) => self.say(crate::chrome::BIG_NOTE, false),
+                        _ => self.say("", false),
+                    }
                 }
                 Err(e) if e.contains("bytes nulos") => {
                     // Un fichero binario: en hexadecimal.
@@ -1024,7 +1028,7 @@ impl App {
         let Some(doc) = self.docs.get_mut(i) else { return false };
         if !doc.is_media() && !doc.temp && !doc.office {
             doc.format = None;
-            if self.settings.trim_on_save {
+            if self.settings.trim_on_save && !doc.big() {
                 doc.trim_trailing();
             }
             if format && self.settings.format_on_save && self.begin_format(i, &path, true, save_as, close) {
@@ -1097,7 +1101,7 @@ impl App {
         if !text {
             doc.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         } else if self.settings.local_history {
-            crate::history::record(&path, doc.buf.text());
+            crate::history::record(&path, doc.buf.rope());
         }
         let remote = doc.remote.is_some();
         match doc.enc_note.take() {
@@ -1946,6 +1950,9 @@ impl App {
                     release_focus(ctx);
                 }
             }
+            Action::TogglePreview if self.doc().is_some_and(|d| d.big() && d.preview.is_none() && d.sheet.is_none() && d.can_preview()) => {
+                self.say("El documento es demasiado grande para la vista previa", true);
+            }
             Action::TogglePreview if self.doc().is_some_and(|d| d.is_tex()) => {
                 // LaTeX se ve compilado, al lado.
                 self.split_preview();
@@ -2537,6 +2544,12 @@ impl App {
     }
 
     pub fn refresh_search(&mut self) {
+        self.search_again(false);
+    }
+
+    /// Pone al día lo encontrado. `lazy`: si solo ha cambiado el texto de un
+    /// documento grande, puede esperar a que se deje de escribir.
+    pub fn search_again(&mut self, lazy: bool) {
         let ignore = self.settings.ignore_case;
         let Some(doc) = self.docs.get(self.active) else {
             self.search.matches.clear();
@@ -2548,6 +2561,12 @@ impl App {
         let version = doc.note.as_ref().map_or(doc.buf.version(), |nv| nv.version);
         let key = (doc.id, version, query, ignore);
         if key == self.search.key {
+            return;
+        }
+        // Al escribir en un documento grande no se vuelve a buscar en cada tecla.
+        let typing = lazy && doc.big() && (key.0, &key.2, key.3) == (self.search.key.0, &self.search.key.2, self.search.key.3);
+        if typing && doc.buf.idle_for() < std::time::Duration::from_millis(400) {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(410));
             return;
         }
         match doc.note.as_ref() {
@@ -2893,7 +2912,7 @@ impl App {
             self.popup = None;
             return;
         }
-        let has_path = doc.path.is_some() && doc.buf.len_chars() < 2_000_000;
+        let has_path = doc.path.is_some() && !doc.big() && doc.buf.len_chars() < 2_000_000;
         // Sin las palabras, solo los esqueletos (salvo con Ctrl+Espacio).
         let words_on = manual || self.settings.suggest_words;
         let key = if has_path && words_on { self.lsp_key(&syntax, ctx) } else { None };

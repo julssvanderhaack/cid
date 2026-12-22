@@ -9,7 +9,13 @@ impl App {
     /// Las definiciones del fichero activo, al día (las comparte con Navegar).
     pub fn ensure_symbols(&mut self) -> bool {
         let Some(doc) = self.docs.get_mut(self.active) else { return false };
-        // En un fichero grande, mientras se escribe se queda la lista de antes:
+        // En un documento grande no hay lista: sale de colorearlo entero.
+        if doc.big() {
+            self.symbols_key = (doc.id, doc.buf.version(), 0);
+            self.symbols.clear();
+            return false;
+        }
+        // En un fichero largo, mientras se escribe se queda la lista de antes:
         // rehacerla (colorear hasta el final y recorrerlo entero) en cada letra
         // frenaba la escritura. Se rehace al parar un momento.
         let big = doc.buf.len_lines() > 3000;

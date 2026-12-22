@@ -232,7 +232,7 @@ impl App {
         if scope == Scope::Nothing || self.spell.rx.is_some() {
             return;
         }
-        let Some(key) = self.doc().map(|d| (d.id, d.buf.version())) else { return };
+        let Some(key) = self.doc().filter(|d| !d.big()).map(|d| (d.id, d.buf.version())) else { return };
         if self.spell.key == Some(key) {
             return;
         }

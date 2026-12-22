@@ -6,6 +6,9 @@
 use crate::doc::{disp_col, Doc};
 use std::collections::HashMap;
 
+/// De las líneas plegadas y marcadas se recuerda cómo empiezan.
+const SEEN: usize = 300;
+
 #[derive(Default)]
 pub struct Folds {
     /// Las líneas que abren un pliegue cerrado.
@@ -53,7 +56,8 @@ impl Doc {
 
     fn compute_fold_end(&self, line: usize) -> Option<usize> {
         let n = self.buf.len_lines();
-        if line + 1 >= n {
+        // (en uno grande no se pliega: buscar dónde acaba un bloque lo recorre)
+        if line + 1 >= n || self.big() || self.buf.long_len(line).is_some() {
             return None;
         }
         // Un volcado de visor_pv: cada sección, hasta la siguiente.
@@ -144,7 +148,7 @@ impl Doc {
                         && delta > 0
                         && seen.get(l).is_some_and(|t| {
                             let to = (*l as isize + delta) as usize;
-                            to < n && buf.line_text(to) == *t && buf.line_text(*l) != *t
+                            to < n && buf.line_head(to, SEEN) == *t && buf.line_head(*l, SEEN) != *t
                         });
                     if *l > pivot || moved {
                         *l = (*l as isize + delta).max(0) as usize;
@@ -161,7 +165,7 @@ impl Doc {
         self.folds.closed.retain(|l| *l < n);
         self.folds.marks.retain(|l| *l < n);
         self.folds.lines = n;
-        self.folds.seen = self.folds.closed.iter().chain(self.folds.marks.iter()).map(|l| (*l, self.buf.line_text(*l).to_string())).collect();
+        self.folds.seen = self.folds.closed.iter().chain(self.folds.marks.iter()).map(|l| (*l, self.buf.line_head(*l, SEEN))).collect();
         let mut hidden = Vec::new();
         let closed = self.folds.closed.clone();
         let mut keep = Vec::new();
@@ -223,6 +227,9 @@ impl Doc {
             }
             return;
         }
+        if self.big() {
+            return;
+        }
         let mut l = cl;
         loop {
             if !self.folds.closed.contains(&l) && self.fold_end(l).is_some_and(|e| e >= cl) {
@@ -238,7 +245,7 @@ impl Doc {
 
     pub fn fold_all(&mut self, fold: bool) {
         self.folds.closed.clear();
-        if fold {
+        if fold && !self.big() {
             let n = self.buf.len_lines().min(200_000);
             let mut l = 0;
             while l < n {

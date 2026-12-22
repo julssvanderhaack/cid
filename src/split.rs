@@ -31,7 +31,7 @@ pub struct SplitState {
     /// Los dos ficheros se desplazan a la vez.
     pub lock: bool,
     /// Cómo estaban los dos al final del último fotograma: (ids, desplazamientos).
-    lock_last: Option<((u64, u64), (f32, f32))>,
+    lock_last: Option<((u64, u64), (f64, f64))>,
     cur: u64,
     prev: u64,
 }
@@ -69,6 +69,8 @@ impl App {
         if self.split.view == Some(Split::Preview) {
             self.split.view = None;
             self.split.preview = None;
+        } else if self.doc().is_some_and(|d| d.big() && d.can_preview()) {
+            self.say("El documento es demasiado grande para la vista previa", true);
         } else if self.doc().is_some_and(|d| d.can_preview()) {
             self.split.view = Some(Split::Preview);
         }
@@ -217,7 +219,7 @@ impl App {
                     side_used = self.tex_preview_ui(ui, rect, lk, !modal, steps);
                     return;
                 }
-                let Some(html) = doc.previewable() else {
+                let Some(html) = doc.previewable().filter(|_| !doc.big()) else {
                     ui.painter().rect_filled(rect, 0.0, lk.t.surface);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Este fichero no tiene vista previa"), ui_font(lk.size), lk.t.muted);
                     return;

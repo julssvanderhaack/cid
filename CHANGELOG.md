@@ -3,6 +3,10 @@
 Lo nuevo de cada versión, de la más reciente a la más antigua. Lo que aún no
 se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
+## Sin publicar
+
+- **Logo nuevo**: la espada del Cid y la pluma cruzadas sobre un pergamino con código.
+
 ## 0.9.8 · 22 de diciembre de 2026
 
 ### Archivos grandes

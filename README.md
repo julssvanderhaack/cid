@@ -521,7 +521,7 @@ Los documentos de Word (`.docx`, `.doc`), LibreOffice (`.odt`) y RTF se ven en p
 
 ![El comparador lado a lado](docs/capturas/manual-comparador.png)
 
-- **Lado a lado** o **Unificado**, arriba a la izquierda.
+- Se abre en **Unificado**, como git; arriba a la izquierda se cambia a **Lado a lado**.
 - Las palabras que cambian se resaltan dentro de cada línea.
 - **Solo cambios** esconde lo que es igual.
 - Las flechas, **N** y **P** (o F7 y F8) saltan de cambio en cambio.
@@ -695,7 +695,9 @@ Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, 
 
 ![El historial de conversaciones, con buscador y por fechas](docs/capturas/manual-claude-historial.png)
 
-**Lo que va cambiando**: en la barra de abajo, al lado del botón del agente, salen las líneas que lleva añadidas y quitadas (**+12 −3**), también mientras trabaja. Al pulsarlas se abre una pestaña con los ficheros cambiados a la izquierda y, del elegido, el antes y el ahora en paralelo.
+**Lo que va cambiando**: en la barra de abajo, al lado del botón del agente, salen las líneas que lleva añadidas y quitadas (**+12 −3**), también mientras trabaja. Al pulsarlas se abre una pestaña con los ficheros cambiados a la izquierda y, del elegido, lo que ha cambiado.
+
+**Cuánto llevas gastado**: con el **clic derecho** en el botón del agente, abajo a la derecha, salen los límites de tu suscripción y cuándo se reinician, los tokens de cada día de la semana y los de cada modelo. Funciona con Claude, Codex y Copilot (de Copilot, solo los tokens).
 
 **El mensaje siguiente**: cuando Claude acaba de contestar, propone en gris qué escribirle después, en la caja vacía. **Tab** o **→** lo pone, para mandarlo o cambiarlo antes; **Esc** o escribir otra cosa lo quita. No siempre hay propuesta: al empezar una conversación, por ejemplo, no suele haberla. Las hace la CLI de Claude y cuentan como uso de tu cuenta; se apagan en **Ajustes → Modelos de IA → Mensaje siguiente**.
 

@@ -34,6 +34,8 @@ Todo se apaga en Ajustes → Modelos de IA.
 
 ### Lo demás
 
+- **El uso, de un vistazo**: el clic derecho en el botón del agente enseña los límites de la suscripción y cuándo se reinician, los tokens de cada día de la semana y los de cada modelo. Los límites de Claude salen sin tener que hablar antes con él, también los de un solo modelo. Vale para Claude, Codex y Copilot (este no dice sus límites).
+- **Las comparaciones se abren unificadas**, como las de git: también las de «Comparar…» y las del panel de Git. Arriba a la izquierda se cambia a «Lado a lado».
 - **Los enlaces del agente se abren**: las direcciones web, en el navegador; los ficheros del proyecto (`src/main.rs:12`), en el editor y en su línea, aunque el agente no los escriba como enlace. Al pasar el ratón se ve a dónde van, y con el botón derecho se copian.
 - **Los enlaces web no se abrían en ninguna parte de Cid** (vista previa, PDF, terminal, «Acerca de»), ni el informe de cobertura. Ya se abren.
 - **Claude propone tu mensaje siguiente**: al acabar de contestar, sale en gris en la caja vacía del panel. **Tab** o **→** lo pone, para mandarlo o cambiarlo; **Esc** o escribir otra cosa lo quita. Se apaga en Ajustes → Modelos de IA → Mensaje siguiente.

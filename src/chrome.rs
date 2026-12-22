@@ -2874,15 +2874,15 @@ impl App {
             if self.agent.running {
                 p.circle_filled(pos2(r.right() - 4.0, r.top() + 4.0), 3.0, t.warn);
             }
-            let claude = self.agent.is_claude();
+            let usage = crate::usage::has_usage(&self.agent.cur);
             if resp.clicked() {
                 self.actions.push(Action::ToggleAgent);
             }
             if resp.secondary_clicked() {
-                self.actions.push(if claude { Action::AgentUsage(pos2(r.right(), bar.top() - 6.0)) } else { Action::PickAgent });
+                self.actions.push(if usage { Action::AgentUsage(pos2(r.right(), bar.top() - 6.0)) } else { Action::PickAgent });
             }
-            if claude {
-                resp.on_hover_text(tr("Claude (Ctrl+Shift+A) · clic derecho: uso y modelo"));
+            if usage {
+                resp.on_hover_text(tr(&format!("{} (Ctrl+Shift+A) · clic derecho: uso y modelo", self.agent.name())));
             } else {
                 resp.on_hover_text(tr(&format!("{} (Ctrl+Shift+A) · clic derecho: cambiar de agente", self.agent.name())));
             }

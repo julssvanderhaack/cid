@@ -115,21 +115,6 @@ pub struct Limit {
     pub utilization: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ModelUse {
-    pub input: u64,
-    pub output: u64,
-    pub cache: u64,
-    pub messages: u64,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct UsageStats {
-    /// Últimas 5 horas y últimos 7 días, por modelo.
-    pub five_hours: HashMap<String, ModelUse>,
-    pub week: HashMap<String, ModelUse>,
-}
-
 enum Ev {
     Json(Value),
     Done(Option<i32>, String),
@@ -328,9 +313,7 @@ pub struct AgentState {
     pub history: Vec<Conv>,
     history_rx: Option<Receiver<Vec<Conv>>>,
     pub limits: HashMap<String, Limit>,
-    pub usage_at: Option<egui::Pos2>,
-    pub usage: Option<UsageStats>,
-    usage_rx: Option<Receiver<UsageStats>>,
+    pub usage: Option<crate::usage::Panel>,
     pub models: Vec<(String, String, String)>,
     pub cost: f64,
     pub model_seen: String,
@@ -809,64 +792,14 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// «2026-12-08T10:00:00.000Z» → segundos.
-fn parse_iso(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso(s: &str) -> Option<i64> {
     let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
     let days = days_from_civil(n(0, 4)?, n(5, 7)?, n(8, 10)?);
     Some(days * 86400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?)
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
-fn scan_usage() -> UsageStats {
-    let mut st = UsageStats::default();
-    let Some(base) = claude::config_dir().map(|d| d.join("projects")) else { return st };
-    let now = now_secs();
-    let week_ago = SystemTime::now() - Duration::from_secs(7 * 86400);
-    let mut seen = std::collections::HashSet::new();
-    let Ok(dirs) = std::fs::read_dir(&base) else { return st };
-    for d in dirs.flatten() {
-        let Ok(files) = std::fs::read_dir(d.path()) else { continue };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().is_none_or(|x| x != "jsonl") || f.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < week_ago) {
-                continue;
-            }
-            let Ok(file) = std::fs::File::open(&p) else { continue };
-            for line in BufReader::new(file).lines().map_while(Result::ok) {
-                if !line.contains("\"usage\"") || !line.contains("\"type\":\"assistant\"") {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                let Some(ts) = v["timestamp"].as_str().and_then(parse_iso) else { continue };
-                if now - ts > 7 * 86400 {
-                    continue;
-                }
-                let id = v.pointer("/message/id").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                if !id.is_empty() && !seen.insert(id) {
-                    continue;
-                }
-                let model = v.pointer("/message/model").and_then(|x| x.as_str()).unwrap_or("?").to_string();
-                if model.starts_with('<') {
-                    continue;
-                }
-                let u = &v["message"]["usage"];
-                let g = |k: &str| u[k].as_u64().unwrap_or(0);
-                let add = |m: &mut ModelUse| {
-                    m.input += g("input_tokens");
-                    m.output += g("output_tokens");
-                    m.cache += g("cache_creation_input_tokens") + g("cache_read_input_tokens");
-                    m.messages += 1;
-                };
-                add(st.week.entry(model.clone()).or_default());
-                if now - ts <= 5 * 3600 {
-                    add(st.five_hours.entry(model).or_default());
-                }
-            }
-        }
-    }
-    st
 }
 
 fn load_models() -> Vec<(String, String, String)> {
@@ -914,16 +847,6 @@ pub(crate) fn b64(data: &[u8]) -> String {
         out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
-}
-
-fn tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1} M", n as f64 / 1e6)
-    } else if n >= 1000 {
-        format!("{:.0} k", n as f64 / 1e3)
-    } else {
-        n.to_string()
-    }
 }
 
 impl AgentState {
@@ -1029,7 +952,7 @@ impl AgentState {
         self.defs_read = true;
     }
 
-    fn tz(&mut self) -> i64 {
+    pub(crate) fn tz(&mut self) -> i64 {
         *self.tz.get_or_insert_with(crate::sys::tz_offset)
     }
 
@@ -1200,28 +1123,6 @@ impl AgentState {
                 all = format!("{all}\n\n{}", self.input.trim());
             }
             self.input = all;
-        }
-    }
-
-    /// «a las 18:30», o «el día 12 a las 9:00» si no es hoy.
-    fn when(&mut self, ts: i64) -> String {
-        let tz = self.tz();
-        let local = ts + tz;
-        let today = (now_secs() + tz).div_euclid(86400);
-        let day = local.div_euclid(86400);
-        let hm = format!("{}:{:02}", local.rem_euclid(86400) / 3600, local.rem_euclid(3600) / 60);
-        if day == today {
-            format!("{} {hm}", tr("a las"))
-        } else {
-            // El día del mes.
-            let z = day + 719468;
-            let era = z.div_euclid(146097);
-            let doe = z - era * 146097;
-            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let d = doy - (153 * mp + 2) / 5 + 1;
-            format!("{} {d} {} {hm}", tr("el día"), tr("a las"))
         }
     }
 
@@ -1613,12 +1514,6 @@ impl App {
                 a.history_rx = None;
             }
         }
-        if let Some(rx) = &a.usage_rx {
-            if let Ok(u) = rx.try_recv() {
-                a.usage = Some(u);
-                a.usage_rx = None;
-            }
-        }
         let Some(rx) = a.rx.take() else { return };
         let mut done = None;
         let mut reply = None;
@@ -1910,18 +1805,6 @@ impl App {
                 self.refresh_history();
             }
         }
-    }
-
-    pub fn open_usage(&mut self, at: egui::Pos2) {
-        self.agent.usage_at = Some(at);
-        if self.agent.models.is_empty() {
-            self.agent.models = load_models();
-        }
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(scan_usage());
-        });
-        self.agent.usage_rx = Some(rx);
     }
 
     /// El modelo del agente de ahora; con OpenCode, también en la sesión abierta.
@@ -4015,110 +3898,6 @@ impl App {
         });
         if let Some(id) = open {
             self.open_conversation(id);
-        }
-    }
-
-    /// La ventanita del uso (clic derecho en el botón de Claude).
-    pub fn agent_usage_ui(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.agent.usage_at else { return };
-        let t = self.theme.clone();
-        let s = self.settings.ui_font_size;
-        let mut close = false;
-        let mut change = false;
-        // Los límites, con su texto.
-        let mut rows: Vec<(String, Option<f64>, String)> = Vec::new();
-        let mut limits: Vec<(String, Limit)> = self.agent.limits.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        limits.sort_by(|a, b| a.0.cmp(&b.0));
-        for (kind, name) in [("five_hour", "Sesión (5 h)"), ("seven_day", "Semana"), ("seven_day_opus", "Semana (Opus)"), ("seven_day_sonnet", "Semana (Sonnet)")] {
-            let l = limits.iter().find(|(k, _)| k == kind).map(|(_, l)| l.clone());
-            let text = match &l {
-                None => tr("sin datos aún (llegan con la primera respuesta)").into_owned(),
-                Some(l) => {
-                    let when = if l.resets_at > 0 { format!(" · {} {}", tr("se renueva"), self.agent.when(l.resets_at)) } else { String::new() };
-                    let state = match (l.status.as_str(), l.utilization) {
-                        (_, Some(u)) => format!("{:.0} % {}", u * 100.0, tr("usado")),
-                        ("allowed", None) => tr("disponible").into_owned(),
-                        ("allowed_warning", None) => tr("cerca del límite").into_owned(),
-                        ("rejected", None) => tr("agotado").into_owned(),
-                        (other, None) => other.to_string(),
-                    };
-                    format!("{state}{when}")
-                }
-            };
-            if l.is_some() || kind == "five_hour" || kind == "seven_day" {
-                rows.push((tr(name).into_owned(), l.and_then(|l| l.utilization.or(if l.status == "rejected" { Some(1.0) } else { None })), text));
-            }
-        }
-        let model = if self.settings.agent_model.is_empty() { tr("el de Claude Code por defecto").into_owned() } else { self.agent.models.iter().find(|m| m.0 == self.settings.agent_model).map(|m| m.1.clone()).unwrap_or_else(|| self.settings.agent_model.clone()) };
-        let usage = self.agent.usage.clone();
-        let loading = self.agent.usage_rx.is_some();
-        let resp = egui::Area::new(Id::unique("cid-usage")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(at).show(ctx, |ui| {
-            egui::Frame::new().fill(t.surface).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(10.0).inner_margin(14.0).show(ui, |ui| {
-                ui.set_width(380.0);
-                ui.visuals_mut().override_text_color = Some(t.fg);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tr("Uso de Claude")).strong().size(s * 1.1).color(t.fg));
-                });
-                ui.add_space(6.0);
-                for (name, util, text) in &rows {
-                    ui.label(egui::RichText::new(name).strong().color(t.fg));
-                    if let Some(u) = util {
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 4.0, t.raised);
-                        let c = if *u > 0.9 { t.red } else if *u > 0.7 { t.warn } else { CLAUDE };
-                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * (*u as f32).clamp(0.0, 1.0), r.height())), 4.0, c);
-                    }
-                    ui.label(egui::RichText::new(text).color(t.muted));
-                    ui.add_space(4.0);
-                }
-                ui.separator();
-                ui.label(egui::RichText::new(tr("Tokens por modelo en este equipo")).strong().color(t.fg));
-                match &usage {
-                    None => {
-                        ui.label(egui::RichText::new(if loading { tr("Contando…") } else { tr("Sin datos") }).color(t.muted));
-                    }
-                    Some(u) => {
-                        egui::Grid::new("usage-grid").num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
-                            ui.label(egui::RichText::new(tr("Modelo")).color(t.muted));
-                            ui.label(egui::RichText::new(tr("5 h")).color(t.muted));
-                            ui.label(egui::RichText::new(tr("7 días")).color(t.muted));
-                            ui.end_row();
-                            let mut models: Vec<(&String, &ModelUse)> = u.week.iter().collect();
-                            models.sort_by(|a, b| (b.1.input + b.1.output).cmp(&(a.1.input + a.1.output)));
-                            for (m, w) in models {
-                                let f = u.five_hours.get(m).cloned().unwrap_or_default();
-                                let short = m.trim_start_matches("claude-").to_string();
-                                ui.label(egui::RichText::new(short).color(t.fg));
-                                ui.label(egui::RichText::new(format!("{} / {}", tokens(f.input + f.cache), tokens(f.output))).color(t.fg));
-                                ui.label(egui::RichText::new(format!("{} / {}", tokens(w.input + w.cache), tokens(w.output))).color(t.fg));
-                                ui.end_row();
-                            }
-                        });
-                        ui.label(egui::RichText::new(tr("entrada (con caché) / salida")).size(s * 0.85).color(t.muted));
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{}: {model}", tr("Modelo activo"))).color(t.fg));
-                });
-                ui.horizontal(|ui| {
-                    if ui.button(egui::RichText::new(tr("Cambiar el modelo…")).color(t.fg)).clicked() {
-                        change = true;
-                    }
-                    if ui.button(egui::RichText::new(tr("Cerrar")).color(t.fg)).clicked() {
-                        close = true;
-                    }
-                });
-            });
-        });
-        if change {
-            self.agent.usage_at = None;
-            self.pick_agent_model();
-            return;
-        }
-        let (pressed, esc, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.key_pressed(egui::Key::Escape), i.pointer.interact_pos()));
-        if close || esc || (pressed && pos.is_some_and(|p| !resp.response.rect.contains(p) && p.distance(at) > 30.0)) {
-            self.agent.usage_at = None;
         }
     }
 

@@ -13,6 +13,7 @@ mod agent;
 mod agentdiff;
 mod momentum;
 mod unimark;
+mod usage;
 mod procview;
 mod lens;
 mod langguess;

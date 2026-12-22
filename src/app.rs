@@ -2303,7 +2303,7 @@ impl App {
                     self.toggle_agent();
                 }
             }
-            Action::AgentUsage(at) => self.open_usage(at),
+            Action::AgentUsage(at) => self.open_usage(at, ctx),
             Action::RemoteMenu => self.remote_menu(),
             Action::RemoteConnect(i) => {
                 if let Some(c) = self.settings.remotes.get(i).cloned() {

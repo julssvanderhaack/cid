@@ -285,8 +285,8 @@ impl App {
             if self.agent.is_claude() {
                 self.refresh_history();
             }
-            if let Some(at) = self.agent.usage_at {
-                self.open_usage(at);
+            if let Some(u) = self.agent.usage.take() {
+                self.open_usage(u.at, &u.ctx);
             }
         }
         // Ya se puede usar: la CLI que se quedó sin sesión se vuelve a lanzar.

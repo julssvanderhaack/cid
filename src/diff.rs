@@ -247,7 +247,7 @@ impl DiffView {
             changed,
             approximate: std::time::Instant::now() >= deadline,
             only_changes: false,
-            unified: false,
+            unified: true,
             scroll: 0.0,
             left: 0.0,
             max_w: 0.0,
@@ -284,10 +284,10 @@ impl DiffView {
     }
 
     /// Se ve como `old` (lado a lado o no, solo cambios); si es el mismo
-    /// fichero, también por donde iba. Sin otro de antes usa la vista indicada.
-    pub fn like(&mut self, old: Option<&DiffView>, same_file: bool, default_unified: bool) {
+    /// fichero, también por donde iba. Sin otro de antes, unificado.
+    pub fn like(&mut self, old: Option<&DiffView>, same_file: bool) {
         self.only_changes = old.is_none_or(|o| o.only_changes);
-        self.unified = old.map_or(default_unified, |o| o.unified);
+        self.unified = old.is_none_or(|o| o.unified);
         self.layout();
         match old.filter(|_| same_file) {
             Some(o) => {
@@ -1271,6 +1271,8 @@ mod tests {
     #[test]
     fn selection_per_side() {
         let mut v = DiffView::new("a", "uno\ndos\ntres\n", "b", "uno\ndos cambiado\ntres\ncuatro\n");
+        v.unified = false;
+        v.layout();
         // Lado a lado: cada lado da sus líneas; la que solo está en el otro, no.
         assert_eq!((v.line(1, 0), v.line(1, 1)), (Some("dos"), Some("dos cambiado")));
         assert_eq!((v.line(3, 0), v.line(3, 1)), (None, Some("cuatro")));
@@ -1288,14 +1290,16 @@ mod tests {
     }
 
     #[test]
-    fn like_uses_default_unified_and_preserves_existing_mode() {
+    fn unificado_si_no_se_ha_elegido_otra_vista() {
         let mut v = DiffView::new("a", "antes\n", "b", "ahora\n");
-        v.like(None, false, true);
+        assert!(v.unified);
+        v.like(None, false);
         assert!(v.unified);
 
-        let old = DiffView::new("a", "antes\n", "b", "ahora\n");
+        let mut old = DiffView::new("a", "antes\n", "b", "ahora\n");
         let mut v = DiffView::new("a", "antes\n", "b", "ahora\n");
-        v.like(Some(&old), false, true);
+        old.unified = false;
+        v.like(Some(&old), false);
         assert!(!v.unified);
     }
 
@@ -1314,6 +1318,9 @@ dos cambiado
 tres
 cuatro
 ");
+        // Aquí se prueban los dos lados.
+        v.unified = false;
+        v.layout();
         let mut t = 0.0;
         // Un fotograma sin ventana: devuelve lo que se haya mandado al portapapeles.
         let mut run = |v: &mut DiffView, events: Vec<Event>| {

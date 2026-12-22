@@ -206,7 +206,7 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   contadas como git), al día mientras trabaja. Al pulsarlas (o con `/diff`,
   o eligiendo un fichero en «ficheros cambiados») se abre una pestaña con la
   lista de ficheros a la izquierda, cada uno con sus líneas, y el elegido
-  comparado en paralelo: como estaba antes de su primer cambio y como está en
+  comparado: como estaba antes de su primer cambio y como está en
   el disco. Doble clic en uno lo abre; el borde de la lista se arrastra.
   Cuentan los cambios hechos con sus herramientas de editar, no los de las
   órdenes de la terminal (un `sed`, un script…).
@@ -363,7 +363,7 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Procesos de Cid** (menú de Cid): lo que ha lanzado Cid, con procesador y
   memoria, y un botón para pararlo.
 - **Comparador**, con los colores de la
-  sintaxis como en el editor: lado a lado o unificado,
+  sintaxis como en el editor: unificado (así se abre) o lado a lado,
   las palabras que cambian resaltadas, «solo cambios», saltar de cambio en
   cambio (`N` / `P`, `F7` / `F8`), las marcas en la barra de desplazamiento y
   guardar como `.patch`. Desde «Comparar…»: con lo guardado en el disco, con
@@ -752,10 +752,16 @@ IA). **Clic**: la barra de la derecha con la conversación, como el plugin de
 VS Code: respuestas en vivo, las herramientas que usa, el coste, el historial
 de las conversaciones de la carpeta (con buscador, agrupadas en Hoy, Ayer,
 Esta semana, Este mes y Antes; y seguir cualquiera) y, si se quiere, el
-fichero y las líneas abiertos como contexto. **Clic derecho**: el uso (los
-límites de la sesión de 5 h y de la semana, cuando llegan con una respuesta, y
-los tokens por modelo de las últimas 5 h y 7 días) y el botón para cambiar de
-modelo. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
+fichero y las líneas abiertos como contexto. **Clic derecho**: el uso
+(`src/usage.rs`): los límites de la suscripción con su barra y cuándo se
+reinician, los tokens de cada uno de los últimos siete días y los de cada
+modelo (al pasar el ratón, la entrada, la salida, la caché y lo de la semana),
+y botones para cambiar de modelo o de agente. Los límites de Claude se le
+piden a su CLI, sin gastar tokens; los de Codex son los de su última
+respuesta; Copilot no los dice. Los tokens salen de las conversaciones que
+cada CLI guarda en este equipo: no cuentan las que ya ha borrado ni lo que
+Claude gasta aparte (resumir la conversación, ponerle título). Con OpenCode y los de `agentes.json`, el clic
+derecho cambia de agente. Usa la CLI de Claude Code con su cuenta (`Ctrl+Shift+A`).
 
 **Solo hace falta la CLI** (`src/agent/claude.rs`), no VS Code ni su
 extensión. Se usa el programa de Ajustes; si está vacío, el `claude` del
@@ -1126,6 +1132,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/checkpoint.rs` | Los puntos de control: fotos del proyecto con git y volver a ellas |
 | `src/turn.rs` | El turno del agente: comprobarlo, contarlo, probarlo y guardarlo, y su tarjeta |
 | `src/check.rs` | Qué orden comprueba o ejecuta un proyecto, y lanzarla aparte |
+| `src/usage.rs` | La ventanita del uso: límites, tokens por día y por modelo |
 | `src/turngit.rs` | Los commits de cada turno en la rama `cid/…` |
 | `src/shot.rs` | La captura de la ventana del programa, para señalar en ella |
 | `src/idea.rs` | Empezar un proyecto desde una idea |

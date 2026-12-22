@@ -290,7 +290,7 @@ impl App {
         let old = d.diff.take();
         let width = old.as_ref().and_then(|o| o.files.as_ref()).map_or(250.0, |l| l.width);
         let same = old.as_ref().and_then(|o| o.files.as_ref()).is_some_and(|l| l.current == path);
-        view.like(old.as_deref(), same, true);
+        view.like(old.as_deref(), same);
         view.files = Some(Box::new(FileList { files: files.clone(), root, current: path, width }));
         d.diff = Some(Box::new(view));
     }

@@ -111,6 +111,8 @@ pub enum Icon {
     Sort,
     /// Una «i» en un círculo: qué información se ve.
     Info,
+    /// Una estrella de cuatro puntas con otra pequeña: lo que hace la IA.
+    Spark,
 }
 
 pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Color32) {
@@ -265,6 +267,15 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
         }
         Icon::Play => {
             p.add(egui::Shape::convex_polygon(vec![at(-0.45, -0.6), at(0.6, 0.0), at(-0.45, 0.6)], egui::Color32::TRANSPARENT, s));
+        }
+        Icon::Spark => {
+            let star = |x: f32, y: f32, k: f32| {
+                let q = k * 0.28;
+                let v = [(0.0, -k), (q, -q), (k, 0.0), (q, q), (0.0, k), (-q, q), (-k, 0.0), (-q, -q)];
+                v.iter().map(|(a, b)| at(x + a, y + b)).collect::<Vec<_>>()
+            };
+            p.add(egui::Shape::closed_line(star(-0.15, 0.15, 0.78), s));
+            p.add(egui::Shape::closed_line(star(0.68, -0.66, 0.3), Stroke::new(1.2, color)));
         }
         Icon::Up => {
             line(at(0.0, 0.6), at(0.0, -0.6));

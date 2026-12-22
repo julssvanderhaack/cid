@@ -81,6 +81,8 @@ impl Rig {
             unicode: true,
             block_caret: false,
             ghost: None,
+            anchors: &[],
+            bands: &[],
         };
         let rect = self.rect;
         let start = Instant::now();

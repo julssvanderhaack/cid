@@ -366,6 +366,11 @@ impl Lsp {
         }
     }
 
+    /// Los ficheros que tiene abiertos, con la versión que conoce de cada uno.
+    pub fn open_files(&self) -> Vec<(PathBuf, u64)> {
+        self.open.iter().map(|(p, v)| (p.clone(), v.1)).collect()
+    }
+
     pub fn close(&mut self, path: &Path) {
         if self.open.remove(path).is_some() {
             self.send(json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri(path)}}}));

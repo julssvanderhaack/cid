@@ -62,6 +62,8 @@ pub struct TermPane {
     pub cwd: std::path::PathBuf,
     /// Lo pulsado con Ctrl: un `fichero:línea` o una dirección web.
     pub link: Option<TermLink>,
+    /// Se ha pulsado con el botón derecho: dónde poner el menú.
+    pub menu_at: Option<Pos2>,
 }
 
 pub enum TermLink {
@@ -105,7 +107,28 @@ impl TermPane {
         let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
-        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), link: None })
+        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), link: None, menu_at: None })
+    }
+
+    /// Lo elegido con el ratón.
+    pub fn selected(&self) -> Option<String> {
+        self.term.lock().selection_to_string().filter(|s| !s.trim().is_empty())
+    }
+
+    /// Las últimas `n` líneas, contando las que ya se han ido por arriba.
+    pub fn recent(&self, n: usize) -> Vec<String> {
+        use alacritty_terminal::grid::Dimensions;
+        let term = self.term.lock();
+        let g = term.grid();
+        let last = g.cursor.point.line.0;
+        let first = (last + 1 - n as i32).max(-(g.history_size() as i32));
+        (first..=last)
+            .map(|l| {
+                let row = &g[Line(l)];
+                let t: String = (0..g.columns()).map(|c| row[Column(c)].c).map(|c| if c == '\0' { ' ' } else { c }).collect();
+                t.trim_end().to_string()
+            })
+            .collect()
     }
 
     pub fn write(&self, bytes: Vec<u8>) {
@@ -209,6 +232,9 @@ impl TermPane {
             } else if resp.clicked() {
                 term.selection = None;
             }
+        }
+        if resp.secondary_clicked() {
+            self.menu_at = resp.interact_pointer_pos();
         }
         // Con Ctrl, los `fichero:línea` y las direcciones se subrayan y se abren al pulsar.
         let mut hot: Option<(usize, usize, usize)> = None;

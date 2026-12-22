@@ -41,7 +41,7 @@ fn file() -> Option<PathBuf> {
     crate::sys::state_base().map(|d| d.join("cid").join("instance.json"))
 }
 
-fn token() -> String {
+pub(crate) fn token() -> String {
     use std::hash::{BuildHasher, Hasher};
     // RandomState se siembra con el azar del sistema.
     (0..4)
@@ -142,7 +142,7 @@ pub fn forget() {
 }
 
 /// El fichero con la clave, que solo lo lea su dueño.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

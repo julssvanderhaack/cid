@@ -558,7 +558,7 @@ impl AgentState {
                 for m in &mut self.msgs {
                     m.streaming = false;
                 }
-                let ask = Ask { form: None, id: v["id"].to_string(), tool: "AskUserQuestion".into(), title: String::new(), detail: String::new(), input: json!({"codex": "input", "ids": ids}), reviewed: false, suggestions: Value::Null, questions };
+                let ask = Ask { form: None, id: v["id"].to_string(), tool: "AskUserQuestion".into(), title: String::new(), detail: String::new(), input: json!({"codex": "input", "ids": ids}), reviewed: false, suggestions: Value::Null, questions, cmd: None, plain: false };
                 self.push_ask(ask);
                 return;
             }
@@ -573,7 +573,15 @@ impl AgentState {
             m.streaming = false;
         }
         let tool = if input["codex"] == "file" { kind_label("edit") } else if input["codex"] == "command" { kind_label("execute") } else { title.clone() };
-        let ask = Ask { form: None, id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
+        // Para saber si solo mira vale la orden de verdad, no el resumen que
+        // hace Codex de ella; y sin red ni permisos de más.
+        let cmd = (method == "item/commandExecution/requestApproval").then(|| {
+            let raw = p["command"].as_str().unwrap_or("");
+            crate::agentsafe::unwrap_shell(raw).unwrap_or_else(|| raw.to_string())
+        });
+        let more = ["networkApprovalContext", "additionalPermissions"].iter().any(|k| !p[*k].is_null());
+        let plain = cmd.is_some() && !more && p["cwd"].as_str().is_some_and(|d| self.auto_read.as_deref() == Some(Path::new(d)));
+        let ask = Ask { form: None, cmd, plain, id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
         self.push_ask(ask);
     }
 

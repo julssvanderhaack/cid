@@ -272,6 +272,8 @@ Con un fichero de código abierto, el botón **IA** de la barra de abajo enciend
 
 Solo trabaja una IA a la vez: las da el agente elegido en el panel. Con Claude se usa su CLI con un modelo rápido (haiku); con Copilot, la suya con el modelo de tu cuenta. En los dos casos van sin herramientas y sin guardar nada. El modelo se cambia en **Ajustes → Modelos de IA → Sugerencias al escribir**. Cada sugerencia es una pregunta a la IA: si no la quieres, déjalo apagado.
 
+Con Claude hay además **la próxima edición**: si lo que acabas de cambiar pide otro cambio en otra línea (los demás usos de algo que renombras, el mismo arreglo más abajo), se propone en una tarjeta al lado. **Tab** lo aplica, o lleva hasta él si no se ve, y **Esc** lo quita. Se apaga en **Ajustes → Modelos de IA → Próxima edición**.
+
 ### Varios cursores
 
 Con varios cursores, lo que escribes se escribe en todos los sitios a la vez.
@@ -699,6 +701,35 @@ Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, 
 
 Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
 
+Al mandar un mensaje, Cid **guarda** lo que tengas sin guardar, para que el agente lea lo último. Si acaba o te pide algo mientras estás en otra ventana, sale un **aviso en el escritorio**.
+
+### Editar aquí con IA
+
+Elige código (o deja el cursor en una línea), pulsa **Ctrl+I** y escribe qué quieres. El cambio sale debajo, con lo que quita en rojo y lo que pone en verde: **Intro** lo aplica y **Esc** lo deja. También puedes pedir otra cosa sobre lo propuesto. No pasa por la conversación y Ctrl+Z lo deshace.
+
+### Los cambios del agente en el editor
+
+Lo que el agente cambia en un fichero queda marcado, con una barra abajo del texto: **Conservar** quita la marca, **Deshacer** devuelve lo de antes, y las flechas van de uno a otro. «Conservar todo» y «Deshacer todo» son para el fichero entero.
+
+Para volver más atrás, debajo de cada mensaje tuyo:
+
+- **Deshacer los cambios desde aquí** devuelve los ficheros que ha cambiado el agente con sus herramientas.
+- **Restaurar el proyecto a este punto** devuelve el proyecto entero a como estaba al mandar el mensaje, también lo que hayan cambiado sus órdenes **y lo que hayas cambiado tú**. Antes enseña la lista de ficheros, y después se puede volver a como estaba. Hace falta que la carpeta esté en git. No entran los ficheros ignorados ni los nuevos de más de 10 MB.
+
+### Botones de IA
+
+- **Mensaje del commit**: la chispa de la derecha del campo, en el panel de Git.
+- **Revisar con IA**, en el mismo panel: mira lo que va en el commit y deja notas en sus líneas. Cada una se aplica, se lleva al agente o se descarta.
+- **Arreglar con IA**: en la Salida de una tarea que falla, y en el panel de Pruebas al pasar el ratón por una que falla.
+- **Terminal**: el botón derecho explica o arregla lo elegido (o lo último que se ve).
+- **Conflictos**: «Juntarlos con IA», en la ventana de fusionar.
+
+Los usa el agente que tengas elegido y cuentan como uso de tu cuenta. Con Claude, el modelo se cambia en **Ajustes → Modelos de IA → Preguntas sueltas**.
+
+### Las órdenes que pide el agente
+
+Las que solo miran cosas del proyecto (`ls`, `grep`, `git status`…) se permiten solas; se quita en **Ajustes → Modelos de IA → Órdenes que solo miran**. En las demás, Cid avisa si borran, piden permisos de administrador o suben cambios, y **¿Qué hace?** lo explica. Que no haya aviso no quiere decir que la orden sea segura.
+
 ### El mapa de los agentes
 
 El botón del mapa, en la cabecera del panel (a la izquierda de «+»), cambia la conversación por el **mapa de los agentes**; la caja de escribir sigue abajo.
@@ -707,6 +738,10 @@ El botón del mapa, en la cabecera del panel (a la izquierda de «+»), cambia l
 - **Ficheros**: los que han leído (punto hueco) o cambiado (punto lleno, en negrita), por carpetas, con el color del agente que los tocó. El que se está leyendo o cambiando ahora se ilumina.
 
 Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic en un fichero lo abre.
+
+### Herramientas del editor para el agente
+
+Claude, Codex, Copilot y OpenCode pueden pedirle a Cid los **errores** de un fichero, **dónde se usa** o se define un símbolo, **renombrarlo** en todo el proyecto y **pasar las pruebas**. Aciertan más que buscando texto. Renombrar y pasar las pruebas piden permiso. Hace falta el servidor de lenguaje del lenguaje que uses (clangd, rust-analyzer…). Si la ventana de Cid está minimizada o en otro escritorio no contestan, y el agente sigue sin ellas. Se quitan en **Ajustes → Modelos de IA → Herramientas del editor**.
 
 ### Herramientas de PDF para el agente
 

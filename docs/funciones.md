@@ -166,8 +166,11 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   solo con código): tras 650 ms sin teclear al final de una línea se le pasa
   lo de alrededor del cursor (120 líneas antes y 40 después) al **agente
   elegido en la barra**, porque solo trabaja una IA a la vez:
-  - Con Claude: `claude -p --tools "" --no-session-persistence --model haiku`,
-    con el código por su entrada.
+  - Con Claude: `claude -p --input-format stream-json --tools ""
+    --no-session-persistence --model haiku`, que se queda abierto entre una y
+    otra (`ai::Warm`): arrancarlo cuesta más de un segundo y con él en marcha
+    contesta en unas décimas. Se cambia por otro cada 10 preguntas y se cierra
+    a los dos minutos y medio sin usarlo.
   - Con GitHub Copilot: `copilot -p … --silent --available-tools
     --no-custom-instructions --session-id <uuid>`, con el código en la orden
     (Copilot no lee la entrada), recortado a 60 KB (6 KB en Windows). Se lanza
@@ -180,6 +183,24 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   cierres, los sustituye en vez de repetirlos. Ajustes `ai_suggest`,
   `ai_suggest_model` (Claude) y `copilot_suggest_model` (Copilot, vacío: el
   de la cuenta).
+- **La próxima edición** (con Claude, ajuste `ai_next_edit`): si el cursor no
+  está al final de una línea, o ahí no hay nada que seguir, se le pasan los
+  últimos cambios como un diff, el código de alrededor con sus números de
+  línea y los errores del analizador, y contesta con unas líneas y su texto
+  nuevo (o nada). Se enseña en una tarjeta junto a ellas; Tab lo aplica y
+  pregunta por el siguiente.
+- **Editar aquí con IA** (`aiedit.rs`, Ctrl+I): una pregunta suelta
+  (`ai::Engine`) con lo elegido y su fichero (entero hasta 400 líneas; si no,
+  150 a cada lado). Contesta solo el texto que lo sustituye; no se aplica si
+  lo elegido ha cambiado entre medias.
+- **Las marcas de los cambios del agente** (`aimarks.rs`, ajuste
+  `agent_hunks`): de cada fichero se guarda cómo estaba y cómo lo ha dejado;
+  conservar un bloque lo pasa a lo de antes y deshacerlo lo quita del
+  fichero (que se guarda, si no tenía nada pendiente). Un bloque en el que
+  escribe el usuario deja de contar.
+- **Revisar los cambios** (`aireview.rs`): el diff de lo preparado (o de todo),
+  con 12 líneas alrededor y el número de cada una, y las notas en JSON. Cada
+  nota recuerda lo que ponía su línea para encontrarla si se mueve.
 - **Los cambios del agente** (`agentdiff.rs`): en la barra de abajo, al lado
   de su botón, las líneas añadidas y quitadas en la conversación (`+12 −3`,
   contadas como git), al día mientras trabaja. Al pulsarlas (o con `/diff`,
@@ -810,6 +831,29 @@ Editar solo, Plan o Todo; también con `Shift+Tab`, sin pararle) y el
 conversación** (Markdown o nota) y **revisar todos sus cambios juntos**. Con el
 teclado en la caja, **`Esc` le para**.
 
+**Puntos de control** (`checkpoint.rs`, ajuste `agent_checkpoints`): al mandar
+un mensaje se hace una foto del proyecto con git y un índice aparte
+(`GIT_INDEX_FILE`, `add -u`, `update-index --add`, `write-tree`): un árbol
+suelto, sin rama ni commit y sin tocar lo preparado, que git limpia solo a las
+semanas. Restaurar compara la foto con otra de ahora (`diff-tree`), enseña la
+lista y escribe o borra solo esos ficheros; la de ahora queda para volver. Si
+el agente empieza a tocar cosas antes de acabar la foto, no se ofrece.
+
+**Lo que pide el agente** (`agentsafe.rs`): `read_only` dice si una orden solo
+mira cosas del proyecto. Es muy estricto: lo que no entiende del todo
+(variables, `$(…)`, redirecciones, `&`, opciones que ejecutan o escriben, rutas
+de fuera) se pregunta. En Windows no se permite ninguna sola. `warnings` avisa
+de lo delicado.
+
+**Herramientas del editor para el agente** (`edmcp.rs`, ajuste
+`agent_editor_tools`): `cid --mcp-editor <fichero>` es un servidor MCP que le
+pasa cada petición a la ventana por 127.0.0.1. El puerto y la clave van en ese
+fichero de la carpeta de estado, que solo lee el usuario y se borra al cerrar.
+Son `diagnostics`, `references`, `definition`, `symbols`, `rename`, `run_tests`
+y `open_file`, solo dentro del proyecto. Antes de preguntar se pone al día al
+servidor de lenguaje con lo que hay en el disco, y renombrar comprueba que cada
+cambio cae sobre el símbolo: o se aplica entero o no se toca nada.
+
 **Herramientas de PDF para el agente**: Claude, Codex y los agentes por ACP
 (Copilot, OpenCode…) reciben las de Cid como servidor MCP (`cid --mcp-pdf`):
 leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y
@@ -998,7 +1042,7 @@ entrada, no en la línea de órdenes. Opcionales: `"color"` (`"#rrggbb"`) y
 | Dar formato | `Ctrl+Shift+I` |
 | Repetir tarea / pararla (o seguir / parar al depurar) | `F5` / `Shift+F5` |
 | Punto de parada; siguiente, entrar, salir | `F9`; `F10`, `F11`, `Shift+F11` |
-| Panel de Claude | `Ctrl+Shift+A` |
+| Panel de Claude; editar aquí con IA | `Ctrl+Shift+A`; `Ctrl+I` |
 | Ajustes | `Ctrl+,` |
 | Pantalla completa (si no se depura) | `F11` |
 | Salir | `Ctrl+Q` |
@@ -1026,7 +1070,9 @@ español o en inglés: un clic lleva a ella y la ilumina.
   dar formato, guardar solo), git (marcas, autor de la línea), recordar la
   sesión y dónde se abre la terminal.
 - **Modelos de IA**: mostrar el botón de Claude, el modelo, los permisos (solo
-  mirar, puede editar, todo sin preguntar), el contexto y el programa.
+  mirar, puede editar, todo sin preguntar), el contexto, qué se guarda y se
+  avisa, las marcas de sus cambios, los puntos de control, las herramientas del
+  editor, las sugerencias, el modelo de las preguntas sueltas y el programa.
 - **Sesiones remotas**: las conexiones SSH.
 - **Atajos de teclado**: cada orden con su atajo; un clic y la combinación
   nueva lo cambia (Retroceso lo quita, «De fábrica» lo devuelve) y avisa si
@@ -1045,7 +1091,15 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/doc.rs` | Un fichero abierto: cargar, guardar, cursor, selección y órdenes de edición |
 | `src/editor.rs` | La vista del editor: dibujo, ratón y teclado |
 | `src/vim.rs` | El modo Vim: modos, movimientos, operadores, objetos de texto y la línea de órdenes |
-| `src/aisuggest.rs` | Las sugerencias de la IA al escribir código (lo que se pide a Claude o a Copilot y cómo se limpia) |
+| `src/aisuggest.rs` | Las sugerencias de la IA al escribir código (lo que se pide a Claude o a Copilot y cómo se limpia) y la próxima edición |
+| `src/ai.rs` | Las preguntas sueltas a la IA elegida, y el Claude que se queda abierto para las sugerencias |
+| `src/aiact.rs` | Los botones de IA (mensaje del commit, arreglar lo que falla…), guardar antes de mandar y los avisos |
+| `src/aiedit.rs` | Editar aquí con IA (Ctrl+I) y las tarjetas que flotan sobre el editor |
+| `src/aimarks.rs` | Los cambios del agente marcados en el editor: conservar o deshacer cada bloque |
+| `src/aireview.rs` | La revisión de los cambios antes del commit, con notas en sus líneas |
+| `src/checkpoint.rs` | Los puntos de control: fotos del proyecto con git y volver a ellas |
+| `src/agentsafe.rs` | Si una orden del agente solo mira, y de qué cuidarse en las demás |
+| `src/edmcp.rs` | Lo que sabe el editor, para el agente (un servidor MCP: `cid --mcp-editor`) |
 | `src/show.rs` | Los interruptores del botón «Mostrar» y sus atajos |
 | `src/agentdiff.rs` | Los cambios del agente: las líneas en la barra de abajo y la pestaña con los ficheros |
 | `src/agentmap.rs` | El mapa de los agentes: árbol de subagentes y ficheros que tocan |

@@ -53,6 +53,8 @@ pub(crate) enum Wait {
     /// La jerarquía de llamadas: primero qué función hay, luego sus llamadas.
     CallPrepare { incoming: bool, key: String, word: String },
     Calls { incoming: bool, key: String, name: String, item: serde_json::Value },
+    /// Lo ha pedido el agente de IA (ver `edmcp.rs`).
+    Mcp,
 }
 
 #[derive(Default)]
@@ -60,6 +62,8 @@ pub struct CodeState {
     pub index: Option<Index>,
     worker: Option<crate::index::Worker>,
     pub diags: HashMap<PathBuf, Vec<Diag>>,
+    /// Cuándo llegaron los últimos de cada fichero.
+    pub(crate) diag_at: HashMap<PathBuf, Instant>,
     pub(crate) wait: HashMap<i64, Wait>,
     /// La bombilla: (documento, versión, línea, sus arreglos).
     pub bulb: Option<(u64, u64, usize, Vec<crate::lsp::CodeAction>)>,
@@ -114,7 +118,7 @@ pub fn word_at(doc: &Doc, pos: usize) -> Option<(usize, usize, String)> {
 }
 
 /// Dónde aparece la palabra entera en el proyecto (se busca aquí mismo).
-fn rg_word(root: &Path, word: &str) -> Vec<(PathBuf, usize, usize)> {
+pub(crate) fn rg_word(root: &Path, word: &str) -> Vec<(PathBuf, usize, usize)> {
     let Ok(re) = regex::Regex::new(&format!(r"\b{}\b", regex::escape(word))) else { return vec![] };
     crate::psearch::native_grep(root, &re, 2000)
         .lines()
@@ -223,6 +227,7 @@ impl App {
             match ev {
                 Event::Completion(id, items) => self.completion_arrived(id, items),
                 Event::Diagnostics(path, list) => {
+                    self.code.diag_at.insert(path.clone(), Instant::now());
                     if list.is_empty() {
                         self.code.diags.remove(&path);
                     } else {
@@ -231,6 +236,10 @@ impl App {
                 }
                 Event::Locations(id, locs) => {
                     let w = self.code.wait.remove(&id);
+                    if let Some(Wait::Mcp) = w {
+                        self.edmcp.got.insert(id, crate::edmcp::Got::Places(locs));
+                        continue;
+                    }
                     if let Some(Wait::Refs { doc, version, line, path }) = &w {
                         self.refs_arrived(*doc, *version, *line, path, &locs);
                     }
@@ -291,6 +300,10 @@ impl App {
                         self.calls_arrived(incoming, key, name, item, list);
                     }
                 }
+                Event::Rename(id, files) if matches!(self.code.wait.get(&id), Some(Wait::Mcp)) => {
+                    self.code.wait.remove(&id);
+                    self.edmcp.got.insert(id, crate::edmcp::Got::Edits(files));
+                }
                 Event::Rename(id, files) => {
                     if let Some(Wait::Rename(versions)) = self.code.wait.remove(&id) {
                         let changed = versions.iter().any(|(doc, v)| self.docs.iter().any(|d| d.id == *doc && d.buf.version() != *v));
@@ -303,6 +316,9 @@ impl App {
                 }
                 Event::Failed(id) => {
                     match self.code.wait.remove(&id) {
+                        Some(Wait::Mcp) => {
+                            self.edmcp.got.insert(id, crate::edmcp::Got::Failed);
+                        }
                         Some(Wait::Goto { what, word }) => self.goto_fallback(what, &word),
                         Some(Wait::Rename(_)) => self.say("El servidor no ha podido renombrarlo", true),
                         Some(Wait::Actions { menu: true, .. }) => self.say(crate::i18n::tr("No hay arreglos ni refactorizaciones aquí"), false),

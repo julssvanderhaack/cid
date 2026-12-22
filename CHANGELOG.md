@@ -5,6 +5,26 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+### La IA, dentro del editor
+
+- **Editar aquí con IA (Ctrl+I)**: elige código, escribe qué quieres y ve el cambio ahí mismo, con lo que quita y lo que pone. Intro lo aplica, Esc lo deja y puedes pedir otra cosa sobre lo propuesto. No pasa por la conversación.
+- **Los cambios del agente, marcados en el editor**: conserva o deshaz cada bloque, o todos los del fichero, desde la barra de abajo del texto. Lo que cambies tú encima cuenta como tuyo.
+- **Puntos de control**: cada mensaje guarda cómo está todo el proyecto y «Restaurar el proyecto a este punto» lo devuelve ahí, también lo que hayan cambiado las órdenes del agente. Enseña antes la lista de ficheros y se puede volver atrás. Lo hace git, sin tocar tu rama ni lo preparado; no entra lo ignorado ni los ficheros nuevos de más de 10 MB.
+- **Revisar con IA** (panel de Git): mira lo que va en el commit y deja notas en sus líneas, con «Aplicar», «Llevar al agente» o «Descartar».
+- **La próxima edición**: con las sugerencias encendidas y Claude, si lo que acabas de cambiar pide otro cambio en otra línea, se propone ahí; Tab lo aplica. Las sugerencias de Claude llegan además antes, porque su programa se queda abierto un rato entre una y otra.
+- **La chispa del mensaje del commit** lo escribe con el estilo de los anteriores. «Arreglar con IA» sale en una tarea o una prueba que falla; en la terminal, el botón derecho explica o arregla lo que dice; y en los conflictos, «Juntarlos con IA» propone cómo quedan los dos lados.
+
+### El agente
+
+- **Herramientas del editor para el agente** (Claude, Codex, Copilot y OpenCode): errores del analizador, dónde se usa y se define un símbolo, renombrarlo en todo el proyecto y pasar las pruebas. Con la ventana minimizada o en otro escritorio no contestan, y el agente sigue sin ellas.
+- **Guarda lo que tengas sin guardar** al mandar un mensaje. Antes el agente leía lo del disco y no se enteraba de lo último. Si no puede guardar algo, se lo dice.
+- **Avisa en el escritorio** cuando acaba o te necesita y estás en otra ventana.
+- **Las órdenes que solo miran** (`ls`, `grep`, `git status`…) y no salen del proyecto se permiten solas. En las demás se avisa de lo delicado (borrar, `sudo`, `push --force`…) y «¿Qué hace?» lo explica.
+
+Todo se apaga en Ajustes → Modelos de IA.
+
+### Lo demás
+
 - **Claude propone tu mensaje siguiente**: al acabar de contestar, sale en gris en la caja vacía del panel. **Tab** o **→** lo pone, para mandarlo o cambiarlo; **Esc** o escribir otra cosa lo quita. Se apaga en Ajustes → Modelos de IA → Mensaje siguiente.
 - Con el menú de Cid a la derecha, los submenús como «Recientes» se abren hacia la izquierda y ya no tapan el resto del menú.
 - **Logo nuevo**: la espada del Cid y la pluma cruzadas sobre un pergamino con código.

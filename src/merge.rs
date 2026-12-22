@@ -17,6 +17,8 @@ pub enum Pick {
     Both,
     TheirsFirst,
     Base,
+    /// Lo que ha escrito la IA juntando los dos (en `MergeView::ai`).
+    Ai,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +37,7 @@ pub enum Seg {
     },
 }
 
+#[derive(Default)]
 pub struct MergeView {
     pub doc: u64,
     pub name: String,
@@ -42,6 +45,9 @@ pub struct MergeView {
     pub scroll: f32,
     /// Los nombres de las dos ramas (lo que dicen las marcas).
     pub labels: (String, String),
+    /// Lo que propone la IA para cada conflicto, y lo que se le está pidiendo.
+    pub ai: std::collections::HashMap<usize, String>,
+    pub jobs: std::collections::HashMap<usize, crate::ai::Job>,
 }
 
 /// Parte el texto en trozos sin conflicto y conflictos. `base`: el fichero
@@ -133,6 +139,32 @@ fn fill_base(segs: &mut [Seg], base: &str) {
     }
 }
 
+/// Lo que se le pide a la IA para juntar los dos lados de un conflicto.
+fn ai_prompt(mv: &MergeView, si: usize, room: usize) -> String {
+    let Some(Seg::Conflict { ours, base, theirs, .. }) = mv.segs.get(si) else { return String::new() };
+    let near = |k: Option<usize>, last: bool| match k.and_then(|k| mv.segs.get(k)) {
+        Some(Seg::Text(t)) if last => t[t.len().saturating_sub(25)..].concat(),
+        Some(Seg::Text(t)) => t[..t.len().min(25)].concat(),
+        _ => String::new(),
+    };
+    let base = base.as_ref().map(|b| format!("<BASE>\n{}</BASE>\n", b.concat())).unwrap_or_default();
+    let text = format!(
+        "<ANTES>\n{}</ANTES>\n{base}<MIO rama=\"{}\">\n{}</MIO>\n<SUYO rama=\"{}\">\n{}</SUYO>\n<DESPUES>\n{}</DESPUES>\n",
+        near(si.checked_sub(1), true),
+        mv.labels.0,
+        ours.concat(),
+        mv.labels.1,
+        theirs.concat(),
+        near(Some(si + 1), false)
+    );
+    format!(
+        "Resuelve este conflicto de git en {}. BASE es lo que había antes; MIO y SUYO, lo que ha hecho cada rama. Junta lo que quería cada una, sin perder nada de ninguna; \
+         si de verdad se contradicen, quédate con lo que encaje con lo de alrededor. Contesta SOLO con las líneas que van en el sitio del conflicto (sin lo de antes ni lo de después, sin marcas), en un bloque ```.\n\n{}",
+        mv.name,
+        crate::ai::cut_to(&text, room.saturating_sub(1_000))
+    )
+}
+
 impl MergeView {
     pub fn conflicts(&self) -> (usize, usize) {
         let all = self.segs.iter().filter(|s| matches!(s, Seg::Conflict { .. })).count();
@@ -143,7 +175,7 @@ impl MergeView {
     /// El texto que queda: lo elegido, y los conflictos sin elegir como estaban.
     pub fn result(&self) -> String {
         let mut out = String::new();
-        for s in &self.segs {
+        for (si, s) in self.segs.iter().enumerate() {
             match s {
                 Seg::Text(t) => t.iter().for_each(|l| out.push_str(l)),
                 Seg::Conflict { marks, ours, base, theirs, pick, .. } => {
@@ -160,6 +192,7 @@ impl MergeView {
                             out.push_str(&join(ours));
                         }
                         Some(Pick::Base) => out.push_str(&join(base.as_deref().unwrap_or(&[]))),
+                        Some(Pick::Ai) => out.push_str(self.ai.get(&si).map(String::as_str).unwrap_or("")),
                         None => {
                             out.push_str(&marks[0]);
                             out.push_str(&join(ours));
@@ -200,7 +233,7 @@ impl App {
                 labels.1 = format!("{} ({b})", labels.1);
             }
         }
-        self.dialog = Some(crate::dialogs::Dialog::Merge(Box::new(MergeView { doc: id, name, segs, scroll: 0.0, labels })));
+        self.dialog = Some(crate::dialogs::Dialog::Merge(Box::new(MergeView { doc: id, name, segs, scroll: 0.0, labels, ..Default::default() })));
     }
 
     /// Lo aplica al documento (un solo paso de deshacer).
@@ -253,16 +286,19 @@ impl App {
         let font = mono(s * 0.92);
         let max_rows = 12usize;
         // La altura de cada conflicto.
-        let card_h = |seg: &Seg| -> f32 {
+        // Con la IA elegida, en la columna del medio va lo suyo.
+        let ai_lines: std::collections::HashMap<usize, usize> = mv.ai.iter().map(|(k, t)| (*k, t.lines().count())).collect();
+        let card_h = |si: usize, seg: &Seg| -> f32 {
             match seg {
                 Seg::Conflict { ours, base, theirs, .. } => {
-                    let rows = ours.len().max(theirs.len()).max(base.as_ref().map(|b| b.len()).unwrap_or(1)).clamp(1, max_rows);
+                    let mid = ai_lines.get(&si).copied().unwrap_or(0).max(base.as_ref().map(|b| b.len()).unwrap_or(1));
+                    let rows = ours.len().max(theirs.len()).max(mid).clamp(1, max_rows);
                     30.0 + rows as f32 * lh + 12.0 + bh + 16.0
                 }
                 Seg::Text(_) => 0.0,
             }
         };
-        let total: f32 = mv.segs.iter().map(card_h).sum::<f32>() + 10.0;
+        let total: f32 = mv.segs.iter().enumerate().map(|(i, s)| card_h(i, s)).sum::<f32>() + 10.0;
         if ui.rect_contains_pointer(list) {
             mv.scroll -= ui.input(|i| i.smooth_scroll_delta().y);
         }
@@ -270,9 +306,10 @@ impl App {
         let lp = p.with_clip_rect(list);
         let mut y = list.top() - mv.scroll;
         let mut picked: Option<(usize, Pick)> = None;
+        let mut ask_ai: Option<usize> = None;
         let mut n = 0;
         for (si, seg) in mv.segs.iter().enumerate() {
-            let h = card_h(seg);
+            let h = card_h(si, seg);
             let Seg::Conflict { ours, base, theirs, pick, line, .. } = seg else { continue };
             n += 1;
             let card = Rect::from_min_size(pos2(left, y), vec2(right - left, h - 10.0));
@@ -289,6 +326,7 @@ impl App {
                 Some(Pick::Both) => tr("quedan los dos").into_owned(),
                 Some(Pick::TheirsFirst) => tr("quedan los dos, lo suyo primero").into_owned(),
                 Some(Pick::Base) => tr("queda la base").into_owned(),
+                Some(Pick::Ai) => tr("queda lo que propone la IA").into_owned(),
             };
             lp.text(
                 pos2(card.left() + 12.0, card.top() + 15.0),
@@ -301,12 +339,14 @@ impl App {
                 Some(Pick::Ours) => k == 0,
                 Some(Pick::Theirs) => k == 2,
                 Some(Pick::Both | Pick::TheirsFirst) => k != 1,
-                Some(Pick::Base) => k == 1,
+                Some(Pick::Base | Pick::Ai) => k == 1,
                 None => false,
             };
-            let rows = ours.len().max(theirs.len()).max(base.as_ref().map(|b| b.len()).unwrap_or(1)).clamp(1, max_rows);
+            let own = mv.ai.get(&si).filter(|_| *pick == Some(Pick::Ai)).map(|t| t.lines().map(str::to_string).collect::<Vec<_>>());
+            let mid = ai_lines.get(&si).copied().unwrap_or(0).max(base.as_ref().map(|b| b.len()).unwrap_or(1));
+            let rows = ours.len().max(theirs.len()).max(mid).clamp(1, max_rows);
             let none = vec![tr("(no se sabe)").into_owned()];
-            let cols: [&[String]; 3] = [ours, base.as_deref().unwrap_or(&none), theirs];
+            let cols: [&[String]; 3] = [ours, own.as_deref().or(base.as_deref()).unwrap_or(&none), theirs];
             for (k, lines) in cols.iter().enumerate() {
                 let x = left + k as f32 * (col_w + gap);
                 let box_r = Rect::from_min_size(pos2(x + 6.0, card.top() + 28.0), vec2(col_w - 12.0, rows as f32 * lh + 8.0));
@@ -320,7 +360,7 @@ impl App {
                     let more = r + 1 == rows && lines.len() > rows;
                     let txt = if more { format!("… {} {}", lines.len() - rows + 1, tr("líneas más")) } else { l.trim_end_matches(['\n', '\r']).replace('\t', "    ") };
                     let txt = elide(&bp, &txt, font.clone(), box_r.width() - 14.0);
-                    let color = if k == 1 && base.is_none() { t.muted } else { t.fg };
+                    let color = if k == 1 && base.is_none() && own.is_none() { t.muted } else { t.fg };
                     bp.text(pos2(box_r.left() + 7.0, box_r.top() + 4.0 + r as f32 * lh + lh * 0.5), Align2::LEFT_CENTER, txt, font.clone(), color);
                 }
             }
@@ -341,6 +381,46 @@ impl App {
                     picked = Some((si, pk));
                 }
                 bx += w + 8.0;
+            }
+            if self.settings.agent_panel {
+                let busy = mv.jobs.contains_key(&si);
+                let label = if busy { "La IA lo está pensando…" } else { "Juntarlos con IA" };
+                let w = crate::widgets::text_w(&lp, &tr(label), ui_font(s)) + 26.0;
+                let br = Rect::from_min_size(pos2(bx, by), vec2(w, bh));
+                if br.intersects(list) && button(ui, br.intersect(list), id.with(("merge-ai", si)), label, lk, !busy, *pick == Some(Pick::Ai)).clicked() {
+                    if mv.ai.contains_key(&si) {
+                        picked = Some((si, Pick::Ai));
+                    } else {
+                        ask_ai = Some(si);
+                    }
+                }
+            }
+        }
+        if let Some(si) = ask_ai {
+            if let Some(ai) = self.quick_ai_or_say() {
+                let ctx = ui.ctx().clone();
+                mv.jobs.insert(si, ai.ask(ai_prompt(mv, si, ai.room()), &ctx));
+            }
+        }
+        for si in mv.jobs.keys().copied().collect::<Vec<_>>() {
+            let Some(r) = mv.jobs[&si].poll() else { continue };
+            mv.jobs.remove(&si);
+            match r {
+                Ok(t) => {
+                    let mut t = crate::ai::code_block(&t);
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
+                    // Con los finales de línea del fichero.
+                    if let Some(Seg::Conflict { marks, pick, .. }) = mv.segs.get_mut(si) {
+                        if marks[1].ends_with("\r\n") {
+                            t = t.replace('\n', "\r\n");
+                        }
+                        *pick = Some(Pick::Ai);
+                    }
+                    mv.ai.insert(si, t);
+                }
+                Err(e) => self.say(e, true),
             }
         }
         if let Some((si, pk)) = picked {
@@ -394,7 +474,7 @@ mod tests {
             }
             _ => panic!(),
         }
-        let mut mv = MergeView { doc: 1, name: "x".into(), segs, scroll: 0.0, labels: Default::default() };
+        let mut mv = MergeView { doc: 1, name: "x".into(), segs, scroll: 0.0, ..Default::default() };
         // Sin elegir, todo queda como estaba.
         assert_eq!(mv.result(), TEXT);
         if let Seg::Conflict { pick, .. } = &mut mv.segs[1] {

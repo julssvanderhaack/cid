@@ -158,6 +158,12 @@ impl Buffer {
     pub fn version(&self) -> u64 {
         self.changes
     }
+    /// Este texto sustituye a `old` (vuelto a leer del disco): su número sigue
+    /// donde iba aquel. Empezando otra vez de cero, lo que se guarda por
+    /// número de versión creería que nada ha cambiado.
+    pub fn follow(&mut self, old: &Buffer) {
+        self.changes = old.changes + 1;
+    }
     /// Cuánto hace del último cambio.
     pub fn idle_for(&self) -> std::time::Duration {
         self.edited.elapsed()

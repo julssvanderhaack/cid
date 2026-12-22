@@ -63,6 +63,10 @@ pub struct EdCx<'a> {
     pub block_caret: bool,
     /// Lo que propone la IA detrás del cursor (en gris).
     pub ghost: Option<&'a str>,
+    /// Las líneas de las que hay que decir dónde caen, y las franjas de color
+    /// de la IA: (primera, cuántas, color); con 0, donde se ha borrado algo.
+    pub anchors: &'a [usize],
+    pub bands: &'a [(usize, usize, egui::Color32)],
 }
 
 #[derive(Default)]
@@ -87,6 +91,8 @@ pub struct EdOut {
     pub bulb: Option<Pos2>,
     /// Se ha pulsado el ▶ de la prueba de esa línea.
     pub test: Option<usize>,
+    /// Dónde han caído las líneas pedidas (`anchors`) que se ven.
+    pub rows: Vec<(usize, Rect)>,
 }
 
 const MINI_W: f32 = 96.0;
@@ -858,6 +864,17 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
 
         if line == cline && !any_sel {
             painter.rect_filled(block, 0.0, mix(t.surface, t.raised, 0.55));
+        }
+        if cx.anchors.contains(&line) {
+            out.rows.push((line, Rect::from_min_max(pos2(x0, block.top()), pos2(text_rect.right(), block.bottom()))));
+        }
+        for (from, len, c) in cx.bands {
+            if line >= *from && line < from + len {
+                painter.rect_filled(block, 0.0, alpha(*c, 0.10));
+                painter.rect_filled(Rect::from_min_max(block.min, pos2(block.left() + 3.0, block.bottom())), 0.0, alpha(*c, 0.8));
+            } else if *len == 0 && line == *from {
+                painter.hline(block.x_range(), block.top(), egui::Stroke::new(2.0, alpha(t.red, 0.7)));
+            }
         }
         // Los conflictos: lo mío en verde, lo suyo en azul.
         let conflict = doc.git.conflicts.iter().position(|c| line >= c.start && line <= c.end);

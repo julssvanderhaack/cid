@@ -615,7 +615,8 @@ impl AgentState {
     fn acp_open(&mut self) {
         let cwd = self.acp.cwd.to_string_lossy().into_owned();
         // Las herramientas de PDF de Cid, si están activadas.
-        let servers: Vec<Value> = self.pdf_mcp.iter().map(|exe| json!({"name": "cid-pdf", "command": exe, "args": ["--mcp-pdf"], "env": []})).collect();
+        let mut servers: Vec<Value> = self.pdf_mcp.iter().map(|exe| json!({"name": "cid-pdf", "command": exe, "args": ["--mcp-pdf"], "env": []})).collect();
+        servers.extend(self.editor_mcp.iter().map(|(exe, f)| json!({"name": "cid-editor", "command": exe, "args": ["--mcp-editor", f], "env": []})));
         self.acp.open_id = match self.session.clone() {
             Some(s) => {
                 self.acp.loading = true;
@@ -749,6 +750,8 @@ impl AgentState {
                 suggestions: Value::Null,
                 questions: vec![],
                 form: Some(form),
+                cmd: None,
+                plain: false,
             });
             return;
         }
@@ -786,7 +789,12 @@ impl AgentState {
         };
         let title = tool_line(tc);
         let detail = if tool == "ExitPlanMode" { cut(input["plan"].as_str().unwrap_or("")) } else { ask_detail(tc) };
-        let ask = Ask { form: None, id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
+        // La orden, tal cual la va a ejecutar, y si es en la carpeta del proyecto.
+        let raw = &tc["rawInput"];
+        let cmd = (kind == "execute").then(|| raw["command"].as_str().map(str::to_string)).flatten();
+        let dir = ["cwd", "workdir"].iter().find_map(|k| raw[*k].as_str());
+        let plain = cmd.is_some() && dir.is_none_or(|d| Path::new(d) == self.acp.cwd);
+        let ask = Ask { form: None, cmd, plain, id: v["id"].to_string(), tool, title, detail, input, reviewed: false, suggestions: if always { json!(["always"]) } else { Value::Null }, questions: vec![] };
         self.push_ask(ask);
     }
 

@@ -47,6 +47,12 @@ pub struct Settings {
     /// y el modelo con el que se piden («haiku» si está vacío).
     pub ai_suggest: bool,
     pub ai_suggest_model: String,
+    /// Con las sugerencias encendidas, proponer también el cambio siguiente
+    /// en otras líneas (solo con Claude, que se queda abierto para ello).
+    pub ai_next_edit: bool,
+    /// El modelo de Claude para las preguntas sueltas: editar en el sitio, el
+    /// mensaje del commit… (vacío: sonnet).
+    pub ai_quick_model: String,
     /// GitHub Copilot: su CLI (vacío: la del `PATH`), el modelo de la
     /// conversación y el de las sugerencias al escribir (vacío: el de la cuenta).
     pub copilot_cli: String,
@@ -136,6 +142,18 @@ pub struct Settings {
     pub agent_next_prompt: bool,
     /// Darle al agente las herramientas de PDF de Cid (`cid --mcp-pdf`).
     pub agent_pdf_tools: bool,
+    /// Guardar lo que haya sin guardar antes de mandarle un mensaje al agente.
+    pub agent_save: bool,
+    /// Permitir solas las órdenes que solo miran (ver `agentsafe.rs`).
+    pub agent_auto_read: bool,
+    /// Un aviso del escritorio cuando acaba o pide algo (si Cid no está delante).
+    pub agent_notify: bool,
+    /// Marcar en el editor lo que ha cambiado, para conservarlo o deshacerlo.
+    pub agent_hunks: bool,
+    /// Una foto del proyecto (con git, sin tocar la rama) en cada mensaje.
+    pub agent_checkpoints: bool,
+    /// Darle lo que sabe el editor: errores, usos, renombrar, pruebas (`cid --mcp-editor`).
+    pub agent_editor_tools: bool,
     pub agent_cli: String,
     pub agent_width: f32,
     /// El agente de la barra: «» Claude, «copilot» GitHub Copilot,
@@ -258,6 +276,12 @@ impl Default for Settings {
             agent_context: true,
             agent_next_prompt: true,
             agent_pdf_tools: true,
+            agent_save: true,
+            agent_auto_read: true,
+            agent_notify: true,
+            agent_hunks: true,
+            agent_checkpoints: true,
+            agent_editor_tools: true,
             agent_cli: String::new(),
             agent_width: 420.0,
             agent_active: String::new(),
@@ -283,6 +307,8 @@ impl Default for Settings {
             suggest_words: true,
             ai_suggest: false,
             ai_suggest_model: "haiku".into(),
+            ai_next_edit: true,
+            ai_quick_model: String::new(),
             copilot_cli: String::new(),
             copilot_model: String::new(),
             copilot_suggest_model: String::new(),

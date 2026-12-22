@@ -1,0 +1,465 @@
+//! Puntos de control: al empezar cada turno del agente se guarda cómo está
+//! el proyecto entero, para poder volver ahí. «Deshacer los cambios desde
+//! aquí» solo conoce los ficheros que el agente cambia con sus herramientas;
+//! esto también lo que cambian las órdenes que lanza (un `sed`, un
+//! generador, un `rm`).
+//!
+//! La foto la hace git con un índice aparte: queda como un árbol suelto en
+//! el almacén del repositorio, sin rama, ni commit, ni tocar lo preparado, y
+//! git lo limpia solo a las semanas. Entra lo que git ve: lo ignorado
+//! (`target/`, `node_modules/`…) y los ficheros enormes, no.
+
+use crate::app::App;
+use crate::i18n::tr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+/// Los ficheros nuevos de más tamaño no van en la foto.
+const BIG: u64 = 10 << 20;
+/// Ni se hace con tantos ficheros nuevos (falta un .gitignore).
+const MANY: usize = 20_000;
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Un índice de git de usar y tirar.
+struct Index(PathBuf);
+
+impl Index {
+    fn new() -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        Index(std::env::temp_dir().join(format!("cid-foto-{}-{}.idx", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))))
+    }
+}
+
+impl Drop for Index {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("idx.lock"));
+    }
+}
+
+/// git con ese índice, en `dir`; `input` va por la entrada.
+fn git(dir: &Path, index: &Index, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut c = crate::sys::command("git");
+    c.args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", "-c", "advice.addEmbeddedRepo=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_INDEX_FILE", &index.0)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| format!("git: {e}"))?;
+    if let Some(mut si) = child.stdin.take() {
+        let data = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = si.write_all(&data);
+        });
+    }
+    let read = |r: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut v);
+            }
+            v
+        })
+    };
+    let out = read(child.stdout.take().map(|o| Box::new(o) as _));
+    let err = read(child.stderr.take().map(|o| Box::new(o) as _));
+    let start = Instant::now();
+    let st = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() > TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("git ha tardado demasiado".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    if !st.success() {
+        return Err(String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string());
+    }
+    Ok(out.join().unwrap_or_default())
+}
+
+/// La foto de lo que hay en `dir` (la raíz del proyecto, dentro de un
+/// repositorio): el árbol de git.
+pub fn take(dir: &Path) -> Result<String, String> {
+    let index = Index::new();
+    let own = crate::git::git(dir, &["rev-parse", "--git-path", "index"])?;
+    let own = dir.join(own.trim());
+    // Partiendo del índice de verdad, solo se leen los ficheros cambiados.
+    if own.exists() {
+        std::fs::copy(&own, &index.0).map_err(|e| e.to_string())?;
+    }
+    git(dir, &index, &["add", "-u", "--", "."], b"")?;
+    let new = git(dir, &index, &["ls-files", "--others", "--exclude-standard", "-z"], b"")?;
+    let mut list = Vec::new();
+    let mut n = 0;
+    for f in new.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        // Otro repositorio dentro de este: no es cosa suya.
+        if f.ends_with(b"/") {
+            continue;
+        }
+        n += 1;
+        if n > MANY {
+            return Err("hay demasiados ficheros nuevos sin .gitignore".into());
+        }
+        if std::fs::symlink_metadata(dir.join(crate_path(f))).is_ok_and(|m| (m.is_file() && m.len() <= BIG) || m.file_type().is_symlink()) {
+            list.extend_from_slice(f);
+            list.push(0);
+        }
+    }
+    if !list.is_empty() {
+        git(dir, &index, &["update-index", "--add", "-z", "--stdin"], &list)?;
+    }
+    let tree = git(dir, &index, &["write-tree"], b"")?;
+    Ok(String::from_utf8_lossy(&tree).trim().to_string())
+}
+
+fn crate_path(b: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(b))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(b).into_owned())
+}
+
+/// Lo que habría que hacer para volver a una foto.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// La foto a la que se vuelve y la de ahora (para arrepentirse).
+    pub to: String,
+    pub now: String,
+    /// Ficheros que se vuelven a escribir y los que se borran.
+    pub write: Vec<PathBuf>,
+    pub delete: Vec<PathBuf>,
+}
+
+pub fn plan(dir: &Path, to: &str) -> Result<Plan, String> {
+    let now = take(dir)?;
+    let index = Index::new();
+    let out = git(dir, &index, &["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--relative", &now, to, "--", "."], b"")?;
+    let mut p = Plan { to: to.to_string(), now, ..Default::default() };
+    let mut it = out.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let (Some(st), Some(f)) = (it.next(), it.next()) {
+        let f = crate_path(f);
+        match st[0] {
+            b'D' => p.delete.push(f),
+            b'A' => p.write.push(f),
+            _ => p.write.push(f),
+        }
+    }
+    Ok(p)
+}
+
+/// Vuelve a la foto. Devuelve lo que no se ha tocado porque el sitio está
+/// ocupado por algo que no salía en la foto de ahora (ignorado o enorme).
+pub fn restore(dir: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
+    // Por si algo ha cambiado desde que se enseñó la lista.
+    if take(dir)? != p.now {
+        return Err(tr("Los ficheros han cambiado mientras tanto: vuelve a pedirlo").into_owned());
+    }
+    let index = Index::new();
+    let known = git(dir, &index, &["ls-tree", "-r", "-z", "--name-only", &p.now, "--", "."], b"")?;
+    let known: std::collections::HashSet<PathBuf> = known.split(|b| *b == 0).filter(|f| !f.is_empty()).map(crate_path).collect();
+    let (mut busy, mut list) = (Vec::new(), Vec::new());
+    for f in &p.write {
+        let there = std::fs::symlink_metadata(dir.join(f)).is_ok();
+        if there && !known.contains(f) {
+            busy.push(f.clone());
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            list.extend_from_slice(f.as_os_str().as_bytes());
+        }
+        #[cfg(not(unix))]
+        list.extend_from_slice(f.to_string_lossy().as_bytes());
+        list.push(0);
+    }
+    git(dir, &index, &["read-tree", &p.to], b"")?;
+    // Antes se borra lo que sobra: donde había una carpeta puede ir un fichero.
+    for f in &p.delete {
+        let full = dir.join(f);
+        std::fs::remove_file(&full).map_err(|e| format!("{}: {e}", f.display()))?;
+        // Y las carpetas que se quedan vacías.
+        let mut up = full.parent();
+        while let Some(d) = up.filter(|d| *d != dir && d.starts_with(dir)) {
+            if std::fs::remove_dir(d).is_err() {
+                break;
+            }
+            up = d.parent();
+        }
+    }
+    if !list.is_empty() {
+        git(dir, &index, &["checkout-index", "-f", "-z", "--stdin"], &list)?;
+    }
+    Ok(busy)
+}
+
+/// La foto de un mensaje de la conversación.
+pub struct Point {
+    pub turn: usize,
+    pub tree: Option<String>,
+    rx: Option<Receiver<(Result<String, String>, Instant)>>,
+}
+
+#[derive(Default)]
+pub struct Points {
+    pub list: Vec<Point>,
+    /// Cuándo empezó el agente a usar herramientas en este turno.
+    tool_at: Option<Instant>,
+    /// Lo que se va a restaurar, pendiente de confirmar: (mensaje, el plan).
+    /// Con `usize::MAX`, volver a como estaba antes de restaurar.
+    pub ask: Option<(usize, Option<Result<Plan, String>>)>,
+    ask_rx: Option<Receiver<Result<Plan, String>>>,
+    /// Cómo estaba todo antes de la última restauración.
+    pub back: Option<String>,
+}
+
+impl App {
+    /// Al mandar un mensaje que empieza un turno.
+    pub fn checkpoint_take(&mut self, ctx: &egui::Context) {
+        self.points.tool_at = None;
+        self.points.back = None;
+        if !self.settings.agent_checkpoints || self.git.repo.as_ref().is_none_or(|r| !self.root.starts_with(r)) || self.agent.msgs.is_empty() {
+            return;
+        }
+        let turn = self.agent.msgs.len() - 1;
+        let (tx, rx) = channel();
+        let (dir, ctx) = (self.root.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send((take(&dir), Instant::now()));
+            ctx.request_repaint();
+        });
+        self.points.list.retain(|p| p.turn < turn);
+        self.points.list.push(Point { turn, tree: None, rx: Some(rx) });
+    }
+
+    pub fn checkpoint_tick(&mut self) {
+        if self.agent.running && self.points.tool_at.is_none() && !self.agent.activity.is_empty() {
+            self.points.tool_at = Some(Instant::now());
+        }
+        let late = self.points.tool_at;
+        for p in &mut self.points.list {
+            if let Some((r, at)) = p.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                p.rx = None;
+                // Si el agente ya había empezado a tocar cosas, la foto no vale.
+                p.tree = r.ok().filter(|_| late.is_none_or(|t| at < t));
+            }
+        }
+        // Otra conversación, o un mensaje que ya no está.
+        let msgs = &self.agent.msgs;
+        self.points.list.retain(|p| (p.rx.is_some() || p.tree.is_some()) && msgs.get(p.turn).is_some_and(|m| m.role == crate::agent::Role::User));
+        if msgs.is_empty() {
+            self.points.ask = None;
+            self.points.back = None;
+        }
+        if let Some(r) = self.points.ask_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.points.ask_rx = None;
+            if let Some(a) = &mut self.points.ask {
+                a.1 = Some(r);
+            }
+        }
+    }
+
+    /// Mira qué cambiaría al volver a ese mensaje (se confirma después).
+    pub fn checkpoint_ask(&mut self, turn: usize, ctx: &egui::Context) {
+        if self.agent.running {
+            return;
+        }
+        let tree = if turn == usize::MAX { self.points.back.clone() } else { self.points.list.iter().find(|p| p.turn == turn).and_then(|p| p.tree.clone()) };
+        let Some(tree) = tree else { return };
+        // Lo que no esté guardado se guarda: así entra en la foto de ahora.
+        for i in 0..self.docs.len() {
+            let d = &self.docs[i];
+            if d.dirty() && !d.temp && d.note.is_none() && !d.is_media() && d.path.as_ref().is_some_and(|p| p.starts_with(&self.root)) && !self.save_doc_pub(i) {
+                return;
+            }
+        }
+        let (tx, rx) = channel();
+        let (dir, ctx) = (self.root.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(plan(&dir, &tree));
+            ctx.request_repaint();
+        });
+        self.points.ask = Some((turn, None));
+        self.points.ask_rx = Some(rx);
+    }
+
+    pub fn checkpoint_restore(&mut self) {
+        let Some((turn, Some(Ok(plan)))) = self.points.ask.take() else { return };
+        if self.agent.running {
+            return;
+        }
+        use crate::agent::{Msg, Role};
+        let info = |role, text| Msg { role, text, streaming: false };
+        match restore(&self.root, &plan) {
+            Ok(busy) => {
+                let n = plan.write.len() + plan.delete.len() - busy.len();
+                let mut text = if turn == usize::MAX { tr("El proyecto vuelve a estar como antes de restaurarlo.").into_owned() } else { format!("{} ({n})", tr("El proyecto vuelve a estar como al mandar ese mensaje. Ficheros cambiados:").trim_end_matches(':')) };
+                if !busy.is_empty() {
+                    text.push_str(&format!("\n{} {}", tr("No se han tocado (hay otro fichero en su sitio):"), busy.iter().map(|b| b.display().to_string()).collect::<Vec<_>>().join(", ")));
+                }
+                self.agent.msgs.push(info(Role::Info, text));
+                self.points.back = (turn != usize::MAX).then(|| plan.now.clone());
+                self.agent.note_next = Some("El usuario ha devuelto los ficheros del proyecto a como estaban antes (un punto de control): lo que hayas cambiado o leído desde entonces puede no estar. Vuelve a leer lo que vayas a tocar.".into());
+                if turn != usize::MAX {
+                    self.agent.changes.retain(|c| c.turn < turn);
+                }
+                self.marks.clear();
+                self.marks.seen = self.agent.changes.len();
+            }
+            Err(e) => {
+                // Puede haberse quedado a medias: que se pueda volver.
+                self.points.back = Some(plan.now.clone());
+                self.agent.msgs.push(info(Role::Error, format!("{} {e}", tr("No se ha podido restaurar:"))));
+            }
+        }
+        self.watch.last_check = None;
+        self.explorer.refresh();
+    }
+
+    /// Lo que se ve bajo un mensaje: volver a ese punto, o confirmarlo.
+    pub fn checkpoint_ui(points: &Points, ui: &mut egui::Ui, turn: usize, running: bool, t: &crate::theme::Theme, s: f32) -> Option<PointAct> {
+        use egui::RichText;
+        let small = egui::FontId::proportional(s * 0.85);
+        let mut act = None;
+        match points.ask.as_ref().filter(|a| a.0 == turn) {
+            Some((_, None)) => drop(ui.label(RichText::new(tr("Mirando qué ha cambiado desde entonces…")).font(small).color(t.muted))),
+            Some((_, Some(r))) => {
+                let ready = r.as_ref().is_ok_and(|p| !p.write.is_empty() || !p.delete.is_empty());
+                let text = match r {
+                    Err(e) => e.clone(),
+                    Ok(_) if !ready => tr("No ha cambiado nada desde entonces.").into_owned(),
+                    Ok(p) => {
+                        let show = |l: &[PathBuf]| {
+                            let mut v: Vec<String> = l.iter().take(12).map(|p| p.display().to_string()).collect();
+                            if l.len() > 12 {
+                                v.push(format!("… (+{})", l.len() - 12));
+                            }
+                            v.join(", ")
+                        };
+                        let mut lines = vec![tr("Se devuelve todo el proyecto a este punto, también lo que hayas cambiado tú:").into_owned()];
+                        if !p.write.is_empty() {
+                            lines.push(format!("{} {}", tr("Vuelven a estar como antes:"), show(&p.write)));
+                        }
+                        if !p.delete.is_empty() {
+                            lines.push(format!("{} {}", tr("Se borran:"), show(&p.delete)));
+                        }
+                        lines.join("\n")
+                    }
+                };
+                ui.label(RichText::new(text).font(small.clone()).color(if ready { t.warn } else { t.muted }));
+                ui.horizontal(|ui| {
+                    if ready && ui.add(egui::Button::new(RichText::new(tr("Restaurar")).font(small.clone()).color(egui::Color32::WHITE)).fill(t.red).corner_radius(5.0)).clicked() {
+                        act = Some(PointAct::Restore);
+                    }
+                    if ui.add(egui::Button::new(RichText::new(tr(if ready { "Cancelar" } else { "Vale" })).font(small.clone())).fill(t.surface).corner_radius(5.0)).clicked() {
+                        act = Some(PointAct::Cancel);
+                    }
+                });
+            }
+            None if !running && (points.list.iter().any(|p| p.turn == turn && p.tree.is_some()) || (turn == usize::MAX && points.back.is_some())) => {
+                let label = if turn == usize::MAX { "Volver a como estaba antes de restaurar" } else { "Restaurar el proyecto a este punto" };
+                let r = ui.add(egui::Label::new(RichText::new(tr(label)).font(small).color(t.muted)).sense(egui::Sense::click()));
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if r.clicked() {
+                    act = Some(PointAct::Ask(turn));
+                }
+            }
+            None => {}
+        }
+        act
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PointAct {
+    Ask(usize),
+    Restore,
+    Cancel,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foto_y_vuelta() {
+        let dir = std::env::temp_dir().join(format!("cid-foto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let run = |a: &[&str]| crate::git::git(&dir, a).unwrap();
+        if crate::git::git(&dir, &["init", "-q"]).is_err() {
+            return;
+        }
+        run(&["config", "user.email", "x@x"]);
+        run(&["config", "user.name", "x"]);
+        let w = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+        let r = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+        w("a.txt", "uno\n");
+        w("sub/ñ b.txt", "dos\n");
+        w(".gitignore", "*.log\n");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "x"]);
+        // Algo preparado, algo sin preparar, algo nuevo y algo ignorado.
+        w("a.txt", "preparado\n");
+        run(&["add", "a.txt"]);
+        w("a.txt", "sin preparar\n");
+        w("nuevo.txt", "nuevo\n");
+        w("x.log", "uno\n");
+        let status = run(&["status", "--porcelain"]);
+        let tree = take(&dir).unwrap();
+        // El repositorio se queda igual: ni índice, ni ramas, ni commits.
+        assert_eq!(run(&["status", "--porcelain"]), status);
+        assert_eq!(run(&["log", "--all", "--oneline"]).lines().count(), 1);
+        assert_eq!(run(&["show", ":a.txt"]), "preparado\n");
+        // El agente cambia, borra y crea con órdenes.
+        w("a.txt", "otra cosa\n");
+        std::fs::remove_dir_all(dir.join("sub")).unwrap();
+        std::fs::remove_file(dir.join("nuevo.txt")).unwrap();
+        std::fs::create_dir_all(dir.join("gen/dos")).unwrap();
+        w("gen/dos/z.txt", "sobra\n");
+        w("x.log", "dos\n");
+        let p = plan(&dir, &tree).unwrap();
+        assert_eq!((p.write.len(), p.delete.clone()), (3, vec![PathBuf::from("gen/dos/z.txt")]));
+        assert!(restore(&dir, &p).unwrap().is_empty());
+        assert_eq!((r("a.txt").unwrap(), r("sub/ñ b.txt").unwrap(), r("nuevo.txt").unwrap()), ("sin preparar\n".into(), "dos\n".into(), "nuevo\n".into()));
+        assert!(!dir.join("gen").exists());
+        // Lo ignorado ni se guarda ni se toca; lo preparado sigue.
+        assert_eq!(r("x.log").unwrap(), "dos\n");
+        assert_eq!(run(&["show", ":a.txt"]), "preparado\n");
+        assert_eq!(run(&["status", "--porcelain"]), status);
+        // Y se puede volver a como estaba antes de restaurar.
+        let back = plan(&dir, &p.now).unwrap();
+        assert!(restore(&dir, &back).unwrap().is_empty());
+        assert_eq!(r("gen/dos/z.txt").unwrap(), "sobra\n");
+        assert!(r("nuevo.txt").is_none());
+        // Un fichero ignorado en el sitio de otro no se pisa.
+        w(".gitignore", "*.log\nnuevo.txt\n");
+        w("nuevo.txt", "mío\n");
+        let p = plan(&dir, &tree).unwrap();
+        assert_eq!(restore(&dir, &p).unwrap(), vec![PathBuf::from("nuevo.txt")]);
+        assert_eq!(r("nuevo.txt").unwrap(), "mío\n");
+        // Si algo cambia entre mirar y restaurar, no se toca nada.
+        let p = plan(&dir, &p.now).unwrap();
+        w("a.txt", "ahora mismo\n");
+        assert!(restore(&dir, &p).is_err());
+        assert_eq!(r("a.txt").unwrap(), "ahora mismo\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -306,8 +306,10 @@ mod tests {
 }
 
 /// Al volver a leer un fichero, que siga siendo el de otra máquina si lo era
-/// (la copia de aquí de un fichero remoto), con su nombre.
+/// (la copia de aquí de un fichero remoto), con su nombre; y que la versión
+/// de su texto siga contando.
 fn keep_origin(old: &mut crate::doc::Doc, fresh: &mut crate::doc::Doc) {
+    fresh.buf.follow(&old.buf);
     if let Some(r) = old.remote.take() {
         fresh.remote = Some(r);
         fresh.upload = old.upload.take();

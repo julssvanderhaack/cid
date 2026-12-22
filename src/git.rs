@@ -423,6 +423,7 @@ impl App {
                 continue;
             }
             if let Ok(mut fresh) = crate::doc::Doc::open(doc.id, &p, syn) {
+                fresh.buf.follow(&doc.buf);
                 fresh.preview = doc.preview.take();
                 fresh.top = doc.top;
                 let pos = doc.caret.min(fresh.buf.len_chars());
@@ -895,7 +896,17 @@ impl App {
         // El mensaje y el commit.
         let fh = (s * 2.6).round();
         let mid = Id::unique("git-msg");
-        let resp = field(ui, Rect::from_min_size(pos2(x, y), vec2(w, fh)), mid, &mut self.git.msg, "Mensaje del commit", lk, false);
+        // A su derecha, la chispa: que lo escriba la IA.
+        let ai_w = if self.settings.agent_panel { fh * 0.8 + 6.0 } else { 0.0 };
+        let writing = self.quick.commit.is_some();
+        let resp = field(ui, Rect::from_min_size(pos2(x, y), vec2(w - ai_w, fh)), mid, &mut self.git.msg, if writing { "La IA lo está escribiendo…" } else { "Mensaje del commit" }, lk, false);
+        if ai_w > 0.0 {
+            let r = Rect::from_center_size(pos2(x + w - ai_w * 0.5 + 3.0, y + fh * 0.5), vec2(fh * 0.8, fh * 0.8));
+            let b = icon_button(ui, r, Id::unique("git-ai-msg"), if writing { Icon::Stop } else { Icon::Spark }, lk, writing, writing || n_changes > 0 || self.git.amend);
+            if b.on_hover_text(tr(if writing { "Dejarlo" } else { "Que la IA escriba el mensaje del commit" })).clicked() {
+                self.actions.push(Action::AiCommitMessage(self.git.amend));
+            }
+        }
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         if resp.lost_focus() && enter && !busy {
             self.actions.push(Action::Git(GitOp::Commit));
@@ -924,6 +935,15 @@ impl App {
             }
         }
         y += bh + 10.0;
+        if self.settings.agent_panel && (n_changes > 0 || self.ai_review.job.is_some()) {
+            let on = self.ai_review.job.is_some();
+            let label = if on { "Revisando… (parar)" } else { "Revisar con IA" };
+            let rw = text_w(ui.painter(), &tr(label), ui_font(s)) + 26.0;
+            if button(ui, Rect::from_min_size(pos2(x, y - 4.0), vec2(rw, bh)), Id::unique("git-ai-review"), label, lk, !busy, false).on_hover_text(tr("La IA mira lo que va en el commit y deja notas en sus líneas")).clicked() {
+                self.actions.push(Action::AiReview);
+            }
+            y += bh + 6.0;
+        }
 
         // Preparados y cambios.
         let mut rows: Vec<Row> = Vec::new();

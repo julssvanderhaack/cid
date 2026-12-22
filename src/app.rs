@@ -304,6 +304,21 @@ pub enum Action {
     SavePatch(String),
     /// Preguntar a Claude por lo elegido en el editor.
     AgentAsk(crate::agent::AiAsk),
+    /// El mensaje del commit, con la IA (true: el de enmendar).
+    AiCommitMessage(bool),
+    /// Lo que ha fallado en la Salida, una prueba o la terminal (explicar o arreglar).
+    AiFixOutput,
+    AiFixTest(PathBuf, String),
+    AiTerminal(bool),
+    /// Editar lo elegido con la IA, aquí mismo.
+    AiInline,
+    /// Revisar los cambios que van al commit, y qué hacer con una nota.
+    AiReview,
+    AiNote(crate::aireview::NoteAct),
+    /// Conservar, deshacer o recorrer lo que ha cambiado el agente.
+    AiMark(crate::aimarks::MarkAct),
+    TermCopy,
+    TermPaste,
     /// Deshacer lo que Claude cambió desde ese mensaje de la conversación.
     AgentRewind(usize),
     /// La pestaña de los cambios del agente, en ese fichero.
@@ -451,6 +466,18 @@ pub struct App {
     pub vim: crate::vim::Vim,
     /// Las sugerencias de la IA al escribir código.
     pub ai: crate::aisuggest::AiSuggest,
+    /// Lo que hace la IA desde los botones (ver `aiact.rs`).
+    pub quick: crate::aiact::Quick,
+    /// Lo que el agente le pide al editor (ver `edmcp.rs`).
+    pub edmcp: crate::edmcp::EdMcp,
+    /// Editar en el sitio (Ctrl+I), lo cambiado por el agente, la revisión de
+    /// los cambios y los puntos de control; y dónde caen en la pantalla las
+    /// líneas de todo ello.
+    pub inline: Option<crate::aiedit::Inline>,
+    pub marks: crate::aimarks::Marks,
+    pub ai_review: crate::aireview::Review,
+    pub points: crate::checkpoint::Points,
+    pub ai_rows: crate::aiedit::Rows,
     /// Dónde se abrió el menú «Mostrar» (para volver a abrirlo al cambiar algo).
     pub show_at: Option<egui::Pos2>,
     pub macro_last: Vec<egui::Event>,
@@ -622,6 +649,13 @@ impl App {
             macro_rec: None,
             vim: Default::default(),
             ai: Default::default(),
+            quick: Default::default(),
+            edmcp: Default::default(),
+            inline: None,
+            marks: Default::default(),
+            ai_review: Default::default(),
+            points: Default::default(),
+            ai_rows: Default::default(),
             show_at: None,
             macro_last: Vec::new(),
             gitline: Default::default(),
@@ -1466,6 +1500,7 @@ impl App {
                         } else {
                         match Doc::open(doc.id, &p, syn) {
                             Ok(mut fresh) => {
+                                fresh.buf.follow(&doc.buf);
                                 fresh.preview = doc.preview.take();
                                 fresh.top = doc.top;
                                 let pos = doc.caret.min(fresh.buf.len_chars());
@@ -2388,6 +2423,23 @@ impl App {
             Action::CompareWith(with) => self.compare_with(with),
             Action::ReviewDecided => self.review_decided(),
             Action::AgentAsk(k) => self.agent_ask(k, ctx),
+            Action::AiCommitMessage(amend) => self.ai_commit_message(amend, ctx),
+            Action::AiFixOutput => self.ai_fix_output(ctx),
+            Action::AiFixTest(p, n) => self.ai_fix_test(&p, &n, ctx),
+            Action::AiTerminal(explain) => self.ai_terminal(explain, ctx),
+            Action::AiInline => self.inline_open(),
+            Action::AiReview => self.ai_review(ctx),
+            Action::AiNote(a) => self.note_act(a, ctx),
+            Action::AiMark(a) => self.mark_act(a),
+            Action::TermCopy => {
+                if let Some(t) = self.terms.get(self.term_cur).and_then(|tp| tp.selected()) {
+                    ctx.copy_text(t);
+                }
+            }
+            Action::TermPaste => {
+                self.focus = Focus::Terminal;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
             Action::AgentRewind(turn) => self.agent_rewind(turn),
             Action::AgentShowChange(p) => self.agent_diff_open(Some(p)),
             Action::AgentAttach(p) => {
@@ -3049,6 +3101,9 @@ impl App {
         }
         if key == Key::F2 && !term && !m.shift && !ctrl {
             return Some(Action::RenameSymbol);
+        }
+        if key == Key::I && !term && !note && ctrl && !m.shift && !m.alt {
+            return Some(Action::AiInline);
         }
         if key == Key::Period && !term && ctrl && !m.shift && !m.alt {
             return Some(Action::CodeActions);

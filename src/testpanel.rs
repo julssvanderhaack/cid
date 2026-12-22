@@ -73,11 +73,9 @@ fn pct_color(pct: f32, t: &crate::theme::Theme) -> Color32 {
 }
 
 impl App {
-    /// Al día: la búsqueda del proyecto y, del fichero activo, lo que tiene ahora.
-    fn tests_refresh(&mut self, ctx: &egui::Context) {
-        if self.tests.scanned.as_ref() != Some(&self.root) {
-            self.rescan_tests(ctx);
-        }
+    /// Recoge lo encontrado en el proyecto, si ya está (también sin el panel a
+    /// la vista: lo pide el agente).
+    pub(crate) fn poll_test_scan(&mut self) {
         if let Some(rx) = &self.tests.scan_rx {
             if let Ok((v, gprs)) = rx.try_recv() {
                 self.tests.project = v;
@@ -86,6 +84,14 @@ impl App {
                 self.tests.scan_rx = None;
             }
         }
+    }
+
+    /// Al día: la búsqueda del proyecto y, del fichero activo, lo que tiene ahora.
+    fn tests_refresh(&mut self, ctx: &egui::Context) {
+        if self.tests.scanned.as_ref() != Some(&self.root) {
+            self.rescan_tests(ctx);
+        }
+        self.poll_test_scan();
         self.coverage_autoload();
         let Some(path) = self.doc().and_then(|d| d.path.clone()).filter(|p| p.starts_with(&self.root)) else { return };
         let items = self.doc_tests();
@@ -338,20 +344,27 @@ impl App {
                     let short = it.name.rsplit("::").next().unwrap_or(&it.name);
                     let num = (it.line + 1).to_string();
                     let nw = text_w(&p, &num, ui_font(s * 0.9));
-                    let right = if hot { play.left() - 6.0 } else { r.right() - nw - 14.0 };
+                    // Si falla, la chispa la lleva al agente.
+                    let spark = play.translate(vec2(-s * 1.5, 0.0));
+                    let can_fix = st == Some(Some(false)) && self.settings.agent_panel;
+                    let over_fix = can_fix && hot && ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| spark.contains(m));
+                    let right = if hot { if can_fix { spark.left() - 6.0 } else { play.left() - 6.0 } } else { r.right() - nw - 14.0 };
                     let color = if st == Some(Some(false)) { t.red } else { t.fg };
                     let label = elide(&p, short, ui_font(s), (right - x - s * 0.9).max(10.0));
                     p.text(pos2(x + s * 0.9, r.center().y), Align2::LEFT_CENTER, label, ui_font(s), color);
                     if hot {
                         draw_icon(&p, play, Icon::Play, if over_play { t.accent } else { t.muted }, t.muted);
+                        if can_fix {
+                            draw_icon(&p, spark, Icon::Spark, if over_fix { t.accent } else { t.muted }, t.muted);
+                        }
                     } else {
                         p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, num, ui_font(s * 0.9), t.muted);
                     }
                     if resp.clicked() {
-                        act = Some(if over_play { Action::RunTestIn(ft.path.clone(), Some(it.name.clone())) } else { Action::OpenAt(ft.path.clone(), it.line, 0) });
+                        act = Some(if over_fix { Action::AiFixTest(ft.path.clone(), it.name.clone()) } else if over_play { Action::RunTestIn(ft.path.clone(), Some(it.name.clone())) } else { Action::OpenAt(ft.path.clone(), it.line, 0) });
                     }
                     if hot {
-                        resp.on_hover_text(if over_play { tr("Ejecutar esta prueba").into_owned() } else { it.name.clone() });
+                        resp.on_hover_text(if over_fix { tr("Arreglarla con el agente de IA").into_owned() } else if over_play { tr("Ejecutar esta prueba").into_owned() } else { it.name.clone() });
                     }
                 }
             }

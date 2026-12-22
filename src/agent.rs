@@ -215,6 +215,10 @@ impl Snip {
     /// Cómo se le cuenta a Claude.
     fn context(&self) -> String {
         let fence = if self.text.contains("```") { "````" } else { "```" };
+        // Sin líneas: la salida de una tarea, de una prueba o de la terminal.
+        if self.lines == (0, 0) {
+            return format!("{} (lo que ha salido):\n{fence}\n{}\n{fence}", self.rel, self.text.trim_end_matches('\n'));
+        }
         format!("Código que el usuario ha elegido en {}, líneas {}-{}:\n{fence}{}\n{}\n{fence}", self.rel, self.lines.0, self.lines.1, self.lang, self.text.trim_end_matches('\n'))
     }
 }
@@ -245,6 +249,11 @@ pub struct Ask {
     suggestions: Value,
     pub questions: Vec<Question>,
     form: Option<form::Form>,
+    /// La orden que quiere ejecutar, entera, si lo es.
+    pub(crate) cmd: Option<String>,
+    /// Se puede permitir sola si solo mira (se ejecuta en la carpeta del
+    /// proyecto y no pide nada más, como salir a la red).
+    pub(crate) plain: bool,
 }
 
 enum AskAct {
@@ -290,6 +299,9 @@ pub struct AgentState {
     pub open: bool,
     /// Cid como servidor MCP de PDF para el agente (su ruta), si está activado.
     pub pdf_mcp: Option<String>,
+    /// Y como servidor de lo que sabe el editor: su ruta y el fichero con el
+    /// puerto y la clave.
+    pub(crate) editor_mcp: Option<(String, String)>,
     /// Mensajes escritos mientras Claude trabaja: (uuid, lo que se enseña).
     /// La CLI los mete en el turno en cuanto puede y los devuelve
     /// (`isReplay`); entonces pasan a la conversación.
@@ -444,6 +456,15 @@ pub struct AgentState {
     /// Lo que Claude propone como mensaje siguiente al acabar el turno: se ve
     /// en gris en la caja vacía, y Tab lo pone.
     pub(crate) next_prompt: Option<String>,
+    /// La carpeta del proyecto, si las órdenes que solo miran se permiten solas.
+    pub(crate) auto_read: Option<PathBuf>,
+    /// La petición de la que ya se ha avisado en el escritorio.
+    asked: String,
+    /// Los mensajes de la CLI ya leídos aquí, y si el hilo que los recibe ha
+    /// avisado por su cuenta (con la ventana tapada no se dibuja nada, y sin
+    /// dibujar esto no corre).
+    seen: Arc<std::sync::atomic::AtomicU64>,
+    told: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
@@ -1017,6 +1038,13 @@ impl AgentState {
     }
 
     fn push_ask(&mut self, ask: Ask) {
+        // Una orden que solo mira no se pregunta (si no se apaga en Ajustes).
+        if ask.plain && self.auto_read.as_ref().is_some_and(|root| ask.cmd.as_ref().is_some_and(|c| crate::agentsafe::read_only(c, root))) {
+            let waiting = self.ask.replace(ask);
+            self.answer(AskAct::Allow);
+            self.ask = waiting;
+            return;
+        }
         if self.ask.is_some() {
             self.ask_queue.push_back(ask);
         } else {
@@ -1400,12 +1428,7 @@ impl AgentState {
                     }
                     // Si ya hay una a la vista, esta espera su turno (antes la
                     // tapaba y la primera no se contestaba nunca).
-                    let ask = Ask::new(id, r);
-                    if self.ask.is_some() {
-                        self.ask_queue.push_back(ask);
-                    } else {
-                        self.ask = Some(ask);
-                    }
+                    self.push_ask(Ask::new(id, r));
                 } else {
                     self.write_line(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Cid no sabe contestar a esto"}}));
                 }
@@ -1477,7 +1500,9 @@ impl Ask {
             vec![]
         };
         let title = tool_summary(&json!({"name": r["display_name"].as_str().unwrap_or(&tool), "input": input}));
-        Ask { form: None, id, title, detail: ask_detail(&tool, &input), tool, input, reviewed: false, suggestions: r["permission_suggestions"].clone(), questions }
+        let cmd = matches!(tool.as_str(), "Bash" | "PowerShell").then(|| input["command"].as_str().unwrap_or("").to_string());
+        let plain = tool == "Bash" && input["dangerouslyDisableSandbox"] != true;
+        Ask { form: None, cmd, plain, id, title, detail: ask_detail(&tool, &input), tool, input, reviewed: false, suggestions: r["permission_suggestions"].clone(), questions }
     }
 }
 
@@ -1510,8 +1535,17 @@ fn ask_detail(tool: &str, input: &Value) -> String {
     }
 }
 
+/// Un mensaje de la CLI con el que el turno acaba o que espera respuesta.
+fn needs_you(v: &Value) -> bool {
+    v["type"] == "result"
+        || (v["type"] == "control_request" && v.pointer("/request/subtype").is_some_and(|s| s == "can_use_tool"))
+        || v.pointer("/result/stopReason").is_some()
+        || v["method"].as_str().is_some_and(|m| m == "turn/completed" || m == "session/request_permission" || m.ends_with("/requestApproval"))
+}
+
 impl App {
     pub fn agent_tick(&mut self) {
+        self.agent.auto_read = self.settings.agent_auto_read.then(|| self.root.clone());
         self.review_tick();
         // Contestada una petición de permiso, la siguiente que esperaba.
         if self.agent.ask.is_none() {
@@ -1534,6 +1568,10 @@ impl App {
                 msgs.extend(after);
                 self.agent.msgs = msgs;
                 self.agent.changes = ch;
+                // Los de antes no se marcan en el editor, ni valen las fotos.
+                self.marks.clear();
+                self.marks.seen = self.agent.changes.len();
+                self.points = Default::default();
                 self.agent.todos = todos;
             }
         }
@@ -1576,7 +1614,10 @@ impl App {
         let mut keep = true;
         loop {
             match rx.try_recv() {
-                Ok(Ev::Json(v)) => a.handle(&v),
+                Ok(Ev::Json(v)) => {
+                    a.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    a.handle(&v)
+                }
                 Ok(Ev::Done(code, err)) => {
                     done = Some((code, err));
                     keep = false;
@@ -1622,9 +1663,33 @@ impl App {
             self.got_reply(q, r);
         }
         self.sync_agent_mode();
+        self.agent_notices(turn_done || !keep);
         if turn_done || !keep {
             // Lo que Claude haya cambiado se vuelve a leer (files_tick), y la lista de conversaciones.
             self.refresh_history();
+        }
+    }
+
+    /// Avisa en el escritorio si ha acabado o pide algo y Cid no está delante.
+    fn agent_notices(&mut self, done: bool) {
+        let who = self.agent.name();
+        let id = self.agent.ask.as_ref().map(|k| k.id.clone()).unwrap_or_default();
+        let new_ask = !id.is_empty() && id != self.agent.asked;
+        if !done && !new_ask {
+            return;
+        }
+        // Ya lo ha dicho el hilo que lee.
+        if self.agent.told.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.agent.asked = id;
+            return;
+        }
+        if new_ask {
+            let title = self.agent.ask.as_ref().map(|k| k.title.clone()).unwrap_or_default();
+            self.agent.asked = id;
+            self.notify_away(&format!("Cid · {}", tr(&format!("{who} te necesita"))), &title.chars().take(160).collect::<String>());
+        } else {
+            let last = self.agent.msgs.iter().rev().find(|m| matches!(m.role, Role::Assistant | Role::Error)).map(|m| m.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(160).collect::<String>());
+            self.notify_away(&format!("Cid · {}", tr(&format!("{who} ha terminado"))), &last.unwrap_or_default());
         }
     }
 
@@ -2237,6 +2302,13 @@ impl App {
         let mut cmd = if self.agent.is_claude() { claude::command(&cli) } else { crate::sys::command(&cli) };
         // Las herramientas de PDF de Cid (`cid --mcp-pdf`), si están activadas.
         self.agent.pdf_mcp = self.settings.agent_pdf_tools.then(|| std::env::current_exe().ok()).flatten().map(|p| p.to_string_lossy().into_owned());
+        // Y lo que sabe el editor (`cid --mcp-editor`).
+        self.agent.editor_mcp = None;
+        if self.settings.agent_editor_tools {
+            if let (Ok(exe), Some(f)) = (std::env::current_exe(), self.edmcp.file(ctx)) {
+                self.agent.editor_mcp = Some((exe.to_string_lossy().into_owned(), f.to_string_lossy().into_owned()));
+            }
+        }
         if cur == OPENCODE_ID {
             // Por el Agent Client Protocol; el modelo y el esfuerzo se le
             // dicen al abrir la sesión (ver `acp.rs`).
@@ -2248,6 +2320,12 @@ impl App {
             if let Some(exe) = &self.agent.pdf_mcp {
                 let q = serde_json::Value::String(exe.clone()).to_string();
                 cmd.args(["-c", &format!("mcp_servers.cid-pdf.command={q}"), "-c", r#"mcp_servers.cid-pdf.args=["--mcp-pdf"]"#]);
+            }
+            if let Some((exe, f)) = &self.agent.editor_mcp {
+                let q = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+                cmd.args(["-c", &format!("mcp_servers.cid-editor.command={}", q(exe)), "-c", &format!("mcp_servers.cid-editor.args=[\"--mcp-editor\",{}]", q(f))]);
+                // Unas pruebas pueden tardar.
+                cmd.args(["-c", "mcp_servers.cid-editor.tool_timeout_sec=900"]);
             }
             cmd.arg("app-server");
             return self.spawn_agent(cmd, &cli, key, ctx, Proto::Codex);
@@ -2275,9 +2353,17 @@ impl App {
         }
         // Que se vea lo que razona (resumido), y su lista de tareas.
         cmd.args(["--settings", r#"{"showThinkingSummaries":true}"#]);
+        let mut servers = serde_json::Map::new();
         if let Some(exe) = &self.agent.pdf_mcp {
-            let cfg = serde_json::json!({"mcpServers": {"cid-pdf": {"type": "stdio", "command": exe, "args": ["--mcp-pdf"]}}});
-            cmd.args(["--mcp-config", &cfg.to_string()]);
+            servers.insert("cid-pdf".into(), json!({"type": "stdio", "command": exe, "args": ["--mcp-pdf"]}));
+        }
+        if let Some((exe, f)) = &self.agent.editor_mcp {
+            servers.insert("cid-editor".into(), json!({"type": "stdio", "command": exe, "args": ["--mcp-editor", f]}));
+            // Las que solo miran, sin preguntar.
+            cmd.args(["--allowedTools", &crate::edmcp::READ_ONLY.iter().map(|t| format!("mcp__cid-editor__{t}")).collect::<Vec<_>>().join(",")]);
+        }
+        if !servers.is_empty() {
+            cmd.args(["--mcp-config", &json!({ "mcpServers": servers }).to_string()]);
         }
         cmd.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
         if let Some(s) = &self.agent.session {
@@ -2319,10 +2405,27 @@ impl App {
         }
         let c2 = ctx.clone();
         let waiter = shared.clone();
+        let (seen, told) = (Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        self.agent.seen = seen.clone();
+        self.agent.told = told.clone();
+        let (notices, who) = (self.settings.agent_notify, self.agent.name().to_string());
         std::thread::spawn(move || {
+            let mut n = 0;
             if let Some(out) = out {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        n += 1;
+                        if notices && needs_you(&v) {
+                            // Si en un par de segundos la ventana no lo ha
+                            // leído es que está tapada: se avisa desde aquí.
+                            let (seen, told, who) = (seen.clone(), told.clone(), who.clone());
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_secs(2));
+                                if seen.load(std::sync::atomic::Ordering::Relaxed) < n && !told.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                    crate::tasks::notify("Cid", &tr(&format!("{who} te espera")));
+                                }
+                            });
+                        }
                         if tx.send(Ev::Json(v)).is_err() {
                             break;
                         }
@@ -2451,6 +2554,7 @@ impl App {
         // El contexto: el fichero activo y lo elegido, y los ficheros adjuntos.
         // Va todo en el primer párrafo (ver `strip_context`).
         let mut context: Vec<String> = Vec::new();
+        context.extend(self.save_for_agent());
         if self.settings.agent_context {
             if let Some(d) = self.doc().filter(|d| !d.is_media() && !d.temp) {
                 if let Some(p) = &d.path {
@@ -2506,6 +2610,7 @@ impl App {
         } else {
             self.agent.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
             self.agent.sent_drafts.insert(self.agent.msgs.len() - 1, draft.clone());
+            self.checkpoint_take(ctx);
         }
         // La CLI sigue viva de un mensaje al siguiente; si han cambiado el
         // modelo, los permisos o el programa, se vuelve a lanzar (y retoma
@@ -3243,6 +3348,7 @@ impl App {
         let (msgs, md, pictures) = (&self.agent.msgs, &self.agent.md, &mut self.agent.pictures);
         let mut ask_act: Option<AskAct> = None;
         let mut show_review = false;
+        let mut explain: Option<(String, String)> = None;
         let mut plan_more = false;
         // «Deshacer desde aquí»: en los mensajes tras los que Claude cambió algo.
         let undo_from: Vec<usize> = if running || self.agent.editing.is_some() { vec![] } else { self.agent.changes.iter().map(|c| c.turn).collect() };
@@ -3251,6 +3357,7 @@ impl App {
         let root_short = format!("{}/", crate::chrome::short_path(&self.root.to_string_lossy()));
         let mut undo_click: Option<Option<usize>> = None;
         let mut rewind: Option<usize> = None;
+        let mut point: Option<crate::checkpoint::PointAct> = None;
         // Los textos de la conversación, en su orden, y lo elegido de ellos.
         let mut pieces: Vec<crate::viewsel::Piece> = Vec::new();
         let sel = self.agent.sel.range();
@@ -3335,6 +3442,9 @@ impl App {
                                     undo_click = Some(Some(i));
                                 }
                             }
+                        }
+                        if let Some(a) = App::checkpoint_ui(&self.points, ui, i, running, &t, s) {
+                            point = Some(a);
                         }
                     }
                     Role::Assistant => {
@@ -3434,6 +3544,9 @@ impl App {
                 }
             }
             ui.set_opacity(1.0);
+            if let Some(a) = App::checkpoint_ui(&self.points, ui, usize::MAX, running, &t, s) {
+                point = Some(a);
+            }
             // Lo que pide el agente antes de seguir, al final de la conversación.
             if let Some(ask) = &mut self.agent.ask {
                 let reviewing = self.agent.review.as_ref().is_some_and(|r| r.ask_id == ask.id);
@@ -3471,6 +3584,23 @@ impl App {
                                 ui.label(egui::RichText::new(&ask.detail).font(mono.clone()).color(t.fg));
                             });
                         }
+                        // De qué cuidarse, y qué hace si se le pregunta.
+                        for w in ask.cmd.as_deref().map(crate::agentsafe::warnings).unwrap_or_default() {
+                            ui.label(egui::RichText::new(format!("⚠ {}", tr(w))).font(prop.clone()).color(t.warn));
+                        }
+                        let told = self.quick.explain.as_ref().filter(|e| e.0 == ask.id);
+                        match told {
+                            Some((_, _, Some(Ok(text)))) => {
+                                ui.label(egui::RichText::new(text).font(prop.clone()).color(t.fg));
+                            }
+                            Some((_, _, Some(Err(e)))) => {
+                                ui.label(egui::RichText::new(e).font(prop.clone()).color(t.red));
+                            }
+                            Some(_) => {
+                                ui.label(egui::RichText::new(tr("Mirando qué hace…")).font(prop.clone()).italics().color(t.muted));
+                            }
+                            None => {}
+                        }
                         ui.horizontal_wrapped(|ui| {
                             let plan = ask.tool == "ExitPlanMode";
                             let (yes, no) = if plan {
@@ -3485,6 +3615,11 @@ impl App {
                             }
                             if crate::review::reviewable(&ask.tool) && btn(ui, "Ver los cambios", t.surface, t.fg) {
                                 show_review = true;
+                            }
+                            if let (Some(cmd), None) = (&ask.cmd, told) {
+                                if btn(ui, "¿Qué hace?", t.surface, t.fg) {
+                                    explain = Some((ask.id.clone(), cmd.clone()));
+                                }
                             }
                             if plan && btn(ui, "Pedir cambios", t.surface, t.fg) {
                                 plan_more = true;
@@ -3704,6 +3839,10 @@ impl App {
         if let Some(act) = ask_act {
             self.agent.answer(act);
         }
+        if let Some((id, cmd)) = explain {
+            let ctx = ui.ctx().clone();
+            self.ai_explain_command(id, &cmd, &ctx);
+        }
         if show_review {
             self.review_show();
         }
@@ -3715,6 +3854,15 @@ impl App {
         }
         if let Some(turn) = rewind {
             self.agent_rewind(turn);
+        }
+        match point {
+            Some(crate::checkpoint::PointAct::Ask(turn)) => {
+                let ctx = ui.ctx().clone();
+                self.checkpoint_ask(turn, &ctx);
+            }
+            Some(crate::checkpoint::PointAct::Restore) => self.checkpoint_restore(),
+            Some(crate::checkpoint::PointAct::Cancel) => self.points.ask = None,
+            None => {}
         }
         if self.agent.running {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -3989,6 +4137,48 @@ impl App {
             *changed = true;
         }
         *y += row_h;
+        label(ui, *y, "Al mandar un mensaje");
+        let mut on = self.settings.agent_save;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-save"), "Guardar antes lo que tengas sin guardar", &mut on, lk).0 {
+            self.settings.agent_save = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Órdenes que solo miran");
+        let mut on = self.settings.agent_auto_read;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-autoread"), "Permitirlas sin preguntar (ls, grep, git status…)", &mut on, lk).0 {
+            self.settings.agent_auto_read = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Avisos del agente");
+        let mut on = self.settings.agent_notify;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-notify"), "Avisar en el escritorio cuando acaba o te necesita, si estás en otra ventana", &mut on, lk).0 {
+            self.settings.agent_notify = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Cambios del agente");
+        let mut on = self.settings.agent_hunks;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-hunks"), "Marcarlos en el editor, para conservarlos o deshacerlos uno a uno", &mut on, lk).0 {
+            self.settings.agent_hunks = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Puntos de control");
+        let mut on = self.settings.agent_checkpoints;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-checkpoints"), "Guardar cómo estaba todo el proyecto en cada mensaje (con git, sin tocar la rama)", &mut on, lk).0 {
+            self.settings.agent_checkpoints = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Herramientas del editor");
+        let mut on = self.settings.agent_editor_tools;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-editor-tools"), "Que el agente use lo que sabe Cid: errores, usos, renombrar y pruebas", &mut on, lk).0 {
+            self.settings.agent_editor_tools = on;
+            *changed = true;
+        }
+        *y += row_h;
         label(ui, *y, "Sugerencias al escribir");
         let mut on = self.settings.ai_suggest;
         if crate::widgets::checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-sug"), "Que la IA sugiera mientras escribes código", &mut on, lk).0 {
@@ -4016,6 +4206,20 @@ impl App {
         }
         *y += row_h;
         ui.painter().text(pos2(x_ctl + 28.0, *y + bh * 0.5), Align2::LEFT_CENTER, tr("Las da el agente elegido: solo trabaja una IA a la vez."), ui_font(s * 0.9), t.muted);
+        *y += row_h;
+        label(ui, *y, "Próxima edición");
+        let mut on = self.settings.ai_next_edit;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-next-edit"), "Proponer también el cambio siguiente, aunque sea en otras líneas (con Claude)", &mut on, lk).0 {
+            self.settings.ai_next_edit = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "Preguntas sueltas");
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(200.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-quick-model"), &mut self.settings.ai_quick_model, "sonnet", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, tr("modelo de Claude para editar aquí, el mensaje del commit, revisar…"), ui_font(s * 0.9), t.muted);
         *y += row_h;
         label(ui, *y, "Programa");
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
@@ -4319,6 +4523,16 @@ Una respuesta.
         a.handle(&json!({"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}));
         a.handle(&json!({"type":"control_cancel_request","request_id":"r3"}));
         assert!(a.ask.is_none());
+        // Con el visto bueno a lo que solo mira, esa ni se enseña; borrar, sí.
+        #[cfg(unix)]
+        {
+            a.auto_read = Some(std::env::temp_dir());
+            a.handle(&json!({"type":"control_request","request_id":"r4","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la | head -3"}}}));
+            assert!(a.ask.is_none());
+            a.handle(&json!({"type":"control_request","request_id":"r5","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf x"}}}));
+            assert_eq!(a.ask.as_ref().unwrap().id, "r5");
+            a.answer(AskAct::Deny);
+        }
         // Las ventanas de uso.
         a.handle(&json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{"seven_day":{"utilization":0.03,"resetsAt":7,"status":"allowed"}}}}));
         assert_eq!(a.limits["seven_day"].utilization, Some(0.03));

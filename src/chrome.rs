@@ -1967,6 +1967,7 @@ impl App {
                     }
                     if matches!(ev, egui::Event::Key { key: Key::Escape, pressed: true, .. }) {
                         self.ai.ghost = None;
+                        self.ai.next = None;
                     }
                     // El modo Vim: lo que no deja pasar son órdenes suyas.
                     if self.settings.vim {
@@ -2005,7 +2006,7 @@ impl App {
                         continue;
                     }
                     // Lo que propone la IA, con Tab.
-                    if !m.shift && self.ai.accept(&mut self.docs[self.active]) {
+                    if !m.shift && (self.ai.accept(&mut self.docs[self.active]) || self.next_tab()) {
                         self.popup = None;
                         other = true;
                         continue;
@@ -2054,7 +2055,8 @@ impl App {
                 } else {
                     (self.settings.agent_cli.clone(), self.settings.ai_suggest_model.clone())
                 };
-                self.ai.tick(Some(&self.docs[self.active]), copilot, &cli, &model, &self.root, &syntax, &ctx);
+                let diags = (self.settings.ai_next_edit && !copilot).then(|| self.next_diags());
+                self.ai.tick(Some(&self.docs[self.active]), copilot, &cli, &model, &syntax, diags.as_deref(), &ctx);
             }
             let ghost = if self.ai_on() && editor_keys { self.ai.display(&self.docs[self.active]) } else { None };
             { let _t = crate::prof::t("refresh_search"); self.search_again(true); }
@@ -2062,7 +2064,10 @@ impl App {
             let hints = self.eol_hints();
             let test_marks = self.test_marks();
             let cov_marks = self.coverage_marks();
+            let (ai_lines, ai_bands) = self.ai_bands();
             let cx = EdCx {
+                anchors: &ai_lines,
+                bands: &ai_bands,
                 theme: &t,
                 syn: &self.syn,
                 font_size: self.settings.font_size,
@@ -2102,6 +2107,7 @@ impl App {
             };
             let doc = &mut self.docs[self.active];
             let out = { let _t = crate::prof::t("editor_ui"); editor_ui(ui, ed, doc, &cx) };
+            self.ai_rows = crate::aiedit::Rows { doc: self.docs[self.active].id, ed: Some(ed), rows: out.rows.clone() };
             self.caret_screen = out.caret.filter(|p| ed.contains(pos2(p.x, p.y - 2.0)));
             let lh = ui.fonts_mut(|f| f.row_height(&mono(self.settings.font_size))) * 1.18;
             self.page = ((ed.height() / lh) as usize).saturating_sub(1).max(1);
@@ -2186,6 +2192,7 @@ impl App {
                     if let Some((msg, line)) = self.diag_at_caret() {
                         ai.push(MenuItem::new("Arreglar este error con el agente de IA", "", Action::AgentAsk(AiAsk::FixError(msg, line))));
                     }
+                    ai.push(MenuItem::new("Editar aquí con IA…", "Ctrl+I", Action::AiInline));
                     let add = if sel { "Añadir lo elegido a la conversación" } else { "Añadir esta línea a la conversación" };
                     ai.push(MenuItem::new(add, "Alt+K", Action::AgentAsk(AiAsk::Add)));
                     ai.push(MenuItem::new("Explicar", "", Action::AgentAsk(AiAsk::Explain)).sep());
@@ -2356,6 +2363,15 @@ impl App {
                         self.popup = None;
                         release_focus(&ctx);
                     }
+                    if let Some(at) = tp.menu_at.take() {
+                        let sel = tp.selected().is_some();
+                        let mut items = vec![MenuItem::new("Copiar", "Ctrl+Shift+C", Action::TermCopy).enabled(sel), MenuItem::new("Pegar", "Ctrl+Shift+V", Action::TermPaste)];
+                        if self.settings.agent_panel {
+                            items.push(MenuItem::new("Explicar con IA", "", Action::AiTerminal(true)).sep());
+                            items.push(MenuItem::new("Arreglar con IA", "", Action::AiTerminal(false)));
+                        }
+                        self.menu = Some(Menu::new(at, items));
+                    }
                     match tp.link.take() {
                         Some(crate::terminal::TermLink::File(p, line, col)) => self.open_ref(&p.to_string_lossy(), line, col),
                         Some(crate::terminal::TermLink::Url(u)) => self.actions.push(Action::OpenLink(u)),
@@ -2405,7 +2421,16 @@ impl App {
         let color = if self.output.running { t.warn } else if self.output.code == Some(Some(0)) { t.green } else { t.red };
         let br = Rect::from_min_size(pos2(bar.right() - 110.0, bar.top() + 3.0), vec2(100.0, bar.height() - 6.0));
         // El estado primero; la orden, cortada antes del botón.
-        let tp = ui.painter_at(Rect::from_min_max(bar.min, pos2(br.left() - 10.0, bar.bottom())));
+        let mut left = br.left();
+        if self.settings.agent_panel && !self.output.running && matches!(self.output.code, Some(Some(c)) if c != 0) {
+            let w = text_w(ui.painter(), &tr("Arreglar con IA"), ui_font(s)) + 26.0;
+            let fr = Rect::from_min_size(pos2(br.left() - w - 8.0, br.top()), vec2(w, br.height()));
+            if outline_button(ui, fr, Id::unique("task-ai-fix"), "Arreglar con IA", lk, true).clicked() {
+                self.actions.push(Action::AiFixOutput);
+            }
+            left = fr.left();
+        }
+        let tp = ui.painter_at(Rect::from_min_max(bar.min, pos2(left - 10.0, bar.bottom())));
         let r = tp.text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, &state, ui_font(s * 0.92), color);
         tp.text(pos2(r.right() + 14.0, bar.center().y), Align2::LEFT_CENTER, short_cmd(&self.output.cmd), ui_font(s * 0.92), t.muted);
         if self.output.running {

@@ -284,6 +284,8 @@ impl App {
                 unicode: self.settings.unicode_marks,
                 block_caret: false,
                 ghost: None,
+                anchors: &[],
+                bands: &[],
                         tests: &[],
                         coverage: &[],
                         theme: &lk.t,

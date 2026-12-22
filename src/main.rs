@@ -24,6 +24,13 @@ mod perfgate;
 mod agentbox;
 mod agentmap;
 mod agents;
+mod agentsafe;
+mod ai;
+mod aiact;
+mod aiedit;
+mod aimarks;
+mod aireview;
+mod checkpoint;
 mod aisuggest;
 mod app;
 mod run;
@@ -40,6 +47,7 @@ mod crumbs;
 mod diff;
 mod doc;
 mod editor;
+mod edmcp;
 mod encoding;
 mod explorer;
 mod emmet;
@@ -203,6 +211,14 @@ fn after_frame(app: &mut app::App, ctx: &egui::Context) {
     app.format_tick();
     app.files_tick(ctx);
     app.agent_tick();
+    app.quick_tick();
+    app.checkpoint_tick();
+    app.marks_tick();
+    app.marks_ui(ctx);
+    app.ai_review_ui(ctx);
+    app.inline_ui(ctx);
+    app.next_ui(ctx);
+    app.editor_mcp_tick(ctx);
     app.agent_diff_tick(ctx);
     app.remote_tick();
     app.finish_pending_exit(ctx);
@@ -600,6 +616,10 @@ fn main() -> eframe::Result {
     // Las herramientas de PDF para los agentes de IA (servidor MCP, sin ventana).
     if raw.first().is_some_and(|a| a == "--mcp-pdf") {
         std::process::exit(pdfmcp::run(&raw[1..]));
+    }
+    // Lo que sabe el editor, para el agente (servidor MCP que habla con la ventana).
+    if raw.first().is_some_and(|a| a == "--mcp-editor") {
+        std::process::exit(edmcp::run(&raw[1..]));
     }
     // La versión y la ayuda, antes que abrir ningún fichero.
     if let Some(a) = raw.first() {

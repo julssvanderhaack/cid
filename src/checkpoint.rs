@@ -11,10 +11,12 @@
 
 use crate::app::App;
 use crate::i18n::tr;
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Los ficheros nuevos de más tamaño no van en la foto.
@@ -88,9 +90,40 @@ fn git(dir: &Path, index: &Index, args: &[&str], input: &[u8]) -> Result<Vec<u8>
     Ok(out.join().unwrap_or_default())
 }
 
+/// Una foto del proyecto.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Photo {
+    /// El árbol de git.
+    pub tree: String,
+    /// Los ficheros que en el disco están tal como los guarda git, si git
+    /// cambia los finales de línea por su cuenta (`eol_changes`): al volver se
+    /// escriben así. Si no, uno con LF volvería con CRLF.
+    exact: Option<Arc<HashSet<PathBuf>>>,
+}
+
+/// Si git escribe los ficheros con otros finales de línea que los que guarda:
+/// en Windows, lo normal (`core.autocrlf`, o `text=auto` en `.gitattributes`).
+fn eol_changes(dir: &Path) -> bool {
+    let set = || crate::git::git(dir, &["config", "core.autocrlf"]).unwrap_or_default();
+    cfg!(windows) || !matches!(set().trim().to_lowercase().as_str(), "" | "false" | "no" | "off" | "0")
+}
+
+/// Los ficheros de la foto que ocupan en el disco lo mismo que en git.
+fn exact(dir: &Path, index: &Index, tree: &str) -> Result<HashSet<PathBuf>, String> {
+    let list = git(dir, index, &["ls-tree", "-r", "-l", "-z", tree, "--", "."], b"")?;
+    let same = |l: &[u8]| {
+        // «modo tipo objeto tamaño<tabulador>nombre»
+        let tab = l.iter().position(|b| *b == b'\t')?;
+        let size: u64 = std::str::from_utf8(&l[..tab]).ok()?.split_whitespace().nth(3)?.parse().ok()?;
+        let path = crate_path(&l[tab + 1..]);
+        std::fs::symlink_metadata(dir.join(&path)).is_ok_and(|m| m.len() == size).then_some(path)
+    };
+    Ok(list.split(|b| *b == 0).filter_map(same).collect())
+}
+
 /// La foto de lo que hay en `dir` (la raíz del proyecto, dentro de un
-/// repositorio): el árbol de git.
-pub fn take(dir: &Path) -> Result<String, String> {
+/// repositorio).
+pub fn take(dir: &Path) -> Result<Photo, String> {
     let index = Index::new();
     let own = crate::git::git(dir, &["rev-parse", "--git-path", "index"])?;
     let own = dir.join(own.trim());
@@ -128,7 +161,9 @@ pub fn take(dir: &Path) -> Result<String, String> {
         git(dir, &index, &["update-index", "--add", "-z", "--stdin"], &list)?;
     }
     let tree = git(dir, &index, &["write-tree"], b"")?;
-    Ok(String::from_utf8_lossy(&tree).trim().to_string())
+    let tree = String::from_utf8_lossy(&tree).trim().to_string();
+    let exact = if eol_changes(dir) { Some(Arc::new(exact(dir, &index, &tree)?)) } else { None };
+    Ok(Photo { tree, exact })
 }
 
 fn crate_path(b: &[u8]) -> PathBuf {
@@ -145,18 +180,18 @@ fn crate_path(b: &[u8]) -> PathBuf {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     /// La foto a la que se vuelve y la de ahora (para arrepentirse).
-    pub to: String,
-    pub now: String,
+    pub to: Photo,
+    pub now: Photo,
     /// Ficheros que se vuelven a escribir y los que se borran.
     pub write: Vec<PathBuf>,
     pub delete: Vec<PathBuf>,
 }
 
-pub fn plan(dir: &Path, to: &str) -> Result<Plan, String> {
+pub fn plan(dir: &Path, to: &Photo) -> Result<Plan, String> {
     let now = take(dir)?;
     let index = Index::new();
-    let out = git(dir, &index, &["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--relative", &now, to, "--", "."], b"")?;
-    let mut p = Plan { to: to.to_string(), now, ..Default::default() };
+    let out = git(dir, &index, &["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--relative", &now.tree, &to.tree, "--", "."], b"")?;
+    let mut p = Plan { to: to.clone(), now, ..Default::default() };
     let mut it = out.split(|b| *b == 0).filter(|f| !f.is_empty());
     while let (Some(st), Some(f)) = (it.next(), it.next()) {
         let f = crate_path(f);
@@ -173,19 +208,22 @@ pub fn plan(dir: &Path, to: &str) -> Result<Plan, String> {
 /// ocupado por algo que no salía en la foto de ahora (ignorado o enorme).
 pub fn restore(dir: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
     // Por si algo ha cambiado desde que se enseñó la lista.
-    if take(dir)? != p.now {
+    if take(dir)?.tree != p.now.tree {
         return Err(tr("Los ficheros han cambiado mientras tanto: vuelve a pedirlo").into_owned());
     }
     let index = Index::new();
-    let known = git(dir, &index, &["ls-tree", "-r", "-z", "--name-only", &p.now, "--", "."], b"")?;
-    let known: std::collections::HashSet<PathBuf> = known.split(|b| *b == 0).filter(|f| !f.is_empty()).map(crate_path).collect();
-    let (mut busy, mut list) = (Vec::new(), Vec::new());
+    let known = git(dir, &index, &["ls-tree", "-r", "-z", "--name-only", &p.now.tree, "--", "."], b"")?;
+    let known: HashSet<PathBuf> = known.split(|b| *b == 0).filter(|f| !f.is_empty()).map(crate_path).collect();
+    let mut busy = Vec::new();
+    // Los que se escriben como están en git y los que se escriben a su manera.
+    let (mut same, mut own) = (Vec::new(), Vec::new());
     for f in &p.write {
         let there = std::fs::symlink_metadata(dir.join(f)).is_ok();
         if there && !known.contains(f) {
             busy.push(f.clone());
             continue;
         }
+        let list = if p.to.exact.as_ref().is_some_and(|e| e.contains(f)) { &mut same } else { &mut own };
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
@@ -195,7 +233,7 @@ pub fn restore(dir: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
         list.extend_from_slice(f.to_string_lossy().as_bytes());
         list.push(0);
     }
-    git(dir, &index, &["read-tree", &p.to], b"")?;
+    git(dir, &index, &["read-tree", &p.to.tree], b"")?;
     // Antes se borra lo que sobra: donde había una carpeta puede ir un fichero.
     for f in &p.delete {
         let full = dir.join(f);
@@ -209,8 +247,12 @@ pub fn restore(dir: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
             up = d.parent();
         }
     }
-    if !list.is_empty() {
-        git(dir, &index, &["checkout-index", "-f", "-z", "--stdin"], &list)?;
+    // Cada uno con los finales de línea que tenía.
+    let crlf: &[&str] = if p.to.exact.is_some() { &["-c", "core.autocrlf=true"] } else { &[] };
+    for (list, eol) in [(&same, &["-c", "core.autocrlf=false", "-c", "core.eol=lf"][..]), (&own, crlf)] {
+        if !list.is_empty() {
+            git(dir, &index, &[eol, &["checkout-index", "-f", "-z", "--stdin"]].concat(), list)?;
+        }
     }
     Ok(busy)
 }
@@ -218,8 +260,8 @@ pub fn restore(dir: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
 /// La foto de un mensaje de la conversación.
 pub struct Point {
     pub turn: usize,
-    pub tree: Option<String>,
-    rx: Option<Receiver<(Result<String, String>, Instant)>>,
+    pub photo: Option<Photo>,
+    rx: Option<Receiver<(Result<Photo, String>, Instant)>>,
 }
 
 #[derive(Default)]
@@ -232,7 +274,7 @@ pub struct Points {
     pub ask: Option<(usize, Option<Result<Plan, String>>)>,
     ask_rx: Option<Receiver<Result<Plan, String>>>,
     /// Cómo estaba todo antes de la última restauración.
-    pub back: Option<String>,
+    pub back: Option<Photo>,
 }
 
 impl App {
@@ -251,7 +293,7 @@ impl App {
             ctx.request_repaint();
         });
         self.points.list.retain(|p| p.turn < turn);
-        self.points.list.push(Point { turn, tree: None, rx: Some(rx) });
+        self.points.list.push(Point { turn, photo: None, rx: Some(rx) });
     }
 
     pub fn checkpoint_tick(&mut self) {
@@ -263,12 +305,12 @@ impl App {
             if let Some((r, at)) = p.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 p.rx = None;
                 // Si el agente ya había empezado a tocar cosas, la foto no vale.
-                p.tree = r.ok().filter(|_| late.is_none_or(|t| at < t));
+                p.photo = r.ok().filter(|_| late.is_none_or(|t| at < t));
             }
         }
         // Otra conversación, o un mensaje que ya no está.
         let msgs = &self.agent.msgs;
-        self.points.list.retain(|p| (p.rx.is_some() || p.tree.is_some()) && msgs.get(p.turn).is_some_and(|m| m.role == crate::agent::Role::User));
+        self.points.list.retain(|p| (p.rx.is_some() || p.photo.is_some()) && msgs.get(p.turn).is_some_and(|m| m.role == crate::agent::Role::User));
         if msgs.is_empty() {
             self.points.ask = None;
             self.points.back = None;
@@ -286,8 +328,8 @@ impl App {
         if self.agent.running {
             return;
         }
-        let tree = if turn == usize::MAX { self.points.back.clone() } else { self.points.list.iter().find(|p| p.turn == turn).and_then(|p| p.tree.clone()) };
-        let Some(tree) = tree else { return };
+        let photo = if turn == usize::MAX { self.points.back.clone() } else { self.points.list.iter().find(|p| p.turn == turn).and_then(|p| p.photo.clone()) };
+        let Some(photo) = photo else { return };
         // Lo que no esté guardado se guarda: así entra en la foto de ahora.
         for i in 0..self.docs.len() {
             let d = &self.docs[i];
@@ -298,7 +340,7 @@ impl App {
         let (tx, rx) = channel();
         let (dir, ctx) = (self.root.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(plan(&dir, &tree));
+            let _ = tx.send(plan(&dir, &photo));
             ctx.request_repaint();
         });
         self.points.ask = Some((turn, None));
@@ -379,7 +421,7 @@ impl App {
                     }
                 });
             }
-            None if !running && (points.list.iter().any(|p| p.turn == turn && p.tree.is_some()) || (turn == usize::MAX && points.back.is_some())) => {
+            None if !running && (points.list.iter().any(|p| p.turn == turn && p.photo.is_some()) || (turn == usize::MAX && points.back.is_some())) => {
                 let label = if turn == usize::MAX { "Volver a como estaba antes de restaurar" } else { "Restaurar el proyecto a este punto" };
                 let r = ui.add(egui::Label::new(RichText::new(tr(label)).font(small).color(t.muted)).sense(egui::Sense::click()));
                 if r.hovered() {
@@ -417,9 +459,9 @@ mod tests {
             return;
         }
         // Recién hecho y vacío también hay foto, y se ve lo que se crea después.
-        let none = take(&dir).unwrap();
+        let none = take(&dir).unwrap().tree;
         std::fs::write(dir.join("b.txt"), "b\n").unwrap();
-        let now = take(&dir).unwrap();
+        let now = take(&dir).unwrap().tree;
         assert_eq!(crate::turngit::changed(&dir, &none, &now).unwrap().len(), 1);
         std::fs::remove_file(dir.join("b.txt")).unwrap();
         // Al principio de un segundo, para que quepa todo en él.
@@ -430,9 +472,61 @@ mod tests {
         crate::git::git(&dir, &["add", "a.txt"]).unwrap();
         std::fs::write(dir.join("a.txt"), "dos\n").unwrap();
         std::thread::sleep(Duration::from_millis(1100));
-        let tree = take(&dir).unwrap();
+        let tree = take(&dir).unwrap().tree;
         assert_eq!(crate::git::git(&dir, &["show", &format!("{tree}:a.txt")]).unwrap(), "dos\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Con git cambiando los finales de línea, como viene en Windows: cada
+    /// fichero vuelve con los que tenía, no con los que pondría git.
+    #[test]
+    fn los_finales_de_linea_vuelven_igual() {
+        for auto in ["true", "input", "false"] {
+            let dir = std::env::temp_dir().join(format!("cid-foto-eol-{auto}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("ñ")).unwrap();
+            let run = |a: &[&str]| crate::git::git(&dir, a).unwrap();
+            if crate::git::git(&dir, &["init", "-q"]).is_err() {
+                return;
+            }
+            run(&["config", "user.email", "x@x"]);
+            run(&["config", "user.name", "x"]);
+            run(&["config", "core.autocrlf", auto]);
+            let files: [(&str, &[u8]); 7] = [
+                ("lf.txt", b"uno\ndos\n"),
+                ("crlf.txt", b"uno\r\ndos\r\n"),
+                ("ñ/lf b.txt", b"tres\n"),
+                ("ñ/crlf b.txt", b"tres\r\n"),
+                ("bin.dat", b"\0\x01\r\n\n\r\xff"),
+                // Estos dos, sin preparar siquiera.
+                ("nuevo-lf.txt", b"nuevo\n"),
+                ("nuevo-crlf.txt", b"nuevo\r\n"),
+            ];
+            for (f, t) in &files[..5] {
+                std::fs::write(dir.join(f), t).unwrap();
+            }
+            run(&["-c", "core.safecrlf=false", "add", "."]);
+            run(&["commit", "-qm", "x"]);
+            for (f, t) in &files[5..] {
+                std::fs::write(dir.join(f), t).unwrap();
+            }
+            let photo = take(&dir).unwrap();
+            // Unos los cambia y otros los borra.
+            for f in ["lf.txt", "crlf.txt", "bin.dat", "nuevo-lf.txt", "nuevo-crlf.txt"] {
+                std::fs::write(dir.join(f), "otra cosa").unwrap();
+            }
+            std::fs::remove_dir_all(dir.join("ñ")).unwrap();
+            let p = plan(&dir, &photo).unwrap();
+            assert_eq!(p.write.len(), files.len(), "{auto}");
+            assert!(restore(&dir, &p).unwrap().is_empty());
+            for (f, t) in &files {
+                assert_eq!(std::fs::read(dir.join(f)).unwrap(), *t, "{f} con core.autocrlf={auto}");
+            }
+            // Y no queda nada por hacer.
+            let p = plan(&dir, &photo).unwrap();
+            assert!(p.write.is_empty() && p.delete.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

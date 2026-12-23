@@ -372,7 +372,7 @@ mod tests {
     fn en_un_fichero_de_verdad() {
         let dir = std::env::temp_dir().join(format!("cid-marks-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::sys::canon(&dir);
         let f = dir.join("a.txt");
         std::fs::write(&f, AFTER).unwrap();
         let ctx = egui::Context::default();
@@ -402,7 +402,7 @@ mod tests {
     fn salen_al_releer() {
         let dir = std::env::temp_dir().join(format!("cid-marks-r-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::sys::canon(&dir);
         let f = dir.join("a.txt");
         std::fs::write(&f, BASE).unwrap();
         let ctx = egui::Context::default();

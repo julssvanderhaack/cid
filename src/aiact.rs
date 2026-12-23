@@ -222,7 +222,7 @@ mod tests {
     fn guarda_antes_de_mandar() {
         let dir = std::env::temp_dir().join(format!("cid-saveai-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::sys::canon(&dir);
         for f in ["a.txt", "b.txt"] {
             std::fs::write(dir.join(f), "uno\n").unwrap();
         }

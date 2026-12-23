@@ -103,7 +103,7 @@ mod tests {
         run(&["config", "user.email", "x@x"]);
         run(&["config", "user.name", "x"]);
         let w = |t: &str| std::fs::write(d.join("a.txt"), t).unwrap();
-        let photo = || crate::checkpoint::take(&d).unwrap();
+        let photo = || crate::checkpoint::take(&d).unwrap().tree;
         w("uno\n");
         run(&["add", "."]);
         run(&["commit", "-qm", "base"]);
@@ -114,9 +114,9 @@ mod tests {
         git(&n, &["init", "-q", "-b", "main"]).unwrap();
         git(&n, &["config", "user.email", "x@x"]).unwrap();
         git(&n, &["config", "user.name", "x"]).unwrap();
-        let none = crate::checkpoint::take(&n).unwrap();
+        let none = crate::checkpoint::take(&n).unwrap().tree;
         std::fs::write(n.join("a"), "x\n").unwrap();
-        save(&n, Some(&none), &crate::checkpoint::take(&n).unwrap(), "turno 1", "antes").unwrap();
+        save(&n, Some(&none), &crate::checkpoint::take(&n).unwrap().tree, "turno 1", "antes").unwrap();
         assert_eq!(git(&n, &["log", "--format=%s", "cid/main"]).unwrap().trim(), "turno 1");
         std::fs::remove_dir_all(&n).unwrap();
         // Lo del usuario sin commit, y luego lo del agente.

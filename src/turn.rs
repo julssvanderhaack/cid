@@ -257,7 +257,7 @@ impl App {
             return;
         }
         if t.from.is_none() {
-            t.from = self.points.list.iter().find(|p| p.turn == t.start).and_then(|p| p.tree.clone());
+            t.from = self.points.list.iter().find(|p| p.turn == t.start).and_then(|p| p.photo.as_ref()).map(|f| f.tree.clone());
         }
         let from = t.from.clone();
         let mine: Vec<(PathBuf, Option<String>)> = {
@@ -273,7 +273,7 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let git = from.as_deref().and_then(|f| {
-                let now = crate::checkpoint::take(&root).ok()?;
+                let now = crate::checkpoint::take(&root).ok()?.tree;
                 Some(Look { files: crate::turngit::changed(&root, f, &now).ok()?, mark: now.clone(), now: Some(now) })
             });
             let look = git.unwrap_or_else(|| {

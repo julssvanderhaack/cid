@@ -957,6 +957,8 @@ Los más útiles. **Ficheros y ventana**:
 | Parar lo que está haciendo (en su caja) | Esc |
 | Sugerencias de la IA al escribir, sí o no | Ctrl+Alt+I |
 
+**Con teclado español**, tres no se pulsan como se leen: comentar es Ctrl+Shift+7; la vista partida, Ctrl+AltGr+º (en Windows no llega: usa su botón, o ponle otro atajo); y plegar y desplegar, Ctrl+Shift y las dos teclas que hay a la derecha de la P.
+
 ---
 
 ## Pruebas

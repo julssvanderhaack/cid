@@ -181,7 +181,9 @@ impl TermPane {
 
     /// Dibuja la terminal en `rect` y, con el teclado (`focused`), le manda
     /// lo que se escribe. Devuelve true si se ha hecho clic en ella.
-    pub fn ui(&mut self, ui: &mut Ui, rect: Rect, t: &Theme, font_size: f32, focused: bool) -> bool {
+    /// Con `live` apagado (hay un menú o un cuadro abierto) se ve, pero no
+    /// hace caso al ratón.
+    pub fn ui(&mut self, ui: &mut Ui, rect: Rect, t: &Theme, font_size: f32, focused: bool, live: bool) -> bool {
         self.pump();
         let font = FontId::new(font_size, FontFamily::Monospace);
         let bold = FontId::new(font_size, FontFamily::Name("mono-bold".into()));
@@ -203,9 +205,9 @@ impl TermPane {
             }));
         }
 
-        let resp = ui.interact(rect, ui.scope_id().with("term"), Sense::click_and_drag());
+        let resp = ui.interact(rect, ui.scope_id().with("term"), if live { Sense::click_and_drag() } else { Sense::hover() });
         let clicked = resp.clicked() || resp.drag_started();
-        if resp.hovered() {
+        if live && resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
 
@@ -244,7 +246,7 @@ impl TermPane {
         }
         // Con Ctrl, los `fichero:línea` y las direcciones se subrayan y se abren al pulsar.
         let mut hot: Option<(usize, usize, usize)> = None;
-        if let (Some(p), true) = (resp.hover_pos(), ui.input(|i| i.modifiers.command)) {
+        if let (Some(p), true) = (resp.hover_pos().filter(|_| live), ui.input(|i| i.modifiers.command)) {
             let (pt, _) = cell_at(p, offset);
             let row = &term.grid()[pt.line];
             let text: String = (0..cols).map(|c| row[Column(c)].c).map(|c| if c == '\0' { ' ' } else { c }).collect();
@@ -269,7 +271,7 @@ impl TermPane {
             }
         }
         let mut out: Vec<u8> = Vec::new();
-        if resp.hovered() {
+        if live && resp.hovered() {
             let dy = ui.input(|i| i.smooth_scroll_delta().y);
             if dy != 0.0 {
                 self.scroll_acc += dy / lh;

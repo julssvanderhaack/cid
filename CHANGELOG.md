@@ -5,6 +5,8 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.9.9 · 23 de diciembre de 2026
+
 ### Dirigir al agente
 
 - **Resumen del turno**: al acabar el agente sale una tarjeta con los ficheros que ha cambiado y botones para probarlo, comprobarlo, darlo por bueno o volver atrás. «Explícamelo» cuenta en lenguaje llano qué ha cambiado y qué conviene mirar.
@@ -43,6 +45,18 @@ Todo se apaga en Ajustes → Modelos de IA.
 - El explorador enseña los ficheros que crea o borra el agente sin tener que recargarlo, y al abrir otra carpeta la barra de abajo enseña enseguida su rama de git.
 - **Logo nuevo**: la espada del Cid y la pluma cruzadas sobre un pergamino con código.
 - **La guía, al día**: capturas nuevas de todo lo que ha cambiado, el capítulo del agente ordenado por lo que vas haciendo y los botones del explorador, que no estaban.
+
+### Arreglos
+
+- **Ctrl+F5 en un proyecto de C o C++ de varios ficheros** ya enlaza: se compilan también los de las cabeceras del proyecto que incluye el que ejecutas, y los de las que incluyan esas.
+- Las flechas, los vistos y las rayas (`←`, `→`, `✓`, `└─`) salían como un cuadro vacío en los menús y en lo que escribe el agente.
+- La terminal se quedaba en blanco mientras había un menú o un cuadro abierto.
+- En «Salida» ya no sale en rojo una línea como «5 passed; 0 failed», ni en naranja «0 warnings».
+- Los botones del panel de Pruebas se cortaban con la barra lateral estrecha: ahora bajan a otra fila.
+- Con clangd, las listas de C ya no llevan al final de la línea cosas como «: [0]=».
+- En el agente, el plan y las preguntas de Claude salen con su nombre, no como «ExitPlanMode» y «AskUserQuestion».
+- Al depurar, calcular una expresión que llama a una función ya no cambia el motivo de la parada.
+- Si un turno no se guarda en la rama porque el agente empezó demasiado pronto, se dice eso, y no que falta git.
 
 ## 0.9.8 · 22 de diciembre de 2026
 

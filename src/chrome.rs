@@ -2357,9 +2357,8 @@ impl App {
                 }
                 let cur = self.term_cur;
                 if let Some(tp) = self.terms.get_mut(cur) {
-                    if modal {
-                        ui.painter().rect_filled(body, 0.0, t.surface);
-                    } else if tp.ui(ui, body, &t, self.settings.font_size, focused) {
+                    let live = self.menu.is_none() && self.dialog.is_none();
+                    if tp.ui(ui, body, &t, self.settings.font_size, focused, live) {
                         self.focus = Focus::Terminal;
                         self.popup = None;
                         release_focus(&ctx);
@@ -2468,15 +2467,11 @@ impl App {
         let mut open: Option<(String, usize, usize)> = None;
         for (k, line) in self.output.lines.iter().enumerate().skip(first).take(rows) {
             let y = list.top() + 4.0 + k as f32 * lh - self.output.scroll;
-            let lower = line.to_lowercase();
-            let color = if lower.contains("error") || lower.contains("failed") || lower.starts_with("fail") {
-                t.red
-            } else if lower.contains("warning") || lower.contains("aviso") {
-                t.warn
-            } else if k == 0 {
-                t.muted
-            } else {
-                t.fg
+            let color = match crate::tasks::tone(line) {
+                crate::tasks::Tone::Error => t.red,
+                crate::tasks::Tone::Warning => t.warn,
+                crate::tasks::Tone::Plain if k == 0 => t.muted,
+                crate::tasks::Tone::Plain => t.fg,
             };
             lp.text(pos2(list.left() + 12.0, y), Align2::LEFT_TOP, line, font.clone(), color);
             for (a, b, path, ln, col) in crate::tasks::file_refs(line) {

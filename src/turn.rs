@@ -489,7 +489,8 @@ impl App {
             return;
         }
         let Some(now) = t.now.clone() else {
-            t.saved = Some(Err(tr("no hay repositorio de git o los puntos de control están apagados").into_owned()));
+            let off = !self.settings.agent_checkpoints || self.git.repo.is_none();
+            t.saved = Some(Err(tr(if off { "no hay repositorio de git o los puntos de control están apagados" } else { "el agente empezó antes de que se guardara cómo estaba el proyecto" }).into_owned()));
             return;
         };
         let asked = self.agent.msgs.get(t.start).map(|m| m.text.lines().next().unwrap_or("").chars().take(72).collect::<String>()).unwrap_or_default();

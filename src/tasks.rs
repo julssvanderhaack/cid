@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// Continuación de una orden que necesita ver el texto ya escrito.
@@ -148,6 +149,30 @@ pub fn url_refs(line: &str) -> Vec<(usize, usize, String)> {
         from = k + len.max(1);
     }
     out
+}
+
+/// De qué va una línea de la salida, para su color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tone {
+    Plain,
+    Warning,
+    Error,
+}
+
+/// Error o aviso, por lo que dice. «0 failed» o «no errors» no son un fallo.
+pub fn tone(line: &str) -> Tone {
+    static NONE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:0|no|zero|ning[uú]n|sin) +(?:tests? +)?(?:errors?|errores|failed|failures?|fail|warnings?|avisos?|fallos?)\b|\b(?:errors?|errores|failed|failures?|fail|warnings?|avisos?|fallos?) *[:=] *0\b").unwrap()
+    });
+    let lower = line.to_lowercase();
+    let rest = NONE.replace_all(&lower, "");
+    if rest.contains("error") || rest.contains("failed") || rest.starts_with("fail") {
+        Tone::Error
+    } else if rest.contains("warning") || rest.contains("aviso") {
+        Tone::Warning
+    } else {
+        Tone::Plain
+    }
 }
 
 /// Las tareas que ofrece el proyecto: (nombre, orden).
@@ -677,6 +702,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_color_de_la_salida() {
+        for l in ["test result: ok. 5 passed; 0 failed; 0 ignored", "0 errors, 0 warnings", "Errors: 0", "   Compiling caja v0.1.0", "no errors found", "Sin errores"] {
+            assert_eq!(tone(l), Tone::Plain, "{l}");
+        }
+        for l in ["test result: FAILED. 1 passed; 1 failed; 0 ignored", "10 failed, 2 passed", "main.c:3:5: error: x", "ValueError: no", "FAIL: a", "1 error, 0 warnings"] {
+            assert_eq!(tone(l), Tone::Error, "{l}");
+        }
+        assert_eq!(tone("0 errors, 2 warnings"), Tone::Warning);
+    }
 
     #[cfg(unix)]
     fn setup(tag: &str) -> (App, egui::Context, PathBuf) {

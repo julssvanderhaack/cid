@@ -166,6 +166,70 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
     }
 }
 
+/// Los demás ficheros de C o C++ que hacen falta para compilar `path`: por cada
+/// cabecera del proyecto que incluye (y las que incluyan estas), el que la
+/// cumple. Y las carpetas de las cabeceras que no están junto a quien las pide.
+/// Lee ficheros: solo al compilar, no en cada fotograma.
+fn siblings(path: &Path, root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    use std::sync::LazyLock;
+    static INCLUDE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?m)^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)""#).unwrap());
+    static MAIN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?m)^[\w \t:<>*]*\bmain[ \t]*\(").unwrap());
+    let read = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file() && m.len() < 4_000_000).and_then(|_| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+    let tidy = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    let c = path.extension().is_some_and(|e| e == "c");
+    let exts: &[&str] = if c { &["c"] } else { &["cpp", "cc", "cxx", "c++", "C"] };
+    let first = tidy(path.to_path_buf());
+    let mut seen = std::collections::HashSet::from([first.clone()]);
+    let mut todo = vec![path.to_path_buf()];
+    let (mut srcs, mut dirs): (Vec<PathBuf>, Vec<PathBuf>) = (vec![], vec![]);
+    while let Some(f) = todo.pop() {
+        let (Some(text), Some(dir)) = (read(&f), f.parent()) else { continue };
+        for inc in INCLUDE.captures_iter(&text) {
+            let near = [dir.to_path_buf(), dir.join("include"), dir.join("../include"), root.join("include"), root.join("src"), root.to_path_buf()];
+            let Some((at, h)) = near.iter().enumerate().map(|(i, d)| (i, d.join(&inc[1]))).find(|(_, h)| h.is_file()) else { continue };
+            if at > 0 && !dirs.contains(&near[at]) {
+                dirs.push(near[at].clone());
+            }
+            if seen.len() > 300 || !seen.insert(tidy(h.clone())) {
+                continue;
+            }
+            todo.push(h.clone());
+            let Some(stem) = h.file_stem() else { continue };
+            let homes = [h.parent().unwrap_or(dir).to_path_buf(), path.parent().unwrap_or(dir).to_path_buf(), root.join("src")];
+            let source = homes.iter().flat_map(|d| exts.iter().map(move |e| (d, e))).map(|(d, e)| d.join(stem).with_extension(e)).find(|p| p.is_file());
+            // El que tiene su propio `main` es otro programa.
+            if let Some(s) = source.filter(|s| !read(s).is_some_and(|t| MAIN.is_match(&t))) {
+                if seen.insert(tidy(s.clone())) {
+                    srcs.push(s.clone());
+                    todo.push(s);
+                }
+            }
+        }
+    }
+    (srcs, dirs)
+}
+
+/// La orden de compilar un fichero de C o C++, con los demás que necesita.
+fn with_siblings(build: &str, path: &Path, root: &Path) -> String {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return build.to_string() };
+    let (srcs, dirs) = siblings(path, root);
+    let rel = |p: &PathBuf| q(p.strip_prefix(dir).unwrap_or(p));
+    let mut all = q(name);
+    for s in &srcs {
+        all.push(' ');
+        all.push_str(&rel(s));
+    }
+    for d in &dirs {
+        all.push_str(&format!(" -I {}", rel(d)));
+    }
+    let file = q(name);
+    // El nombre del fichero es lo último, salvo las bibliotecas.
+    match build.rfind(&file) {
+        Some(i) => format!("{}{all}{}", &build[..i], &build[i + file.len()..]),
+        None => build.to_string(),
+    }
+}
+
 impl App {
     /// El plan del fichero activo (solo ficheros locales, de texto y guardados alguna vez).
     pub fn run_plan(&self) -> Option<Plan> {
@@ -276,7 +340,9 @@ impl App {
             },
             RunKind::Build | RunKind::BuildRun | RunKind::BuildDebug => {
                 let Some(b) = &p.build else { return };
-                self.run_task(format!("{} {name}", tr("Compilar")), in_dir(b), ctx);
+                let path = self.doc().and_then(|d| d.path.clone()).filter(|_| matches!(p.tool.as_str(), "gcc" | "g++"));
+                let b = path.map_or_else(|| b.clone(), |f| with_siblings(b, &f, &self.root));
+                self.run_task(format!("{} {name}", tr("Compilar")), in_dir(&b), ctx);
                 // Lo que se hace si compila bien.
                 self.after_task = match kind {
                     RunKind::BuildRun => p.run.clone().map(|r| Action::RunInTerminal(r, p.dir.clone())),
@@ -286,5 +352,46 @@ impl App {
             }
             RunKind::Primary | RunKind::PrimaryDebug => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enlaza_los_demas_ficheros() {
+        let d = std::env::temp_dir().join(format!("cid-enlaza-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let w = |f: &str, t: &str| {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        w("src/main.c", "#include <stdio.h>\n#include \"suma.h\"\n#include \"solo.h\"\nint main(void) { return suma(1, 2) - 3; }\n");
+        w("src/suma.h", "#include \"base.h\"\nint suma(int a, int b);\n");
+        w("src/suma.c", "#include \"suma.h\"\nint suma(int a, int b) { return base(a) + b; }\n");
+        w("include/base.h", "int base(int a);\n");
+        w("src/base.c", "#include \"base.h\"\nint base(int a) { return a; }\n");
+        w("src/solo.h", "#define X 1\n");
+        w("src/otro.h", "int otro;\n");
+        w("src/otro.c", "int main(void) { return 1; }\n");
+        let main = d.join("src/main.c");
+        let (srcs, dirs) = siblings(&main, &d);
+        assert_eq!(srcs, vec![d.join("src/suma.c"), d.join("src/base.c")]);
+        assert_eq!(dirs.len(), 1);
+        let cmd = with_siblings(plan(&main, &d).unwrap().build.as_ref().unwrap(), &main, &d);
+        assert!(cmd.starts_with(&format!("gcc -g -O0 -Wall -o {} {} {} {} -I ", q("main"), q("main.c"), q("suma.c"), q("base.c"))) && cmd.ends_with(" -lm"), "{cmd}");
+        #[cfg(unix)]
+        if have("gcc") {
+            let sh = |c: &str| std::process::Command::new("sh").args(["-c", c]).current_dir(d.join("src")).status().unwrap().success();
+            assert!(sh(&cmd) && sh("./main"));
+        }
+        // Uno suelto se compila igual que siempre; el que tiene su `main`, no entra.
+        w("suelto.c", "#include \"src/otro.h\"\nint main(void) { return 0; }\n");
+        let one = d.join("suelto.c");
+        assert_eq!(with_siblings("gcc -o x y", &one, &d), "gcc -o x y");
+        assert!(siblings(&one, &d).0.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

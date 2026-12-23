@@ -491,6 +491,8 @@ pub(crate) fn tool_kind(label: &str) -> (crate::widgets::Icon, String, bool) {
         "WebFetch" => named(I::DocSearch, "Web", false),
         "WebSearch" => named(I::DocSearch, "Buscar en la web", false),
         "Task" | "Agent" => named(I::Outline, "Subagente", false),
+        "EnterPlanMode" | "ExitPlanMode" => named(I::Outline, "Plan", false),
+        "AskUserQuestion" => named(I::Hammer, "Pregunta", false),
         l => {
             let is = |es: &str| l == es || l == tr(es);
             let (icon, path) = if is("Leer") {
@@ -4384,6 +4386,7 @@ Una respuesta.
         assert_eq!(k("Bash"), (Icon::Terminal, "Orden".to_string(), false));
         assert_eq!(k("Editar"), (Icon::Edit, "Editar".to_string(), true));
         assert_eq!(k("mcp__x__y").0, Icon::Hammer);
+        assert_eq!((k("ExitPlanMode").1, k("AskUserQuestion").1), ("Plan".to_string(), "Pregunta".to_string()));
         // Las rutas: relativas al proyecto; solo si existen.
         let dir = std::env::temp_dir().join(format!("cid-tool-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();

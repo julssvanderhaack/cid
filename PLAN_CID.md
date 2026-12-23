@@ -1,6 +1,6 @@
 # Cid · Plan de estabilización y rendimiento hasta la versión 1.0
 
-**Actualizado el 22 de diciembre de 2026** · Versión de partida **0.9.5**
+**Actualizado el 23 de diciembre de 2026** · Versión de partida **0.9.5**
 
 El objetivo es proteger el trabajo del usuario, mantener la interfaz fluida y facilitar el mantenimiento de Cid. Las versiones son hitos propuestos. Las casillas marcadas indican trabajo realizado en el código local. La publicación se comprueba por separado.
 
@@ -9,7 +9,8 @@ El objetivo es proteger el trabajo del usuario, mantener la interfaz fluida y fa
 | [0.9.6](#096-guardado-y-recuperación) | Crítica | Guardado y recuperación | Implementación inicial terminada, validación pendiente |
 | [0.9.7](#097-rendimiento-al-guardar) | Alta | Índice incremental y formateo asíncrono | Implementado en local |
 | [0.9.8](#098-archivos-grandes) | Alta | Memoria y archivos grandes | Implementado |
-| [0.9.9](#099-mantenimiento-y-diagnóstico) | Media | Arquitectura, diagnóstico y pruebas | Pendiente |
+| 0.9.9 | Alta | Dirigir al agente: comprobar, resumir y deshacer ([cambios](CHANGELOG.md)) | Implementado |
+| [0.9.10](#0910-mantenimiento-y-diagnóstico) | Media | Arquitectura, diagnóstico y pruebas | Pendiente |
 | [1.0](#10-validación-y-publicación) | Alta | Validación en Linux y Windows | Pendiente |
 
 ## 0.9.6 Guardado y recuperación
@@ -86,7 +87,7 @@ Archivos principales: [index.rs](src/index.rs), [code.rs](src/code.rs), [tasks.r
 
 **Criterio de cierre** · Publicar la comparación de tiempos y memoria frente a la línea base. Comprobar que abrir y guardar sin editar conserva los bytes en los casos compatibles, con formato y recorte de espacios desactivados.
 
-## 0.9.9 Mantenimiento y diagnóstico
+## 0.9.10 Mantenimiento y diagnóstico
 
 - [ ] Separar el despacho de acciones de [app.rs](src/app.rs) por áreas, empezando por archivos y ciclo de vida de ventanas.
 - [ ] Compartir el manejo de cancelación, versiones, errores y repintado entre trabajos en segundo plano.

@@ -21,8 +21,8 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.8-linux-x86_64.tar.gz
-cd cid-0.9.8-linux-x86_64
+tar xf cid-0.9.9-linux-x86_64.tar.gz
+cd cid-0.9.9-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
@@ -604,7 +604,7 @@ El martillo de la barra de arriba sabe qué hacer con el fichero que tienes dela
 
 ![El menú del martillo para un fichero de C](docs/capturas/manual-tareas.png)
 
-- **Ctrl+F5**: compilar y ejecutar.
+- **Ctrl+F5**: compilar y ejecutar. En C y C++, también los demás ficheros del proyecto que hagan falta: los de las cabeceras que incluye.
 - **Ctrl+Shift+F5**: compilar y depurar.
 - **F5**: repetir la última tarea. Si todavía no has lanzado ninguna, enseña la lista.
 
@@ -957,7 +957,7 @@ Los más útiles. **Ficheros y ventana**:
 | Parar lo que está haciendo (en su caja) | Esc |
 | Sugerencias de la IA al escribir, sí o no | Ctrl+Alt+I |
 
-**Con teclado español**, tres no se pulsan como se leen: comentar es Ctrl+Shift+7; la vista partida, Ctrl+AltGr+º (en Windows no llega: usa su botón, o ponle otro atajo); y plegar y desplegar, Ctrl+Shift y las dos teclas que hay a la derecha de la P.
+**Con teclado español**, tres no se pulsan como se leen: comentar es Ctrl+Shift+7; la vista partida, Ctrl+Ç; y plegar y desplegar, Ctrl+Shift y las dos teclas que hay a la derecha de la P.
 
 ---
 

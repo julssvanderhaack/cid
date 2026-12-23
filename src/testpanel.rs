@@ -125,28 +125,30 @@ impl App {
         let (ok, bad, running) = (all.iter().filter(|s| **s == Some(Some(true))).count(), all.iter().filter(|s| **s == Some(Some(false))).count(), all.iter().filter(|s| **s == Some(None)).count());
         let what = format!("{} {}", all.len(), tr(if all.len() == 1 { "prueba" } else { "pruebas" }));
         let mut y = self.panel_header(ui, rect, lk, "Pruebas", &what);
-        // Los botones: dos filas.
+        // Los botones, en las filas que hagan falta.
         let bh = (s * 2.1).round();
-        let rows: [[(&str, Action, bool); 2]; 2] = [
-            [("Ejecutar todas", Action::RunAllTests, !self.tests.project.is_empty()), ("Las que fallaron", Action::RunFailedTests, bad > 0)],
-            [("Crear pruebas", Action::NewTests, self.doc().is_some_and(|d| d.path.is_some())), ("Buscar de nuevo", Action::RescanTests, true)],
+        let buttons: [(&str, Action, bool); 4] = [
+            ("Ejecutar todas", Action::RunAllTests, !self.tests.project.is_empty()),
+            ("Las que fallaron", Action::RunFailedTests, bad > 0),
+            ("Crear pruebas", Action::NewTests, self.doc().is_some_and(|d| d.path.is_some())),
+            ("Buscar de nuevo", Action::RescanTests, true),
         ];
         let tips = ["Todas las pruebas del proyecto", "Otra vez las que fallaron la última vez", "Crear las pruebas del fichero activo", "Volver a buscar las pruebas del proyecto"];
-        let mut k = 0;
-        for row in rows {
-            let mut x = rect.left() + 14.0;
-            for (label, act, enabled) in row {
-                let w = text_w(ui.painter(), &tr(label), ui_bold(s)) + 24.0;
-                let r = button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), Id::unique(("tests-btn", label)), label, lk, enabled, false);
-                if r.clicked() && enabled {
-                    self.actions.push(act);
-                }
-                r.on_hover_text(tr(tips[k]));
-                k += 1;
-                x += w + 8.0;
+        let mut x = rect.left() + 14.0;
+        for ((label, act, enabled), tip) in buttons.into_iter().zip(tips) {
+            let w = text_w(ui.painter(), &tr(label), ui_bold(s)) + 24.0;
+            if x > rect.left() + 14.0 && x + w > rect.right() - 8.0 {
+                x = rect.left() + 14.0;
+                y += bh + 6.0;
             }
-            y += bh + 6.0;
+            let r = button(ui, Rect::from_min_size(pos2(x, y), vec2(w, bh)), Id::unique(("tests-btn", label)), label, lk, enabled, false);
+            if r.clicked() && enabled {
+                self.actions.push(act);
+            }
+            r.on_hover_text(tr(tip));
+            x += w + 8.0;
         }
+        y += bh + 6.0;
         // La cobertura: con la herramienta de cada lenguaje (gnatcov en Ada).
         if !self.coverage.backends.is_empty() || !self.coverage.files.is_empty() {
             let x = rect.left() + 14.0;

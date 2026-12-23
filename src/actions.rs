@@ -207,8 +207,9 @@ impl App {
             return vec![];
         }
         let mut out: Vec<(usize, String)> = Vec::new();
-        // Los nombres de los parámetros, al final de la línea, no dicen nada: solo los tipos.
-        for (line, _, label, kind) in list.iter().filter(|h| h.3 != 2) {
+        // Los nombres de los parámetros y de los campos («.x=», «[0]=»), al final
+        // de la línea, no dicen nada: solo los tipos.
+        for (line, _, label, kind) in list.iter().filter(|h| h.3 != 2 && !h.2.ends_with('=')) {
             let label = if label.starts_with(':') || label.starts_with("->") { label.clone() } else { format!(": {label}") };
             match out.last_mut() {
                 Some((l, s)) if *l == *line => {

@@ -689,7 +689,12 @@ impl App {
                         "stopped" => {
                             s.state = State::Stopped;
                             s.thread = b["threadId"].as_i64().unwrap_or(s.thread);
-                            s.reason = b["reason"].as_str().unwrap_or("").to_string();
+                            // Al calcular algo que llama a una función, gdb dice que se ha
+                            // parado por eso: sigue parado donde estaba y por lo mismo.
+                            let why = b["reason"].as_str().unwrap_or("");
+                            if why != "function call" || s.reason.is_empty() {
+                                s.reason = why.to_string();
+                            }
                             let t = s.thread;
                             s.send("stackTrace", json!({"threadId": t, "levels": 50}), 0);
                         }
@@ -878,6 +883,7 @@ impl App {
                     "exception" => tr("por una excepción"),
                     "entry" => tr("al empezar"),
                     "signal" => tr("por una señal"),
+                    "function call" => tr("tras llamar a una función"),
                     other => std::borrow::Cow::Owned(other.to_string()),
                 };
                 (format!("{} {why}", tr("Parado")), t.accent)

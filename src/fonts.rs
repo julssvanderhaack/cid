@@ -340,6 +340,9 @@ pub fn install(ctx: &egui::Context, editor: &str, ui: &str, extra: &[String]) ->
     }
     let mut prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    // Las flechas, los vistos y las rayas de las cajas no están en Ubuntu ni en
+    // las de egui: de la del editor.
+    prop.push("jbmono".to_string());
     // Los emojis, en color: con la tipografía de emojis del sistema, por
     // delante de los de un solo color que trae egui.
     if let Some(bytes) = emoji_font() {

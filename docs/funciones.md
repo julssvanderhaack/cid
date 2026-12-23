@@ -10,8 +10,8 @@ cada cosa, dónde guarda lo suyo, los ajustes y el mapa del código.
 |---|---|
 | ![Markdown con su vista previa al lado](capturas/markdown.png) | ![Compilar, ejecutar y depurar desde la barra de arriba](capturas/compilar.png) |
 | **Markdown y HTML** con su vista previa al lado, que se actualiza al escribir. | **Compilar y ejecutar**: un botón según el lenguaje (C, C++, Ada, Fortran, Go, Rust, Zig, Python, bash…). |
-| ![El depurador parado en un punto de parada, con la pila, las variables y la consola](capturas/depurar.png) | ![Git: los cambios y el comparador lado a lado](capturas/git-comparar.png) |
-| **Depurar** con gdb o debugpy: pila, variables y una consola para evaluar expresiones. | **Git** en su panel y un **comparador** lado a lado, con las palabras que cambian. |
+| ![El depurador parado en un punto de parada, con la pila, las variables y la consola](capturas/depurar.png) | ![Git: los cambios y el comparador, aquí lado a lado](capturas/git-comparar.png) |
+| **Depurar** con gdb o debugpy: pila, variables y una consola para evaluar expresiones. | **Git** en su panel y un **comparador** unificado o lado a lado, con las palabras que cambian. |
 | ![Una nota con formato: tareas, tabla, imagen y cita](capturas/notas.png) | ![La agenda con el formulario de un evento](capturas/agenda.png) |
 | **Notas** al estilo de OneNote, en carpetas: tipografías, colores, tareas, tablas e imágenes. | **Agenda**: eventos con su franja, de todo el día o de varios días, y su nota. |
 | ![Ajustes: el desplegable de temas](capturas/temas.png) | ![El editor con un tema claro](capturas/tema-claro.png) |
@@ -24,8 +24,14 @@ cada cosa, dónde guarda lo suyo, los ajustes y el mapa del código.
 | **Partir y juntar PDF** conservando enlaces, índice, campos, capas y adjuntos. | **Capas y adjuntos** en la barra lateral: abrir, guardar, añadir y quitar. |
 | ![Revisando el texto reconocido por OCR](capturas/manual-ocr-revisar.png) | ![Las opciones del OCR](capturas/manual-ocr-opciones.png) |
 | **OCR revisado**: cada palabra según lo segura que es, `Tab` a la dudosa, diccionario propio y volver a leer una zona. | **OCR** que limpia antes el escaneo (derecho, enderezado, sin motas, en blanco y negro) o lo revisa antes de aceptar. |
-| ![El panel del agente con Claude](capturas/manual-claude.png) | ![El panel vacío con ideas para empezar](capturas/manual-claude-nuevo.png) |
-| **Claude** en el panel: la caja con clip, fichero de contexto y enviar/parar; herramientas con icono y ruta que se abre, y copiar la respuesta. | **Ideas para empezar** con el panel vacío. |
+| ![El agente al acabar un turno, con las pruebas pasadas](capturas/manual-claude.png) | ![El panel vacío con ideas para empezar](capturas/manual-claude-nuevo.png) |
+| **El agente** en su panel: la caja con clip, fichero de contexto y enviar/parar; lo que hace, con su icono y su ruta, y la **tarjeta del turno**. | **Ideas para empezar** con el panel vacío. |
+| ![Una comprobación que falla vuelve al agente, que la arregla](capturas/manual-turno-arreglar.png) | ![Un cambio del agente marcado en el editor](capturas/manual-marcas-ia.png) |
+| **Comprobar cada turno**: compila y pasa las pruebas; si falla, se lo devuelve al agente. | **Los cambios del agente** en el editor, para conservarlos o deshacerlos uno a uno. |
+| ![Un cambio propuesto debajo de lo elegido](capturas/manual-ctrl-i.png) | ![Una nota de la revisión en su línea](capturas/manual-revision-ia.png) |
+| **Editar aquí con IA** (Ctrl+I), sin pasar por la conversación. | **Revisar con IA** lo que va en el commit, con notas en sus líneas. |
+| ![Un permiso explicado y una pregunta del agente](capturas/manual-permiso.png) | ![Una idea en una carpeta vacía y el programa ya creado](capturas/manual-idea.png) |
+| **Permisos** con sus avisos y «¿Qué hace?», y las preguntas del agente. | **Desde una idea**: propone un plan y crea el programa, ya comprobado. |
 | ![El historial de conversaciones con buscador y fechas](capturas/manual-claude-historial.png) | ![Editar un mensaje y la cola](capturas/manual-claude-editar.png) |
 | **Historial** de conversaciones de la carpeta, con buscador y agrupado por fechas (Hoy, Ayer, Esta semana…). | **Editar un mensaje** ya mandado, con deshacer sus cambios, y la **cola** editable (editar, quitar, mandar ya). |
 
@@ -81,11 +87,13 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 ## Qué tiene
 
 - **Ventana propia**, sin la barra de título del sistema. Arriba, a todo lo
-  ancho: el botón del logo con su menú (Nuevo archivo, Abrir archivo, Abrir
-  carpeta, Recientes, Recargar, Imprimir y exportar, Ajustes, Acerca de,
-  Salir), los botones de guardar (con su flecha), imprimir, deshacer y
-  rehacer (solo el icono) y el de vista previa, `F11` y minimizar / maximizar /
-  cerrar; el resto de la barra queda limpio. El logo puede ser icono y texto,
+  ancho: el botón del logo con su menú (Nuevo archivo, Plantillas, Ventana nueva,
+  Abrir archivo, Abrir carpeta, Proyecto nuevo con IA, Recientes, Recargar,
+  Historial local, Línea de tiempo, Imprimir y exportar, Comparar, Sesiones
+  remotas, Disposiciones, Procesos, Ajustes, Acerca de, Salir), el menú
+  Edición, los botones de guardar (con su flecha), imprimir, deshacer y
+  rehacer (solo el icono), el de vista previa y el de compilar o ejecutar, y
+  minimizar / maximizar / cerrar; el resto de la barra queda limpio. El logo puede ser icono y texto,
   solo el icono o solo el texto (Ajustes → Apariencia). La barra se arrastra
   para mover la ventana; doble clic la maximiza.
 - **Pestañas en la barra de arriba**: empiezan en el hueco que dejan los
@@ -104,9 +112,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   se encogen: la fila se **desplaza** con las flechas `‹` `›` de los lados,
   la rueda del ratón o el touchpad (y la que eliges se pone a la vista); el
   `+` de nuevo archivo pasa entonces a la barra de arriba.
-- **Varias ventanas**,(`Ctrl+Alt+N` o «Ventana nueva» en el
-  menú): cada una con sus pestañas, su carpeta, su terminal y su panel de
-  Claude. Una pestaña se lleva a otra ventana arrastrándola fuera de la suya
+- **Varias ventanas** (`Ctrl+Alt+N` o «Ventana nueva» en el
+  menú): cada una con sus pestañas, su carpeta, su terminal y su panel del
+  agente. Una pestaña se lleva a otra ventana arrastrándola fuera de la suya
   (si no la sueltas sobre otra ventana de Cid, se abre una nueva con ella) o
   con clic derecho → «Mover a otra ventana»; va tal como está, con sus
   cambios sin guardar y su deshacer. La `x` cierra solo esa ventana; `Ctrl+Q`
@@ -487,8 +495,14 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   (`Makefile`), con `${nombre}`, `${fichero}`, `${fecha}`, `${año}`,
   `${autor}`, `${licencia}`, `${GUARDA}` y `${cursor}`.
 - **Explorador**: cada fichero con su icono (la carpeta abierta o cerrada,
-  las letras y el color de su lenguaje, una imagen, un documento…). Junto a su título, un botón para abrir otra carpeta (o una
-  reciente, o la de arriba).
+  las letras y el color de su lenguaje, una imagen, un documento…). En su
+  cabecera, los botones para **abrir otra carpeta** (o una reciente, o la de
+  arriba, y ver los archivos ocultos), elegir **qué se ve a la derecha** (la
+  fecha y la hora en que se cambió, el tamaño o nada), **ordenar** (por
+  nombre, por fecha o por tipo, también al revés) y volver a leer la carpeta.
+  El botón derecho tiene comparar, copiar, cortar y pegar, archivo o carpeta
+  nuevos, renombrar, eliminar, añadir a la conversación con el agente, copiar
+  la ruta y abrir la carpeta que lo contiene.
 
 ### Moverse
 
@@ -805,8 +819,9 @@ Como en la extensión, la CLI sigue en marcha entre un mensaje y el siguiente,
 y lo que no esté permitido **se pregunta en la conversación**: qué herramienta
 quiere usar, con la orden o el cambio, y «Permitir», «Permitir siempre» o
 «Denegar». También ahí salen sus preguntas, con las opciones para elegir. Los
-permisos (Ajustes → Modelos de IA) son «Solo mirar», «Preguntar siempre»,
-«Puede editar» y «Todo, sin preguntar». Las conversaciones son las mismas que
+permisos se eligen debajo de la caja («Plan», «Preguntar», «Editar solo» y
+«Todo») o en Ajustes → Modelos de IA, donde se llaman «Solo mirar (plan)»,
+«Preguntar siempre», «Puede editar» y «Todo, sin preguntar». Las conversaciones son las mismas que
 ve la extensión.
 
 **Mientras trabaja se le puede seguir escribiendo**, como en la extensión:
@@ -998,8 +1013,8 @@ entero para cada una.
 ### Otros agentes (`agentes.json`)
 
 La barra no es solo de Claude: **pulsando el nombre del agente**, arriba a la
-izquierda de la barra, se elige otro (o con clic derecho en el botón de abajo
-cuando ya hay otro elegido). Los demás agentes se leen de `agentes.json`, en
+izquierda de la barra, se elige otro (o con el clic derecho en el botón de
+abajo → «Cambiar de agente…»). Los demás agentes se leen de `agentes.json`, en
 la carpeta de los ajustes (`%APPDATA%\cid\agentes.json` en Windows,
 `~/.config/cid/agentes.json` en Linux). Ese fichero **no va en el
 repositorio**, porque lleva los códigos de acceso, y no hay nada de ningún

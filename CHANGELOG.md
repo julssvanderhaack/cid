@@ -42,6 +42,7 @@ Todo se apaga en Ajustes → Modelos de IA.
 - Con el menú de Cid a la derecha, los submenús como «Recientes» se abren hacia la izquierda y ya no tapan el resto del menú.
 - El explorador enseña los ficheros que crea o borra el agente sin tener que recargarlo, y al abrir otra carpeta la barra de abajo enseña enseguida su rama de git.
 - **Logo nuevo**: la espada del Cid y la pluma cruzadas sobre un pergamino con código.
+- **La guía, al día**: capturas nuevas de todo lo que ha cambiado, el capítulo del agente ordenado por lo que vas haciendo y los botones del explorador, que no estaban.
 
 ## 0.9.8 · 22 de diciembre de 2026
 

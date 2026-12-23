@@ -4,14 +4,16 @@
 
 Cid es nativo (sin Electron), arranca al momento y trae lo necesario para
 programar con ayuda de la IA: **Claude, GitHub Copilot, OpenCode y Codex** en un panel que puede usar
-como contexto el fichero y las líneas que tienes delante, junto a un editor con autocompletado
+como contexto el fichero y las líneas que tienes delante. Al acabar cada encargo
+ves qué ha cambiado el agente y si compila y pasa las pruebas, y conservas cada
+cambio o vuelves atrás. Todo, junto a un editor con autocompletado
 y errores por LSP, terminal, git, comparador, compilar, ejecutar, depurar y
 pruebas. También lee PDF y documentos de Word, tiene vista previa de Markdown,
 sesiones SSH y unas notas con formato con su agenda. En español y en inglés,
 con temas propios y todos los de Omarchy. Funciona en Linux y en Windows, y es
 software libre (GPL-3.0).
 
-![Cid con un proyecto en C, el explorador y la terminal](docs/capturas/manual-ventana.png)
+![Cid con un proyecto en C: el agente ha hecho un cambio, las pruebas pasan y lo nuevo sale marcado en el editor](docs/capturas/manual-claude.png)
 
 ## Instalar
 
@@ -70,6 +72,10 @@ Esta guía enseña, con capturas, todo lo que hace Cid: dónde está cada cosa y
 cómo se usa. Cada capítulo se entiende solo. Casi todo se puede buscar también
 por su nombre en la **paleta de órdenes** (Ctrl+Shift+P).
 
+La guía va al día con el código. Lo que aún no está en la última release se
+lista en [«Sin publicar»](CHANGELOG.md#sin-publicar); para tenerlo ya, compila
+Cid [desde el código](#instalar).
+
 - [1. Primeros pasos](#1-primeros-pasos)
 - [2. La ventana](#2-la-ventana)
 - [3. Abrir y guardar](#3-abrir-y-guardar)
@@ -84,7 +90,7 @@ por su nombre en la **paleta de órdenes** (Ctrl+Shift+P).
 - [12. Imprimir y exportar](#12-imprimir-y-exportar)
 - [13. Trabajar en otra máquina (SSH)](#13-trabajar-en-otra-máquina-ssh)
 - [14. Notas y agenda](#14-notas-y-agenda)
-- [15. Claude](#15-claude)
+- [15. El agente de IA](#15-el-agente-de-ia)
 - [16. Ajustes](#16-ajustes)
 - [17. Atajos de teclado](#17-atajos-de-teclado)
 
@@ -135,18 +141,18 @@ Cid no pregunta si quieres guardar. Al volver a abrir la carpeta están las mism
 
 De arriba abajo:
 
-- **La barra de arriba.** El botón **Cid**, con el menú principal; el lápiz, con el menú **Edición**; guardar, imprimir, deshacer y rehacer; el martillo, para compilar y ejecutar; y `+` para un fichero nuevo. A la derecha, minimizar, maximizar y cerrar. La barra se arrastra para mover la ventana.
+- **La barra de arriba.** El botón **Cid**, con el menú principal; el lápiz, con el menú **Edición**; guardar, imprimir, deshacer y rehacer; el ojo de la vista previa, si el fichero la tiene; el martillo (o ▶ en un script), para compilar y ejecutar; y `+` para un fichero nuevo. A la derecha, minimizar, maximizar y cerrar. La barra se arrastra para mover la ventana.
 - **Las pestañas.** Cada fichero abierto, con un color según su tipo: código, cabeceras (`.h`) o documentos. Empiezan en la barra de arriba, a continuación de los botones; cuando ya no caben, las siguientes salen en una fila debajo. Con el panel «Pestañas» de la barra lateral abierto, van todas en él. Se arrastran para cambiarlas de sitio, y fuera de la ventana para llevarlas a otra.
 - **La barra lateral**, a la izquierda, con su columna de iconos: explorador, pestañas, navegar, esqueletos, buscar, git, pruebas y notas.
 - **El editor**, con la ruta y la función donde estás encima, el minimapa a la derecha y, a la izquierda de los números, las marcas de git.
 - **La terminal o la salida**, abajo, cuando están abiertas.
-- **La barra de estado.** A la izquierda, botones para la barra lateral, la terminal, la pantalla completa, la vista partida y ajustar las líneas largas; luego si el fichero está guardado y su ruta. A la derecha, la línea y la columna, la sangría, la codificación, el fin de línea, el servidor de lenguaje, la rama de git, los errores, el lenguaje, el zoom y Claude.
+- **La barra de estado.** A la izquierda, botones para la barra lateral, la terminal, la pantalla completa, la vista partida, ajustar las líneas largas y **Mostrar**; luego si el fichero está guardado, el botón **IA** de las sugerencias (en el código) y su ruta. A la derecha, la línea y la columna, la sangría, la codificación, el fin de línea, el servidor de lenguaje, la rama de git, los errores, el lenguaje, el zoom, lo que lleva cambiado el agente y el botón del **agente de IA**.
 
 ### El menú Cid
 
 ![El menú Cid](docs/capturas/manual-menu-cid.png)
 
-Aquí están los ficheros (nuevo, plantillas, abrir, recientes), el historial local y la línea de tiempo, imprimir y exportar, comparar, las sesiones remotas, las disposiciones, los procesos de Cid, los ajustes y salir.
+Aquí están los ficheros (nuevo, plantillas, abrir, recientes), los proyectos nuevos con IA, el historial local y la línea de tiempo, imprimir y exportar, comparar, las sesiones remotas, las disposiciones, los procesos de Cid, los ajustes y salir.
 
 ### El menú Edición
 
@@ -158,7 +164,9 @@ El lápiz de la barra de arriba abre las herramientas de edición, agrupadas: l�
 
 El ojo de la barra de abajo, **Mostrar**, enciende y apaga lo que quieres tener a la vista: el minimapa, la cabecera fija, la ruta y los símbolos, las guías de sangría, los paréntesis de colores, las muestras de colores, los caracteres invisibles, los tipos deducidos, cuántas veces se usa cada función, las marcas y el autor de git, el ajuste de línea y las sugerencias (palabras, esqueletos e IA). El menú se abre hacia arriba y se queda abierto para cambiar varias cosas seguidas.
 
-Cada cosa tiene su atajo, que se ve en el menú y se cambia en **Ajustes → Atajos**:
+![El menú Mostrar](docs/capturas/manual-mostrar.png)
+
+Los atajos se ven en el menú y se cambian en **Ajustes → Atajos de teclado**:
 
 | Atajo | Qué |
 |---|---|
@@ -187,7 +195,7 @@ El **candado** de la cabecera del panel de la derecha ata los dos paneles: lo qu
 
 ### Disposiciones con nombre
 
-Una disposición recuerda cómo tienes la ventana: la barra lateral (abierta o no, qué muestra y su ancho), la terminal y su alto, el panel de Claude y su ancho, y la vista partida.
+Una disposición recuerda cómo tienes la ventana: la barra lateral (abierta o no, qué muestra y su ancho), la terminal y su alto, el panel del agente y su ancho, y la vista partida.
 
 Colócalo todo a tu gusto y elige **Cid → Disposiciones → Guardar la disposición actual…**. Ponle un nombre, como «Programar con terminal» o «Escribir sin distracciones». Al elegirla en ese menú, la ventana vuelve a quedar así.
 
@@ -210,11 +218,20 @@ Colócalo todo a tu gusto y elige **Cid → Disposiciones → Guardar la disposi
 
 ### El explorador
 
-El primer icono de la barra lateral (Ctrl+Shift+E). Un clic abre el fichero. El botón derecho da el resto:
+El primer icono de la barra lateral (Ctrl+Shift+E). Un clic abre el fichero. Arriba, junto al nombre de la carpeta, están sus botones:
+
+![Los menús de la cabecera del explorador: cambiar de carpeta y ordenar](docs/capturas/manual-explorador-cabecera.png)
+
+- **La carpeta**: abrir otra, volver a una reciente, subir a la de arriba, y ver u ocultar los archivos ocultos.
+- **La «i»**: qué se ve a la derecha de cada fichero: la fecha en que se cambió, su tamaño o nada.
+- **Las rayas**: ordenar por nombre, por fecha o por tipo, también al revés.
+- **La flecha circular**: volver a leer la carpeta. No suele hacer falta: lo que crean o borran otros programas, y también el agente, sale solo.
+
+El botón derecho en un fichero o una carpeta da el resto:
 
 ![El menú del explorador](docs/capturas/manual-explorador-menu.png)
 
-Nuevo archivo o carpeta, renombrar, eliminar, copiar la ruta, abrir la carpeta en el gestor de archivos del sistema, comparar y añadir el fichero a la conversación con Claude. La flecha circular de arriba vuelve a leer la carpeta.
+Comparar, copiar, cortar y pegar, archivo o carpeta nuevos, renombrar, eliminar, añadir el fichero a la conversación con el agente, copiar su ruta y abrir la carpeta en el gestor de archivos del sistema.
 
 ### Abrir rápido
 
@@ -264,15 +281,19 @@ Mientras escribes, Cid sugiere las palabras del fichero, las del lenguaje y lo q
 
 ### Esqueletos al escribir
 
-Al empezar una estructura, la lista ofrece también su **esqueleto**: escribes `if` y sale `if` e `if / else`; `sw`, `switch / case`; `for`, el bucle. Al lado se ve cómo queda, y **Tab** lo pone con la sangría del fichero y el cursor donde hay que seguir escribiendo. Entran también tus esqueletos de `snippets.toml`. Se quitan en **Ajustes → Editor → Al escribir**.
+Al empezar una estructura, la lista ofrece también su **esqueleto**: escribes `if` y sale `if` e `if / else`; `sw`, `switch / case`; `for`, el bucle. Al lado se ve cómo queda, y **Tab** lo pone con la sangría del fichero y el cursor donde hay que seguir escribiendo. Entran también tus esqueletos de `snippets.toml`. Se quitan en **Ajustes → Ajustes del editor → Escritura**.
 
 ### Sugerencias de la IA
 
 Con un fichero de código abierto, el botón **IA** de la barra de abajo enciende las sugerencias del agente que tengas elegido (Claude o GitHub Copilot; con OpenCode o Codex quedan en pausa): cuando paras de escribir al final de una línea, propone cómo sigue y lo ves en gris detrás del cursor. **Tab** lo pone; **Esc** o seguir escribiendo lo quita. Mientras está encendido, la IA ocupa el sitio de la lista de sugerencias (**Ctrl+Espacio** la sigue abriendo).
 
+![La IA propone cómo sigue la línea, en gris detrás del cursor](docs/capturas/manual-sugerencia-ia.png)
+
 Solo trabaja una IA a la vez: las da el agente elegido en el panel. Con Claude se usa su CLI con un modelo rápido (haiku); con Copilot, la suya con el modelo de tu cuenta. En los dos casos van sin herramientas y sin guardar nada. El modelo se cambia en **Ajustes → Modelos de IA → Sugerencias al escribir**. Cada sugerencia es una pregunta a la IA: si no la quieres, déjalo apagado.
 
 Con Claude hay además **la próxima edición**: si lo que acabas de cambiar pide otro cambio en otra línea (los demás usos de algo que renombras, el mismo arreglo más abajo), se propone en una tarjeta al lado. **Tab** lo aplica, o lleva hasta él si no se ve, y **Esc** lo quita. Se apaga en **Ajustes → Modelos de IA → Próxima edición**.
+
+![La próxima edición: tras cambiar un nombre, propone cambiarlo también donde se usa](docs/capturas/manual-proxima-edicion.png)
 
 ### Varios cursores
 
@@ -291,7 +312,7 @@ La barra de estado dice cuántos hay:
 
 ### Modo Vim
 
-En **Ajustes → Editor → Escritura → Teclado** se elige **Vim** en lugar de **Normal**. El cursor pasa a ser un bloque y abajo se ve el modo (NORMAL, INSERTAR, VISUAL, V-LÍNEA, REEMPLAZAR) y lo que vas tecleando.
+En **Ajustes → Ajustes del editor → Escritura → Teclado** se elige **Vim** en lugar de **Normal**. El cursor pasa a ser un bloque y abajo se ve el modo (NORMAL, INSERTAR, VISUAL, V-LÍNEA, REEMPLAZAR) y lo que vas tecleando.
 
 - Los movimientos de siempre: `h j k l`, `w b e`, `0 ^ $`, `gg G`, `f t ; ,`, `%`, `{ }`, `Ctrl+D / Ctrl+U`, con cuenta delante (`3w`).
 - Los operadores `d c y > < gu gU g~` con un movimiento o un objeto de texto (`ciw`, `di(`, `ya"`, `>ip`…), y `dd cc yy >>`.
@@ -366,7 +387,7 @@ Cid encierra en un recuadro los caracteres que no se ven o que se confunden con 
 
 **Ctrl+F** abre la búsqueda en la barra lateral. Lo encontrado se ilumina en el texto y en la barra de desplazamiento; **Intro** o **F3** van al siguiente y **Shift+F3** al anterior. **Ctrl+H** reemplaza; «Reemplazar todo» se deshace con un solo Ctrl+Z.
 
-![Buscando «total» en el fichero](docs/capturas/manual-buscar.png)
+![Buscando «lista» en el fichero, para cambiarlo por «articulos»](docs/capturas/manual-buscar.png)
 
 ### Buscar en el proyecto
 
@@ -519,9 +540,9 @@ Los documentos de Word (`.docx`, `.doc`), LibreOffice (`.odt`) y RTF se ven en p
 
 **Cid → Comparar…** compara el fichero con lo guardado en el disco, con otra pestaña, con otro fichero o con el portapapeles. También puedes pulsar con el botón derecho en un fichero o pestaña → «Elegir para comparar», y en el otro → «Comparar con…».
 
-![El comparador lado a lado](docs/capturas/manual-comparador.png)
+![El comparador, con lo que se quita en rojo y lo que se pone en verde](docs/capturas/manual-comparador.png)
 
-- Se abre en **Unificado**, como git; arriba a la izquierda se cambia a **Lado a lado**.
+- Se abre en **Unificado**, como git; arriba a la izquierda se cambia a **Lado a lado**, con lo de antes a la izquierda.
 - Las palabras que cambian se resaltan dentro de cada línea.
 - **Solo cambios** esconde lo que es igual.
 - Las flechas, **N** y **P** (o F7 y F8) saltan de cambio en cambio.
@@ -537,15 +558,17 @@ Desde el explorador se comparan también dos carpetas enteras.
 
 El icono de las ramas de la barra lateral (Ctrl+Shift+G).
 
-![El panel de git con un fichero cambiado](docs/capturas/manual-git.png)
+![El panel de git, con el mensaje del commit escrito por la IA](docs/capturas/manual-git.png)
 
 - **Traer**, **Bajar** y **Subir** hablan con el servidor (fetch, pull y push); **Más** tiene ramas, etiquetas, stash, deshacer el último commit y cualquier otra orden de git.
-- En **Cambios**, un clic en un fichero enseña lo que ha cambiado; **+** lo prepara para el commit.
-- Escribe el mensaje y pulsa **Commit**. «Enmendar el último» cambia el commit anterior en vez de hacer otro.
+- En **Cambios**, un clic en un fichero enseña lo que ha cambiado; al pasar el ratón salen **+**, que lo prepara para el commit, y una flecha que descarta lo cambiado.
+- Escribe el mensaje, o pulsa la **chispa** para que lo escriba la IA, y pulsa **Commit de todo** (**Commit**, si has preparado solo algunos ficheros). «Enmendar el último» cambia el commit anterior en vez de hacer otro.
+- **Revisar con IA** lee lo que va en el commit y [deja notas en sus líneas](#botones-de-ia).
+- Si la carpeta aún no está en git, aquí sale el botón para crear el repositorio.
 
 ### Las marcas en el margen
 
-Junto a los números de línea: **verde** lo nuevo, **azul** lo cambiado, **rojo** lo borrado. Al pulsar una se ve el cambio y se puede deshacer. En la línea del cursor, en gris, sale quién la cambió por última vez.
+Junto a los números de línea: **verde** lo nuevo, **azul** lo cambiado, **rojo** lo borrado. Al pulsar una se ve el cambio y se puede deshacer. Con **Mostrar → Autor de cada línea (git)** (Ctrl+Alt+A), en la línea del cursor sale en gris quién la cambió por última vez.
 
 ### El historial
 
@@ -583,9 +606,9 @@ El martillo de la barra de arriba sabe qué hacer con el fichero que tienes dela
 
 - **Ctrl+F5**: compilar y ejecutar.
 - **Ctrl+Shift+F5**: compilar y depurar.
-- **F5**: repetir la última tarea.
+- **F5**: repetir la última tarea. Si todavía no has lanzado ninguna, enseña la lista.
 
-Lo que sale va a la pestaña **Salida**, abajo, con el tiempo que ha tardado. Los `fichero:línea` de los errores se pulsan para ir allí, y **Repetir** la vuelve a lanzar.
+Lo que sale va a la pestaña **Salida**, abajo, con el tiempo que ha tardado. Los `fichero:línea` de los errores se pulsan para ir allí, y **Repetir** la vuelve a lanzar. Si falla, **Arreglar con IA** le pasa la salida al agente.
 
 ![La salida de make](docs/capturas/manual-salida.png)
 
@@ -671,49 +694,80 @@ La **agenda** es un calendario del mes. Doble clic en un día crea un evento; en
 
 ---
 
-## 15. Claude
+## 15. El agente de IA
 
-El asterisco naranja de abajo a la derecha abre el panel de **Claude**, el asistente de IA. Solo hace falta el programa de Claude Code (`claude`), no VS Code ni su extensión: si no está instalado o no tiene la sesión iniciada, el panel lo dice arriba, con un botón que lo instala o abre el inicio de sesión en la terminal de Cid (también con `/login`).
+El asterisco naranja de abajo a la derecha (Ctrl+Shift+A) abre el panel del agente. De serie es **Claude**; pulsando su nombre, arriba, se cambia a [GitHub Copilot, OpenCode o Codex](#elegir-otro-agente). Solo hace falta su programa (para Claude, el de Claude Code: `claude`), no VS Code ni su extensión: si no está instalado o no tiene la sesión iniciada, el panel lo dice arriba, con un botón que lo instala o abre el inicio de sesión en la terminal de Cid (también con `/login`).
 
-![Una pregunta a Claude sobre el código y su respuesta](docs/capturas/manual-claude.png)
+![El agente ha cambiado cuatro ficheros, las pruebas pasan y lo nuevo sale marcado en el editor](docs/capturas/manual-claude.png)
 
-- Escribe la pregunta abajo y pulsa **Enviar** (o Intro). La caja lleva dentro su barra: el **clip** para adjuntar ficheros, el **fichero abierto** como contexto (se pulsa para darlo o no; tachado, no se da) y, a la derecha, la **flecha de enviar** o el **cuadrado de parar** mientras trabaja. Al lado se ve el coste.
-- Arriba va lo que Claude hace, con su icono y la ruta del fichero desde el proyecto (un clic la abre), y su respuesta, con tablas y código. Al final de cada respuesta, un botón la **copia** entera; en tus mensajes, al pasar el ratón, se pueden **copiar** o **editar**.
-- **Permisos** dice qué puede hacer sin preguntarte: **Preguntar** antes de cambiar nada, **Editar solo** los ficheros, **Plan** (solo mirar y proponer) o **Todo**. Shift+Tab pasa de uno a otro.
+### Hablar con él
 
-Con el panel vacío salen unas **ideas para empezar** que llenan la caja:
+Escribe abajo qué quieres y pulsa **Intro** (Shift+Intro, otra línea). Con el panel vacío salen unas **ideas para empezar** que llenan la caja:
 
 ![El panel vacío con ideas para empezar](docs/capturas/manual-claude-nuevo.png)
 
-Al escribir `/` salen sus órdenes: empezar de nuevo, resumir la conversación, elegir el modelo, exportarla…
+- **La caja** lleva dentro su barra: el **clip** para adjuntar ficheros, el **fichero abierto** como contexto (se pulsa para darlo o no; tachado, no se da) y, a la derecha, la **flecha de enviar** o el **cuadrado de parar** mientras trabaja (también con **Esc**). Al lado se ve el coste.
+- **`@`** y un nombre añade un fichero del proyecto; **`!`** delante lanza una orden de la terminal; **`/`** enseña sus órdenes: empezar de nuevo, resumir la conversación, elegir el modelo, exportarla…
 
-![Las órdenes de Claude](docs/capturas/manual-claude-ordenes.png)
+  ![Las órdenes del agente](docs/capturas/manual-claude-ordenes.png)
 
-**Editar un mensaje y la cola**: al pasar el ratón por un mensaje tuyo sale el **lápiz**; al editarlo y volver a mandarlo, con Claude la conversación sigue desde antes de ese mensaje en una conversación nueva (la de antes queda intacta) y, si desde ahí se cambiaron ficheros, se pueden **deshacer sus cambios**. Lo que escribas mientras trabaja queda **en cola** y se puede editar, quitar o, con Claude, **mandárselo ya**. El botón del **reloj** en la cabecera del panel abre el **historial** de conversaciones de la carpeta, con **buscador** y agrupado por fechas (Hoy, Ayer, Esta semana, Este mes y Antes):
+- **Encima** va lo que hace, con su icono y la ruta del fichero desde el proyecto (un clic la abre), y su respuesta, con tablas y código. Al final de cada respuesta, un botón la **copia** entera.
+- **Los enlaces** de sus respuestas se abren con un clic: las direcciones web en el navegador y los ficheros del proyecto (`src/main.rs:12`) en el editor, en esa línea. Al pasar el ratón se ve a dónde van; con el botón derecho se copian.
+- **Desde el editor**, el botón derecho tiene **Preguntar al agente de IA por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
 
-![Editar un mensaje y la cola](docs/capturas/manual-claude-editar.png)
+Al mandar un mensaje, Cid **guarda** lo que tengas sin guardar, para que el agente lea lo último. Si acaba o te pide algo mientras estás en otra ventana, sale un **aviso en el escritorio**.
 
-![El historial de conversaciones, con buscador y por fechas](docs/capturas/manual-claude-historial.png)
+**Mientras trabaja** puedes seguir escribiendo: lo que mandes queda **en cola** y se puede editar, quitar o, con Claude, **mandárselo ya**. `/btw` (con Claude) hace una pregunta aparte sin interrumpirlo.
 
-**Lo que va cambiando**: en la barra de abajo, al lado del botón del agente, salen las líneas que lleva añadidas y quitadas (**+12 −3**), también mientras trabaja. Al pulsarlas se abre una pestaña con los ficheros cambiados a la izquierda y, del elegido, lo que ha cambiado.
+**Cambiar un mensaje tuyo**: al pasar el ratón por él salen los botones de **copiar** y **editar** (el lápiz). Al volver a mandarlo, con Claude la conversación sigue desde antes de ese mensaje en una conversación nueva (la de antes queda intacta) y, si desde ahí se cambiaron ficheros, se pueden **deshacer sus cambios**.
 
-**Cuánto llevas gastado**: con el **clic derecho** en el botón del agente, abajo a la derecha, salen los límites de tu suscripción y cuándo se reinician, los tokens de cada día de la semana y los de cada modelo. Funciona con Claude, Codex y Copilot (de Copilot, solo los tokens).
+![Editar un mensaje, con la casilla de deshacer sus cambios](docs/capturas/manual-claude-editar.png)
 
 **El mensaje siguiente**: cuando Claude acaba de contestar, propone en gris qué escribirle después, en la caja vacía. **Tab** o **→** lo pone, para mandarlo o cambiarlo antes; **Esc** o escribir otra cosa lo quita. No siempre hay propuesta: al empezar una conversación, por ejemplo, no suele haberla. Las hace la CLI de Claude y cuentan como uso de tu cuenta; se apagan en **Ajustes → Modelos de IA → Mensaje siguiente**.
 
-Los **enlaces** de sus respuestas se abren con un clic: las direcciones web en el navegador y los ficheros del proyecto (`src/main.rs:12`) en el editor, en esa línea. Al pasar el ratón se ve a dónde van; con el botón derecho se copian.
+**El historial**: el botón del **reloj** en la cabecera del panel abre las conversaciones de la carpeta, con **buscador** y agrupadas por fechas (Hoy, Ayer, Esta semana, Este mes y Antes):
 
-Desde el editor, el botón derecho tiene **Preguntar a Claude por esto**: explicar, arreglar, mejorar o escribir pruebas de lo seleccionado. **Alt+K** añade lo seleccionado a la conversación.
+![El historial de conversaciones, con buscador y por fechas](docs/capturas/manual-claude-historial.png)
 
-Al mandar un mensaje, Cid **guarda** lo que tengas sin guardar, para que el agente lea lo último. Si acaba o te pide algo mientras estás en otra ventana, sale un **aviso en el escritorio**.
+**Cuánto llevas gastado**: con el **clic derecho** en el botón del agente, abajo a la derecha, salen los límites de tu suscripción y cuándo se reinician, los tokens de cada día de la semana y los de cada modelo. Funciona con Claude, Codex y Copilot (de Copilot, solo los tokens).
+
+![Los límites de la suscripción y los tokens por día y por modelo](docs/capturas/manual-uso.png)
+
+### Qué puede hacer sin preguntarte
+
+Debajo de la caja, **Permisos** dice hasta dónde llega solo. **Shift+Tab** pasa de uno a otro:
+
+| Permiso | Qué hace |
+|---|---|
+| **Preguntar** | Te pregunta antes de cambiar nada |
+| **Editar solo** | Cambia ficheros sin preguntar; las órdenes las pregunta |
+| **Plan** | Solo mira y te propone un plan, que apruebas o le mandas cambiar |
+| **Todo** | No pregunta nada |
+
+Las órdenes que solo miran cosas del proyecto (`ls`, `grep`, `git status`…) se permiten solas; se quita en **Ajustes → Modelos de IA → Órdenes que solo miran**. En las demás, Cid avisa si borran, piden permisos de administrador o suben cambios, y **¿Qué hace?** lo explica. Que no haya aviso no quiere decir que la orden sea segura.
+
+![Un permiso para una orden que borra ficheros, ya explicada, y una pregunta del agente](docs/capturas/manual-permiso.png)
+
+Cuando es él quien pregunta, pulsa una opción o escribe tu respuesta y pulsa **Responder**. Si hay varias preguntas, Cid espera a que las hayas contestado todas; **No contestar** se las devuelve sin respuesta. OpenCode y otros agentes compatibles mandan formularios, con sus campos obligatorios marcados con un asterisco.
 
 ### Al acabar cada turno
 
 Si el agente ha cambiado algo, sale una tarjeta con los ficheros y lo que puedes hacer:
 
 - **Comprobar** compila el proyecto y pasa sus pruebas. La primera vez en cada carpeta, Cid pregunta si quieres que lo haga solo cada vez. Si lo aceptas y algo falla, se lo devuelve al agente para que lo arregle, tres veces como mucho. Ejecuta código del proyecto y gasta de tu cuenta de IA.
+
+  ![La primera vez, Cid pregunta si comprobar cada turno](docs/capturas/manual-turno-preguntar.png)
+
+  ![Una comprobación que falla vuelve al agente, que la arregla](docs/capturas/manual-turno-arreglar.png)
+
 - **Probarlo** lanza el programa en la terminal. Si falla, «Que lo arregle» le manda la salida.
+
+  ![El programa en marcha abajo, después de «Probarlo»](docs/capturas/manual-turno-probar.png)
+
 - **Capturar y señalar** hace una captura de la ventana del programa: marca con el ratón lo que quieras cambiar, escribe qué («esto, más grande») y mándasela. La ves siempre antes de mandarla. En Hyprland, Sway y X11 encuentra la ventana sola; en otros escritorios se elige con el ratón y, si no hay con qué, puedes pegar tú una captura en la caja.
+
+  ![Señalando en una captura del programa lo que hay que cambiar](docs/capturas/manual-capturar.png)
+
 - **Explícamelo** cuenta en lenguaje llano qué ha cambiado y qué conviene que mires. Con la comprobación encendida sale solo.
 - **Dar por bueno** quita la tarjeta y las marcas. **Restaurar el proyecto a este punto** vuelve atrás.
 
@@ -721,87 +775,90 @@ En **Ajustes → Modelos de IA → Este proyecto** se cambian las órdenes de co
 
 La comprobación espera a que la ventana de Cid esté a la vista.
 
+### Los cambios del agente en el editor
+
+Lo que el agente cambia en un fichero queda marcado, con una barra abajo del texto: **Conservar** quita la marca, **Deshacer** devuelve lo de antes, **Ver lo de antes** lo enseña y las flechas van de uno a otro. «Conservar todo» y «Deshacer todo» son para el fichero entero, y «Otro fichero» lleva al siguiente que ha cambiado.
+
+![Un cambio del agente marcado en el editor, con lo de antes a la vista](docs/capturas/manual-marcas-ia.png)
+
+Para verlos todos juntos, en la barra de abajo, al lado del botón del agente, salen las líneas que lleva añadidas y quitadas (**+12 −3**), también mientras trabaja. Al pulsarlas se abre una pestaña con los ficheros cambiados a la izquierda y, del elegido, lo que ha cambiado.
+
+![Todos los cambios del agente en una pestaña](docs/capturas/manual-cambios-agente.png)
+
+### Volver atrás
+
+Debajo de cada mensaje tuyo:
+
+- **Deshacer los cambios desde aquí** devuelve los ficheros que ha cambiado el agente con sus herramientas.
+- **Restaurar el proyecto a este punto** devuelve el proyecto entero a como estaba al mandar el mensaje, también lo que hayan cambiado sus órdenes **y lo que hayas cambiado tú**. Antes enseña la lista de ficheros, y después se puede volver a como estaba. Hace falta que la carpeta esté en git. No entran los ficheros ignorados ni los nuevos de más de 10 MB.
+
 ### Empezar desde una idea
 
-En una carpeta vacía, o con **Cid → Proyecto nuevo con IA…**, elige el lenguaje (o que lo elija el agente) y escribe qué programa quieres. Te propone un plan; al aprobarlo, lo crea con una prueba y lo deja compilando. La casilla «Comprobar cada turno y guardar cada avance en git» viene marcada: crea el repositorio y enciende las dos cosas en esa carpeta.
+En una carpeta vacía, o con **Cid → Proyecto nuevo con IA…**, elige el lenguaje (o que lo elija el agente) y escribe qué programa quieres. Te propone un plan, que se abre en su propia pestaña; al aprobarlo, lo crea con una prueba y lo deja compilando. La casilla «Comprobar cada turno y guardar cada avance en git» viene marcada: crea el repositorio y enciende las dos cosas en esa carpeta.
+
+![Una idea escrita en una carpeta vacía y el programa ya creado y comprobado](docs/capturas/manual-idea.png)
+
+![El plan que propone el agente, para aprobarlo o pedir cambios](docs/capturas/manual-plan.png)
 
 ### Lo que tiene que recordar
 
-Cuando un mensaje tuyo suena a regla («no uses boost», «a partir de ahora, comentarios en español»), Cid ofrece apuntarla en `CLAUDE.md` (con Claude) o en `AGENTS.md` (con los demás), que el agente lee en cada conversación. Puedes cambiarla antes de guardarla. `/recuerda …` la apunta directamente.
+Cuando le corriges algo en mitad de una conversación y suena a regla («no uses boost», «a partir de ahora, comentarios en español»), Cid ofrece apuntarla en `CLAUDE.md` (con Claude) o en `AGENTS.md` (con los demás), que el agente lee en cada conversación. Puedes cambiarla antes de guardarla. `/recuerda …` la apunta directamente.
+
+![Cid ofrece apuntar una preferencia en CLAUDE.md](docs/capturas/manual-memoria.png)
 
 ### Editar aquí con IA
 
 Elige código (o deja el cursor en una línea), pulsa **Ctrl+I** y escribe qué quieres. El cambio sale debajo, con lo que quita en rojo y lo que pone en verde: **Intro** lo aplica y **Esc** lo deja. También puedes pedir otra cosa sobre lo propuesto. No pasa por la conversación y Ctrl+Z lo deshace.
 
-### Los cambios del agente en el editor
-
-Lo que el agente cambia en un fichero queda marcado, con una barra abajo del texto: **Conservar** quita la marca, **Deshacer** devuelve lo de antes, y las flechas van de uno a otro. «Conservar todo» y «Deshacer todo» son para el fichero entero.
-
-Para volver más atrás, debajo de cada mensaje tuyo:
-
-- **Deshacer los cambios desde aquí** devuelve los ficheros que ha cambiado el agente con sus herramientas.
-- **Restaurar el proyecto a este punto** devuelve el proyecto entero a como estaba al mandar el mensaje, también lo que hayan cambiado sus órdenes **y lo que hayas cambiado tú**. Antes enseña la lista de ficheros, y después se puede volver a como estaba. Hace falta que la carpeta esté en git. No entran los ficheros ignorados ni los nuevos de más de 10 MB.
+![Un cambio propuesto debajo de lo elegido, sin aplicar todavía](docs/capturas/manual-ctrl-i.png)
 
 ### Botones de IA
 
 - **Mensaje del commit**: la chispa de la derecha del campo, en el panel de Git.
 - **Revisar con IA**, en el mismo panel: mira lo que va en el commit y deja notas en sus líneas. Cada una se aplica, se lleva al agente o se descarta.
+
+  ![Una nota de la revisión en la línea del fallo, con el arreglo propuesto](docs/capturas/manual-revision-ia.png)
+
 - **Arreglar con IA**: en la Salida de una tarea que falla, y en el panel de Pruebas al pasar el ratón por una que falla.
 - **Terminal**: el botón derecho explica o arregla lo elegido (o lo último que se ve).
 - **Conflictos**: «Juntarlos con IA», en la ventana de fusionar.
 
-Los usa el agente que tengas elegido y cuentan como uso de tu cuenta. Con Claude, el modelo se cambia en **Ajustes → Modelos de IA → Preguntas sueltas**.
-
-### Las órdenes que pide el agente
-
-Las que solo miran cosas del proyecto (`ls`, `grep`, `git status`…) se permiten solas; se quita en **Ajustes → Modelos de IA → Órdenes que solo miran**. En las demás, Cid avisa si borran, piden permisos de administrador o suben cambios, y **¿Qué hace?** lo explica. Que no haya aviso no quiere decir que la orden sea segura.
+Los usa el agente que tengas elegido y cuentan como uso de tu cuenta. Con Claude, el modelo se cambia en **Ajustes → Modelos de IA → Preguntas sueltas**. Las [sugerencias al escribir](#sugerencias-de-la-ia) están en el capítulo del editor.
 
 ### El mapa de los agentes
 
 El botón del mapa, en la cabecera del panel (a la izquierda de «+»), cambia la conversación por el **mapa de los agentes**; la caja de escribir sigue abajo.
 
-- **Agentes**: Claude y los subagentes que lanza para buscar, planear o hacer partes de la tarea, en árbol. Cada uno con lo que le encargaron (o lo que hace en ese momento), el tiempo que lleva y cuántos ficheros ha tocado. El punto late mientras trabaja, queda lleno al acabar y en rojo si falla.
+![El mapa: los agentes en árbol y los ficheros que ha tocado cada uno](docs/capturas/manual-mapa-agentes.png)
+
+- **Agentes**: el principal y los subagentes que lanza para buscar, planear o hacer partes de la tarea, en árbol. Cada uno con lo que le encargaron (o lo que hace en ese momento), el tiempo que lleva y cuántos ficheros ha tocado. El punto late mientras trabaja, queda lleno al acabar y en rojo si falla.
 - **Ficheros**: los que han leído (punto hueco) o cambiado (punto lleno, en negrita), por carpetas, con el color del agente que los tocó. El que se está leyendo o cambiando ahora se ilumina.
 
 Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic en un fichero lo abre.
 
-### Herramientas del editor para el agente
+### Lo que Cid le presta al agente
 
-Claude, Codex, Copilot y OpenCode pueden pedirle a Cid los **errores** de un fichero, **dónde se usa** o se define un símbolo, **renombrarlo** en todo el proyecto y **pasar las pruebas**. Aciertan más que buscando texto. Renombrar y pasar las pruebas piden permiso. Hace falta el servidor de lenguaje del lenguaje que uses (clangd, rust-analyzer…). Si la ventana de Cid está minimizada o en otro escritorio no contestan, y el agente sigue sin ellas. Se quitan en **Ajustes → Modelos de IA → Herramientas del editor**.
+Claude, Codex, Copilot y OpenCode reciben dos juegos de herramientas de Cid:
 
-### Herramientas de PDF para el agente
+- **Las del editor**: los **errores** de un fichero, **dónde se usa** o se define un símbolo, **renombrarlo** en todo el proyecto, **pasar las pruebas** y **ejecutar el programa y ver su ventana**. Aciertan más que buscando texto. Renombrar, pasar las pruebas y ejecutar piden permiso. Hace falta el servidor de lenguaje del lenguaje que uses (clangd, rust-analyzer…). Si la ventana de Cid está minimizada o en otro escritorio no contestan, y el agente sigue sin ellas. Se quitan en **Ajustes → Modelos de IA → Herramientas del editor**.
+- **Las de PDF**, como servidor MCP (`cid --mcp-pdf`): leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y mover páginas, sacar, partir y juntar, las propiedades, anotar y responder comentarios, rellenar formularios, proteger y los adjuntos. Se quitan en **Ajustes → Modelos de IA → Panel de agentes** («Darle al agente las herramientas de PDF de Cid»).
 
-Claude, Codex, Copilot y OpenCode reciben las herramientas de PDF de Cid como servidor MCP (`cid --mcp-pdf`): leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y mover páginas, sacar, partir y juntar, las propiedades, anotar y responder comentarios, rellenar formularios, proteger y los adjuntos. Se quita en **Ajustes → Modelos de IA → Agente** («Darle al agente las herramientas de PDF de Cid»).
+### Elegir otro agente
 
-### Preguntas del agente
+Pulsando el nombre del agente, arriba del panel, o en **Ajustes → Modelos de IA → Agente**. Hace falta la CLI de cada uno con tu sesión iniciada; si no está en el `PATH`, se indica en **Ajustes → Modelos de IA → Programa**.
 
-Cuando OpenCode u otro agente compatible envía un formulario por ACP, aparece al final de la conversación. Puedes elegir una o varias opciones según la pregunta, escribir tu propia respuesta si se ofrece ese campo y pulsar **Enviar respuestas**. **No contestar** devuelve la pregunta al agente sin respuestas. Los campos obligatorios llevan un asterisco. La disponibilidad de los formularios depende de la CLI del agente.
+| Agente | Programa | Iniciar sesión |
+|---|---|---|
+| **Claude** | `claude` | `/login` en el panel |
+| **GitHub Copilot** | `copilot` | `copilot login` |
+| **OpenCode** | `opencode` | `opencode auth login` |
+| **Codex** (OpenAI) | `codex` | `codex login` |
 
-Claude y Codex también admiten respuestas escritas en sus preguntas. Pulsa una opción o escribe el texto y pulsa **Responder**. Cid espera a que hayas contestado todas las preguntas del grupo antes de enviarlas.
+El panel es el mismo con todos: la respuesta llega mientras la escribe, se ven las órdenes y los ficheros que toca, pide permiso con los mismos botones y tiene los mismos modos, lista de tareas, contexto usado, historial y «Deshacer los cambios desde aquí». Solo trabaja una IA a la vez: al elegir otro agente se para el que hubiera, y las sugerencias al escribir pasan a darlas él.
 
-### GitHub Copilot
-
-Pulsando el nombre del agente, arriba del panel, se elige **GitHub Copilot** en lugar de Claude (también en **Ajustes → Modelos de IA → Agente**). Hace falta la CLI de Copilot (`copilot`), con tu sesión iniciada (`copilot login`).
-
-El panel es el mismo:
-- la respuesta llega mientras la escribe;
-- se ven las órdenes y los ficheros que toca;
-- pide permiso con los mismos botones y usa los mismos modos (Preguntar, Editar solo, Plan o Todo);
-- tiene lista de tareas, contexto usado, historial de conversaciones y «Deshacer desde aquí».
-
-Solo trabaja una IA a la vez: al elegir Copilot se para Claude, y las sugerencias al escribir pasan a darlas Copilot (y al revés).
-
-### OpenCode y Codex
-
-En la misma lista están **OpenCode** y **Codex** (la CLI de OpenAI), con el mismo panel: respuesta en directo, órdenes y ficheros que tocan, permisos, modos, modelo, esfuerzo, lista de tareas, historial y «Deshacer desde aquí». Hace falta su CLI (`opencode` o `codex`) con tu sesión iniciada (`opencode auth login`, `codex login`); si no está en el `PATH`, se indica en **Ajustes → Modelos de IA → Programa**.
-
-- **Codex** pide permiso antes de cada orden y de cada cambio (con «Preguntar siempre»), o solo para las órdenes (con «Puede editar»).
-- **OpenCode** usa `permission` en `opencode.json` para decidir cuándo pedir permiso. Las preguntas para aclarar la tarea se contestan en el panel incluso si has activado los permisos automáticos.
-- Con ellos no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
-
-En **OpenCode**, el botón del modelo (arriba del panel) o **Ajustes → Modelos de IA → Modelo** enseña todos los modelos de tu cuenta, también los del plan, desde antes incluso de empezar la conversación; al cambiarlo con la sesión abierta se aplica en el momento.
-
-Las **sugerencias de la IA** al escribir código están en el [capítulo del editor](#sugerencias-de-la-ia).
+- **Codex** pide permiso antes de cada orden y de cada cambio (con «Preguntar»), o solo para las órdenes (con «Editar solo»).
+- **OpenCode** usa `permission` en `opencode.json` para decidir cuándo pedir permiso. Las preguntas para aclarar la tarea se contestan en el panel incluso si has activado los permisos automáticos. El botón del modelo, arriba del panel, enseña todos los de tu cuenta, también los del plan, desde antes de empezar la conversación; al cambiarlo con la sesión abierta se aplica en el momento.
+- Con OpenCode y Codex no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
 
 ---
 
@@ -809,9 +866,13 @@ Las **sugerencias de la IA** al escribir código están en el [capítulo del edi
 
 **Cid → Ajustes** (Ctrl+,). Las páginas van arriba; algunas tienen secciones a la izquierda.
 
-**Apariencia**: el tema (más de 40, claros y oscuros, también los de Omarchy), los colores de las pestañas, las tipografías y su tamaño, el idioma, los botones de la ventana y de las barras.
+**Apariencia**: el tema (56 de serie, claros y oscuros, y los de Omarchy que tengas instalados), los colores de las pestañas, las tipografías y su tamaño, el idioma, y la ventana y sus barras.
 
 ![Ajustes → Apariencia](docs/capturas/manual-ajustes-apariencia.png)
+
+En **Apariencia → Ventana y barras** eliges los botones de la ventana (estilo y lado), si los de arriba llevan icono, texto o las dos cosas, y en qué lado va el menú de Cid. Para cambiar de sitio un botón de las barras, arrástralo ahí mismo.
+
+![Los botones de la ventana y el orden de los de las barras](docs/capturas/manual-ajustes-barras.png)
 
 En **Apariencia → Editor** se encienden y apagan las ayudas que se ven en el editor: el minimapa, las guías de sangría, la cabecera fija, los colores de los paréntesis, las referencias…
 
@@ -821,7 +882,11 @@ En **Apariencia → Editor** se encienden y apagan las ayudas que se ven en el e
 
 ![Ajustes del editor](docs/capturas/manual-ajustes-editor.png)
 
-**Modelos de IA**: el modelo de Claude, sus permisos y otros agentes. **Sesiones remotas**: las conexiones SSH.
+**Modelos de IA**: qué agente usas, su modelo y sus permisos, y cada cosa que hace Cid con él: los avisos, las marcas en el editor, los puntos de control, el resumen y la comprobación de cada turno, las sugerencias al escribir… Todo se puede apagar por separado. Lo de **Este proyecto** vale solo para la carpeta abierta.
+
+![Ajustes → Modelos de IA](docs/capturas/manual-ajustes-ia.png)
+
+**Sesiones remotas**: las conexiones SSH.
 
 ### Buscar en Ajustes
 
@@ -837,7 +902,7 @@ Si no sabes en qué página está algo, escríbelo en **Buscar en Ajustes**. Un 
 
 ![La página de atajos de teclado](docs/capturas/manual-atajos.png)
 
-Los más útiles:
+Los más útiles. **Ficheros y ventana**:
 
 | Qué | Atajo |
 |---|---|
@@ -847,21 +912,50 @@ Los más útiles:
 | Guardar / guardar como | Ctrl+S / Ctrl+Shift+S |
 | Cerrar la pestaña | Ctrl+W |
 | Pestaña siguiente / anterior | Ctrl+AvPág / Ctrl+RePág |
+| Explorador / git / navegar / pestañas | Ctrl+Shift+E / G / N / T |
+| Barra lateral / terminal | Ctrl+B / Ctrl+J |
+| Vista previa / vista partida | Ctrl+Shift+V / Ctrl+\ |
+| Ventana nueva / pantalla completa | Ctrl+Alt+N / F11 |
+| Ajustes / salir | Ctrl+, / Ctrl+Q |
+
+**Escribir y moverse**:
+
+| Qué | Atajo |
+|---|---|
 | Buscar / reemplazar | Ctrl+F / Ctrl+H |
+| Lo encontrado: siguiente / anterior | F3 / Shift+F3 |
 | Buscar en el proyecto | Ctrl+Shift+F |
 | Ir a la línea | Ctrl+G |
+| Otro cursor | Alt+clic, Ctrl+Alt+↑ / ↓ |
+| Comentar o descomentar | Ctrl+/ |
+| Duplicar la línea / borrarla / moverla | Ctrl+D / Ctrl+Shift+K / Alt+↑ ↓ |
+| Dar formato al documento | Ctrl+Shift+I |
+| Abrir las sugerencias / aceptar una | Ctrl+Espacio / Tab |
 | Pegar del historial | Ctrl+Alt+V |
+| Ajustar las líneas largas | Alt+Z |
+
+**Entender, ejecutar y depurar**:
+
+| Qué | Atajo |
+|---|---|
 | Ir a la definición / verla aquí | F12 / Alt+F12 |
 | Buscar sus usos / renombrar | Shift+F12 / F2 |
-| Terminal | Ctrl+J |
-| Barra lateral | Ctrl+B |
-| Vista previa | Ctrl+Shift+V |
-| Vista partida | Ctrl+\ |
-| Ajustar las líneas largas | Alt+Z |
-| Pantalla completa | F11 |
+| Arreglos y cambios posibles | Ctrl+. |
 | Compilar y ejecutar / depurar | Ctrl+F5 / Ctrl+Shift+F5 |
-| Ajustes | Ctrl+, |
-| Salir | Ctrl+Q |
+| Repetir la última tarea | F5 |
+| Punto de parada | F9 |
+
+**El agente de IA**:
+
+| Qué | Atajo |
+|---|---|
+| Abrir su panel | Ctrl+Shift+A |
+| Editar aquí con IA | Ctrl+I |
+| Añadir lo elegido a la conversación | Alt+K |
+| Cambiar de permisos (en su caja) | Shift+Tab |
+| Aceptar una sugerencia o el mensaje siguiente | Tab |
+| Parar lo que está haciendo (en su caja) | Esc |
+| Sugerencias de la IA al escribir, sí o no | Ctrl+Alt+I |
 
 ---
 

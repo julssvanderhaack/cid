@@ -1433,7 +1433,9 @@ impl PdfView {
         let band = (view_h * 0.2).max(60.0);
         let over = |y: f32| if y < 0.0 { y } else if y > max_scroll { y - max_scroll } else { 0.0 };
         let (o_new, o_old) = (over(self.scroll), over(scroll_before));
-        let touching = self.scroll_touch && now - self.scroll_t < 0.25;
+        // Los dedos quietos no avisan: se espera a que se levanten (y, por si
+        // eso no llegara, un segundo).
+        let touching = self.scroll_touch && now - self.scroll_t < 1.0;
         let edge = |o: f32| if o < 0.0 { o } else { max_scroll + o };
         if o_new != 0.0 && (touching || self.scroll_coast) {
             let prev = if o_old * o_new > 0.0 { o_old } else { 0.0 };
@@ -2678,6 +2680,15 @@ mod tests {
         }
         let band = 600.0 * 0.2;
         assert!(v.scroll < -10.0 && v.scroll > -band, "{}", v.scroll);
+        // ...se queda así con los dedos quietos...
+        for _ in 0..10 {
+            frame(&mut v, vec![]);
+        }
+        let held = v.scroll;
+        for _ in 0..30 {
+            frame(&mut v, vec![]);
+        }
+        assert!((v.scroll - held).abs() < 0.5, "{held} → {}", v.scroll);
         // ...y al soltar vuelve a su sitio.
         frame(&mut v, vec![wheel(0.0, TouchPhase::End)]);
         for _ in 0..90 {

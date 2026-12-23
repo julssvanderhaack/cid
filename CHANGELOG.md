@@ -51,6 +51,7 @@ Todo se apaga en Ajustes → Modelos de IA.
 - **Ctrl+F5 en un proyecto de C o C++ de varios ficheros** ya enlaza: se compilan también los de las cabeceras del proyecto que incluye el que ejecutas, y los de las que incluyan esas.
 - Las flechas, los vistos y las rayas (`←`, `→`, `✓`, `└─`) salían como un cuadro vacío en los menús y en lo que escribe el agente.
 - La terminal se quedaba en blanco mientras había un menú o un cuadro abierto.
+- **Al llegar al final con dos dedos** en la conversación del agente y en las demás listas que ceden, el tope se estira mientras empujas; antes se quedaba clavado y daba un salto al soltar. Si llega más texto durante el rebote, la conversación sigue en el final. En los PDF, el borde aguanta estirado hasta que levantas los dedos.
 - En «Salida» ya no sale en rojo una línea como «5 passed; 0 failed», ni en naranja «0 warnings».
 - Los botones del panel de Pruebas se cortaban con la barra lateral estrecha: ahora bajan a otra fila.
 - Con clangd, las listas de C ya no llevan al final de la línea cosas como «: [0]=».

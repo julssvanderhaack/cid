@@ -339,6 +339,8 @@ pub struct AgentState {
     pub keys: bool,
     /// A dónde llevar la conversación (se arrastra eligiendo fuera de la vista).
     scroll_to: Option<f32>,
+    /// La conversación está en el final, y ahí sigue aunque llegue más.
+    at_end: crate::momentum::AtEnd,
     /// Los agentes de `agentes.json` (leídos al abrir el panel o elegir
     /// agente) y, si algo no se entiende, el porqué.
     pub defs: Vec<crate::agents::AgentDef>,
@@ -3313,7 +3315,7 @@ impl App {
         let copied = self.agent.copied.filter(|c| c.1.elapsed() < Duration::from_millis(1500)).map(|c| c.0);
         let mut area = egui::ScrollArea::vertical().id_salt("agent-scroll").stick_to_bottom(true).auto_shrink([false, false]);
         if let Some(y) = self.agent.scroll_to.take() {
-            area = area.vertical_scroll_offset(y);
+            area = crate::momentum::place(&mut child, area, y);
         }
         let shown = area.show(&mut child, |ui| {
             ui.set_width(list.width() - 16.0);
@@ -3774,6 +3776,10 @@ impl App {
         let hot = !modal && ui.rect_contains_pointer(area) && !mouse.is_some_and(|m| ask_rect.is_some_and(|r| r.contains(m)) || pin_rect.is_some_and(|r| r.contains(m)));
         let out = self.agent.sel.interact(ui, area, hot, &pieces);
         let hot = crate::links::take_hot(ui.ctx());
+        if let Some(y) = self.agent.at_end.follow(shown.state.unclamped_offset().y, shown.content_size.y - shown.inner_rect.height()) {
+            self.agent.scroll_to = Some(y);
+            ui.ctx().request_repaint();
+        }
         if out.scroll != 0.0 {
             self.agent.scroll_to = Some((shown.state.clamped_offset().y + out.scroll).max(0.0));
         }

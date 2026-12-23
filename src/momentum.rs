@@ -4,6 +4,10 @@
 //! se le dan a egui desplazamientos «de inercia» cada vez más pequeños, así
 //! vale para cualquier vista sin tocarla. Un clic, una tecla o volver a
 //! tocar el touchpad la paran.
+//!
+//! También dice a egui que son dos dedos los que desplazan (fuera del Mac no
+//! lo sabe): así el final de una lista cede mientras se empuja, y no de golpe
+//! al soltar.
 
 use egui::{Event, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, TouchPhase, Vec2};
 
@@ -29,7 +33,11 @@ impl Momentum {
         let now = raw.time.unwrap_or(0.0);
         let mut fingers = Vec2::ZERO;
         let mut lifted = false;
-        for ev in &raw.events {
+        for ev in &mut raw.events {
+            // Por puntos y sin decir de dónde: los dedos (la rueda va por líneas).
+            if let Event::MouseWheel { unit: MouseWheelUnit::Point, source: source @ MouseWheelSource::Unknown, .. } = ev {
+                *source = MouseWheelSource::Trackpad;
+            }
             match ev {
                 Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, source, modifiers } if *source != MouseWheelSource::Momentum && !modifiers.ctrl && !modifiers.command => {
                     if *phase == TouchPhase::End {
@@ -77,6 +85,35 @@ impl Momentum {
         }
         self.coasting
     }
+}
+
+/// Una lista que sigue en el final cuando le llega más por debajo. egui ya lo
+/// hace (`stick_to_bottom`), pero la suelta si crece justo mientras se la
+/// estira o rebota, y se quedaba a medio camino.
+#[derive(Default)]
+pub struct AtEnd {
+    on: bool,
+    max: f32,
+}
+
+impl AtEnd {
+    /// Tras dibujarla: dónde está y cuál es su final. Si estaba en el final y
+    /// se le ha alejado, a dónde llevarla la próxima vez.
+    pub fn follow(&mut self, offset: f32, max: f32) -> Option<f32> {
+        let max = max.max(0.0);
+        // Si es uno quien ha subido, queda por encima de donde acababa.
+        let left = self.on && offset >= self.max - 0.5 && offset < max - 0.5;
+        self.on = left || offset >= max - 0.5;
+        self.max = max;
+        left.then_some(max)
+    }
+}
+
+/// Pone una lista en `y`, y la deja quieta: sin esto, la velocidad que trae
+/// egui de un rebote a medias se la volvía a llevar.
+pub fn place(ui: &mut egui::Ui, area: egui::ScrollArea, y: f32) -> egui::ScrollArea {
+    ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
+    area.vertical_scroll_offset(y)
 }
 
 #[cfg(test)]
@@ -142,5 +179,142 @@ mod tests {
             step(&mut m, &mut t, vec![wheel(-20.0, TouchPhase::Move, MouseWheelSource::Trackpad)]);
         }
         assert!(!step(&mut m, &mut t, vec![wheel(0.0, TouchPhase::End, MouseWheelSource::Trackpad)]).0);
+    }
+
+    /// Una lista que se queda en el final (como la conversación del agente),
+    /// con los eventos tal como llegan en Wayland: sin decir de dónde salen.
+    struct List {
+        ctx: egui::Context,
+        m: Momentum,
+        t: f64,
+        height: f32,
+        end: AtEnd,
+        to: Option<f32>,
+        /// Cuánto se ha pasado del final (negativo: le falta para llegar).
+        past: f32,
+    }
+
+    impl List {
+        fn new() -> Self {
+            let mut l = Self { ctx: egui::Context::default(), m: Momentum::default(), t: 0.0, height: 3000.0, end: AtEnd::default(), to: None, past: 0.0 };
+            for _ in 0..5 {
+                l.frame(vec![Event::PointerMoved(egui::pos2(100.0, 100.0))]);
+            }
+            l
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> f32 {
+            self.t += 1.0 / 60.0;
+            let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 600.0));
+            let mut raw = RawInput { screen_rect: Some(rect), time: Some(self.t), events, ..Default::default() };
+            self.m.hook(&mut raw, |_| false);
+            let (h, mut past) = (self.height, 0.0);
+            let (end, to) = (&mut self.end, &mut self.to);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                let mut area = egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]);
+                if let Some(y) = to.take() {
+                    area = place(ui, area, y);
+                }
+                let shown = area.show(ui, |ui| {
+                    ui.allocate_space(egui::vec2(100.0, h));
+                });
+                let (at, max) = (shown.state.unclamped_offset().y, shown.content_size.y - shown.inner_rect.height());
+                past = at - max;
+                *to = end.follow(at, max);
+            });
+            out.textures_delta.clear();
+            self.past = past;
+            past
+        }
+
+        fn fingers(&mut self, dy: f32, phase: TouchPhase) -> f32 {
+            self.frame(vec![wheel(dy, phase, MouseWheelSource::Unknown)])
+        }
+    }
+
+    #[test]
+    fn el_final_cede_con_los_dedos_puestos() {
+        let mut l = List::new();
+        assert_eq!(l.past, 0.0);
+        // Empujar contra el final: se estira ya, sin soltar, y cada vez más.
+        l.fingers(0.0, TouchPhase::Start);
+        let mut prev = 0.0;
+        for _ in 0..12 {
+            let p = l.fingers(-20.0, TouchPhase::Move);
+            assert!(p > prev, "{prev} → {p}");
+            prev = p;
+        }
+        assert!(prev > 20.0, "{prev}");
+        // Con los dedos quietos se queda estirado.
+        for _ in 0..30 {
+            l.frame(vec![]);
+        }
+        assert!((l.past - prev).abs() < 0.5, "{prev} → {}", l.past);
+        // Al soltar vuelve, sin irse más allá, y se queda en el final.
+        l.fingers(0.0, TouchPhase::End);
+        for _ in 0..60 {
+            let p = l.frame(vec![]);
+            assert!(p <= prev + 0.5 && p > -0.5, "{prev} → {p}");
+            prev = p;
+        }
+        assert_eq!(l.past, 0.0);
+    }
+
+    #[test]
+    fn la_inercia_acaba_en_el_final() {
+        let mut l = List::new();
+        // Un poco arriba, y un empujón hacia el final.
+        l.fingers(0.0, TouchPhase::Start);
+        for _ in 0..10 {
+            l.fingers(40.0, TouchPhase::Move);
+        }
+        for _ in 0..8 {
+            l.fingers(-40.0, TouchPhase::Move);
+        }
+        assert!(l.past < -50.0, "{}", l.past);
+        l.fingers(0.0, TouchPhase::End);
+        // Un solo rebote: sale, vuelve y ya no se mueve.
+        let v: Vec<f32> = (0..240).map(|_| l.frame(vec![])).collect();
+        let top = v.iter().copied().fold(f32::MIN, f32::max);
+        let at = v.iter().position(|p| *p == top).unwrap();
+        assert!(top > 1.0 && top < 200.0, "{top}");
+        assert!(v[at..].windows(2).all(|w| w[1] <= w[0] + 0.01), "{v:?}");
+        assert_eq!(l.past, 0.0);
+    }
+
+    #[test]
+    fn sigue_en_el_final_si_crece_al_rebotar() {
+        let mut l = List::new();
+        l.fingers(0.0, TouchPhase::Start);
+        for _ in 0..12 {
+            l.fingers(-30.0, TouchPhase::Move);
+        }
+        l.fingers(0.0, TouchPhase::End);
+        // Llega más texto durante el rebote y la inercia.
+        for i in 0..90 {
+            if i % 6 == 0 {
+                l.height += 60.0;
+            }
+            l.frame(vec![]);
+        }
+        for _ in 0..120 {
+            l.frame(vec![]);
+        }
+        assert_eq!(l.past, 0.0);
+        // Pero si uno sube a leer, se queda donde está.
+        l.fingers(0.0, TouchPhase::Start);
+        for _ in 0..10 {
+            l.fingers(30.0, TouchPhase::Move);
+        }
+        for _ in 0..10 {
+            l.frame(vec![]);
+        }
+        l.fingers(0.0, TouchPhase::End);
+        let up = l.past;
+        l.height += 60.0;
+        for _ in 0..30 {
+            l.frame(vec![]);
+        }
+        assert!(up < -200.0 && (l.past - (up - 60.0)).abs() < 0.5, "{up} → {}", l.past);
     }
 }

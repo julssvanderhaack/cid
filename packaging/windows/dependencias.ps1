@@ -14,8 +14,9 @@ $es = $Idioma -ne 'en'
 function Texto($a, $b) { if ($es) { $a } else { $b } }
 
 # Lo que se acaba de instalar no está en el PATH de este proceso.
+# Sin repetir carpetas: `cmd` no entiende uno de más de 8191 letras.
 function Refrescar {
-    $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) | Where-Object { $_ }) -join ';'
+    $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';'
 }
 function Hay($programa) { [bool](Get-Command $programa -CommandType Application -ErrorAction SilentlyContinue) }
 

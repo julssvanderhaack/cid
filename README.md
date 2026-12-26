@@ -30,8 +30,9 @@ En **Windows** (x86_64), con el instalador de la misma release,
 `cid-0.9.10-windows-x86_64-setup.exe`. No hace falta ser administrador. Te
 pregunta qué más quieres instalar: Git, Tesseract (leer PDF escaneados), OpenSC
 (firmar con el DNIe) y los agentes de IA que uses. Los descarga de su sitio
-oficial, así que hace falta internet; Tesseract y OpenSC sí piden permiso de
-administrador. El instalador no va firmado: si Windows avisa, «Más
+oficial, así que hace falta internet; Tesseract, OpenSC, Copilot, Gemini CLI y
+OpenCode pueden pedir permiso de administrador (los tres últimos, por lo que
+necesitan: PowerShell 7 o Node.js). El instalador no va firmado: si Windows avisa, «Más
 información» → «Ejecutar de todas formas». También está el `.zip`, sin
 instalar nada. Cid se compila y se prueba en GitHub Actions, pero en Windows
 está menos usado que en Linux.

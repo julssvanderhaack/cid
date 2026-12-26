@@ -17,35 +17,49 @@ function Texto($a, $b) { if ($es) { $a } else { $b } }
 function Refrescar {
     $env:Path = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) | Where-Object { $_ }) -join ';'
 }
-function Hay($programa) { [bool](Get-Command $programa -ErrorAction SilentlyContinue) }
+function Hay($programa) { [bool](Get-Command $programa -CommandType Application -ErrorAction SilentlyContinue) }
 
-function Winget($id, $extra = @()) {
+# Los que no se apuntan solos en el PATH del usuario: hace falta para iniciar
+# sesión desde la terminal.
+function Apuntar($carpeta) {
+    $de = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ((Test-Path $carpeta) -and ($de -split ';') -notcontains $carpeta) {
+        [Environment]::SetEnvironmentVariable('Path', ((@($de, $carpeta) | Where-Object { $_ }) -join ';'), 'User')
+    }
+}
+
+# (Con otro nombre que el programa: PowerShell no distingue mayúsculas, y una
+# función `Winget` se llamaría a sí misma.)
+function Con-Winget($id, $extra = @()) {
     if (-not (Hay 'winget')) { throw (Texto 'falta winget: instala «Instalador de aplicación» desde Microsoft Store' 'winget is missing: install "App Installer" from the Microsoft Store') }
-    & winget install --id $id --exact --source winget --silent --accept-package-agreements --accept-source-agreements @extra
+    & winget.exe install --id $id --exact --source winget --silent --accept-package-agreements --accept-source-agreements @extra
     # Ya estaba, y no hay nada más nuevo.
-    if ($LASTEXITCODE -notin 0, -1978335189, -1978335135) { throw "winget: $LASTEXITCODE" }
+    if ($LASTEXITCODE -in 0, -1978335189, -1978335135) { return }
+    # Con esas condiciones no lo hay: como venga.
+    if ($extra) { Con-Winget $id; return }
+    throw "winget: $LASTEXITCODE"
 }
 # En otro PowerShell: algunos acaban con `exit`, y cerrarían este.
 function Oficial($url) {
     & powershell -NoProfile -ExecutionPolicy Bypass -Command "`$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; Invoke-RestMethod '$url' | Invoke-Expression"
     if ($LASTEXITCODE -ne 0) { throw "$url ($LASTEXITCODE)" }
 }
-function Npm($paquete) {
-    if (-not (Hay 'npm')) { Winget 'OpenJS.NodeJS.LTS'; Refrescar }
+function Con-Npm($paquete) {
+    if (-not (Hay 'npm')) { Con-Winget 'OpenJS.NodeJS.LTS'; Refrescar }
     & cmd /c "npm install -g $paquete"
     if ($LASTEXITCODE -ne 0) { throw "npm: $LASTEXITCODE" }
 }
 
 $como = [ordered]@{
-    git         = { Winget 'Git.Git' @('--scope', 'user') }
-    tesseract   = { Winget 'tesseract-ocr.tesseract' }
-    opensc      = { Winget 'OpenSC.OpenSC' }
-    claude      = { Oficial 'https://claude.ai/install.ps1' }
+    git         = { Con-Winget 'Git.Git' @('--scope', 'user') }
+    tesseract   = { Con-Winget 'tesseract-ocr.tesseract' }
+    opensc      = { Con-Winget 'OpenSC.OpenSC' }
+    claude      = { Oficial 'https://claude.ai/install.ps1'; Apuntar "$env:USERPROFILE\.local\bin" }
     codex       = { Oficial 'https://chatgpt.com/codex/install.ps1' }
-    copilot     = { Winget 'GitHub.Copilot' }
-    antigravity = { Oficial 'https://antigravity.google/cli/install.ps1' }
-    gemini      = { Npm '@google/gemini-cli' }
-    opencode    = { Npm '@opencode/cli' }
+    copilot     = { Con-Winget 'GitHub.Copilot' }
+    antigravity = { Oficial 'https://antigravity.google/cli/install.ps1'; Apuntar "$env:LOCALAPPDATA\agy\bin" }
+    gemini      = { Con-Npm '@google/gemini-cli' }
+    opencode    = { Con-Npm '@opencode/cli' }
 }
 
 $pedidos = $Que -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ }

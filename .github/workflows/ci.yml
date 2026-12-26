@@ -116,13 +116,39 @@ jobs:
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT' -Wait
           Start-Sleep 3
           if (Test-Path "$dir\cid.exe") { throw 'no se ha desinstalado' }
-      - name: Los programas y agentes del instalador
-        if: runner.os == 'Windows' && inputs.probar_agentes
-        shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\dependencias.ps1 -Que git,tesseract,opensc,claude,codex,copilot,antigravity,gemini,opencode -Callado
       - uses: actions/upload-artifact@v4
         with:
           name: cid-${{ runner.os }}
           path: |
             dist/*.*z*
             dist/*-setup.exe
+
+  # Lo que descarga el instalador, de verdad: solo a mano (`probar_agentes`),
+  # porque depende de sitios ajenos.
+  agentes:
+    name: programas y agentes del instalador
+    if: ${{ inputs.probar_agentes }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalarlos
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\dependencias.ps1 -Que git,tesseract,opensc,claude,codex,copilot,antigravity,gemini,opencode -Callado
+      # Con el PATH que tendrá quien abra Cid después, no el de aquí.
+      - name: Se encuentran y arrancan
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          $mal = @()
+          foreach ($p in 'git', 'claude', 'codex', 'copilot', 'agy', 'gemini', 'opencode') {
+            $c = Get-Command $p -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $c) { "${p}: no está en el PATH"; $mal += $p; continue }
+            $v = & cmd /c "$p --version" 2>&1 | Select-Object -First 1
+            "${p}: $($c.Source) · $v"
+            if ($LASTEXITCODE) { $mal += $p }
+          }
+          foreach ($f in "$env:ProgramFiles\Tesseract-OCR\tesseract.exe", "$env:ProgramFiles\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll") {
+            if (Test-Path $f) { $f } else { "falta $f"; $mal += $f }
+          }
+          if ($mal) { throw "mal: $($mal -join ', ')" }

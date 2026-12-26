@@ -31,6 +31,7 @@ UninstallDisplayIcon={app}\cid.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+ChangesEnvironment=yes
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -78,7 +79,8 @@ Name: "{autodesktop}\Cid Text Editor"; Filename: "{app}\cid.exe"; Tasks: desktop
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\dependencias.ps1"" -Que ""{code:Elegidos}"" -Idioma {language}{code:Callado}"; StatusMsg: "{cm:Instalando}"; Check: HayElegidos
-Filename: "{app}\cid.exe"; Description: "{cm:LaunchProgram,Cid Text Editor}"; Flags: nowait postinstall skipifsilent
+; Por el Explorador: así ve el PATH con lo que se acaba de instalar.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\cid.exe"""; Description: "{cm:LaunchProgram,Cid Text Editor}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 function Falta(Programa: String): Boolean;

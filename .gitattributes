@@ -1,0 +1,5 @@
+# Van dentro del programa o los lee Bash: con LF también al bajarlos en Windows.
+assets/guia/*.md text eol=lf
+*.sh text eol=lf
+# El instalador y su guion, tal cual (UTF-8 con BOM y CRLF).
+packaging/windows/* -text

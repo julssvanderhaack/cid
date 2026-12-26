@@ -1240,11 +1240,12 @@ mod tests {
     fn el_gcov_de_cada_compilador() {
         let d = std::env::temp_dir().join(format!("cid-gcov-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        for f in ["gcov", "gcov-14", "x86_64-w64-mingw32-gcov", "llvm-cov"] {
+        let llvm = if cfg!(windows) { "llvm-cov.exe" } else { "llvm-cov" };
+        for f in ["gcov", "gcov-14", "x86_64-w64-mingw32-gcov", llvm] {
             std::fs::write(d.join(f), "").unwrap();
         }
         let is = |c: &str| gcov_beside(&d.join(c)).map(|v| v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" "));
-        for (c, g) in [("cc", "gcov"), ("g++", "gcov"), ("gcc-14", "gcov-14"), ("x86_64-w64-mingw32-g++", "x86_64-w64-mingw32-gcov"), ("clang++", "llvm-cov gcov")] {
+        for (c, g) in [("cc", "gcov"), ("g++", "gcov"), ("gcc-14", "gcov-14"), ("x86_64-w64-mingw32-g++", "x86_64-w64-mingw32-gcov"), ("clang++", &format!("{llvm} gcov"))] {
             assert_eq!(is(c).as_deref(), Some(g), "{c}");
         }
         assert_eq!((is("g++-15"), is("tcc-9")), (None, None));

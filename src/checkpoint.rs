@@ -475,7 +475,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cid-foto-a-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::sys::canon(&dir);
         if crate::git::git(&dir, &["init", "-q"]).is_err() {
             return;
         }

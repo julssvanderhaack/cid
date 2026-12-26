@@ -191,7 +191,10 @@ mod tests {
             .unwrap();
             std::fs::write(d.join("src/a.c"), "int main(void) { return 0; }\n").unwrap();
             let t = find("make run", &d).unwrap();
-            assert_eq!((t.program, t.args, t.build.as_deref()), (d.join("bin/juego"), vec!["--demo".to_string()], Some("make")));
+            assert_eq!(
+                (t.program, t.args, t.build.as_deref()),
+                (d.join("bin").join(format!("juego{}", std::env::consts::EXE_SUFFIX)), vec!["--demo".to_string()], Some("make"))
+            );
         }
         if crate::sys::have("cargo") {
             std::fs::write(

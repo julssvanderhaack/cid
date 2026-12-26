@@ -1816,7 +1816,7 @@ mod tests {
         }
         // Si no compila, lo demás ni se mira.
         d.put(&[("src/main.cpp", "int main() { return nada; }\n")]);
-        d.ready(&["No compila o fallan sus pruebas (código 2)", "Se ejecuta [sin mirar]: Antes hay que arreglar lo de arriba", "'nada' was not declared"]);
+        d.ready(&["No compila o fallan sus pruebas (código 2)", "Se ejecuta [sin mirar]: Antes hay que arreglar lo de arriba", "was not declared in this scope"]);
     }
 
     #[cfg(target_os = "linux")]
@@ -1923,7 +1923,7 @@ mod tests {
         d.debug(json!({"action": "pause"}), &["Parado al pedírselo en src/main.cpp:4", "vueltas = "]);
         // No compila.
         d.put(&[("src/main.cpp", "int main() { return nada; }\n")]);
-        d.debug(json!({"action": "start"}), &["ERROR Antes hay que compilarlo, y no compila", "'nada' was not declared"]);
+        d.debug(json!({"action": "start"}), &["ERROR Antes hay que compilarlo, y no compila", "was not declared in this scope"]);
         // Con el usuario depurando, no se le quita.
         d.put(&[("src/main.cpp", "#include <unistd.h>\nint main() { sleep(60); }\n")]);
         assert!(crate::sys::shell("make bin/cuentas").current_dir(&d.dir).output().unwrap().status.success());

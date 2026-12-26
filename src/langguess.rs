@@ -61,10 +61,9 @@ pub fn guess(text: &str) -> Option<&'static str> {
     if first.starts_with("<?xml") {
         return Some("xml");
     }
-    if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')) {
-        if serde_json::from_str::<serde_json::Value>(t).is_ok() {
-            return Some("json");
-        }
+    let wrapped = (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']'));
+    if wrapped && serde_json::from_str::<serde_json::Value>(t).is_ok() {
+        return Some("json");
     }
     let lines: Vec<&str> = t.lines().take(400).collect();
     let mut best: Option<(&'static str, i32)> = None;

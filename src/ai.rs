@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,8 @@ enum Kind {
     Copilot,
     OpenCode,
     Codex,
+    Antigravity,
+    Gemini,
 }
 
 /// A quién se le pregunta: su programa y el modelo («» el suyo).
@@ -37,26 +39,15 @@ pub struct Engine {
     model: String,
 }
 
-/// Una pregunta en marcha. Al soltarla se para la CLI.
-pub struct Job {
-    rx: Receiver<Result<String, String>>,
-    cancel: Arc<AtomicBool>,
-}
+type Answer = Result<String, String>;
 
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-}
+/// Una pregunta en marcha. Al soltarla se para la CLI.
+pub struct Job(crate::job::Job<Answer>);
 
 impl Job {
     /// Lo que ha contestado, si ya ha acabado.
-    pub fn poll(&self) -> Option<Result<String, String>> {
-        match self.rx.try_recv() {
-            Ok(r) => Some(r),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(tr("La IA se ha cerrado sin contestar").into_owned())),
-        }
+    pub fn poll(&self) -> Option<Answer> {
+        Some(self.0.poll()?.unwrap_or_else(|_| Err(tr("La IA se ha cerrado sin contestar").into_owned())))
     }
 }
 
@@ -129,11 +120,21 @@ impl Engine {
             Kind::Copilot => {
                 let id = crate::agent::new_uuid();
                 let mut c = crate::sys::command(&self.cli);
-                c.arg("-p").arg(prompt).args(["--silent", "--stream", "off", "--available-tools", "--no-custom-instructions", "--no-ask-user", "--session-id", &id]);
+                c.arg("-p").arg(prompt).args([
+                    "--silent",
+                    "--stream",
+                    "off",
+                    "--available-tools",
+                    "--no-custom-instructions",
+                    "--no-ask-user",
+                    "--session-id",
+                    &id,
+                ]);
                 if !self.model.is_empty() {
                     c.args(["--model", &self.model]);
                 }
-                left = crate::sys::home().map(|h| std::env::var_os("COPILOT_HOME").map(PathBuf::from).unwrap_or_else(|| h.join(".copilot")).join("session-state").join(&id));
+                left = crate::sys::home()
+                    .map(|h| std::env::var_os("COPILOT_HOME").map(PathBuf::from).unwrap_or_else(|| h.join(".copilot")).join("session-state").join(&id));
                 (c, None)
             }
             Kind::OpenCode => {
@@ -154,16 +155,35 @@ impl Engine {
                 c.arg("-");
                 (c, Some(prompt.to_string()))
             }
+            Kind::Antigravity => {
+                let mut c = crate::sys::command(&self.cli);
+                c.args(["--mode=plan", "--output-format=text"]);
+                if !self.model.is_empty() {
+                    c.arg(format!("--model={}", self.model));
+                }
+                // Pegada a la opción: si empieza por un guion no es otra.
+                c.arg(format!("--print={prompt}"));
+                (c, None)
+            }
+            Kind::Gemini => {
+                // Lee la pregunta de la entrada; la carpeta es de Cid y está vacía.
+                let mut c = crate::sys::command(&self.cli);
+                c.args(["--skip-trust", "--approval-mode", "plan", "--output-format", "text"]);
+                if !self.model.is_empty() {
+                    c.args(["--model", &self.model]);
+                }
+                (c, Some(prompt.to_string()))
+            }
         };
         cmd.current_dir(&dir);
         (cmd, input, left)
     }
 
-    /// Cuánto cabe en la pregunta (en bytes): a Copilot y a OpenCode se les
-    /// da en la orden, que tiene un tope.
+    /// Cuánto cabe en la pregunta (en bytes): a Copilot, a OpenCode y a
+    /// Antigravity se les da en la orden, que tiene un tope.
     pub fn room(&self) -> usize {
         match self.kind {
-            Kind::Claude | Kind::Codex => 200_000,
+            Kind::Claude | Kind::Codex | Kind::Gemini => 200_000,
             _ if cfg!(windows) => 6_000,
             _ => 60_000,
         }
@@ -176,28 +196,20 @@ impl Engine {
 
     /// Lo mismo, preparando la pregunta también en el otro hilo (pide cosas a git…).
     pub fn ask_with(&self, prompt: impl FnOnce() -> Result<String, String> + Send + 'static, ctx: &egui::Context) -> Job {
-        let (tx, rx) = channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (stop, ctx, me) = (cancel.clone(), ctx.clone(), self.clone());
-        std::thread::spawn(move || {
-            let prompt = match prompt() {
-                Ok(p) => p,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return ctx.request_repaint();
-                }
-            };
-            let (cmd, input, left) = me.command(&prompt);
-            let r = run(cmd, input, &stop, TIMEOUT);
-            let _ = tx.send(r.and_then(|t| if t.trim().is_empty() { Err(tr("La IA no ha contestado nada").into_owned()) } else { Ok(t) }));
-            ctx.request_repaint();
+        let me = self.clone();
+        Job(crate::job::Job::start("preguntar a la IA", ctx, move |stop| {
+            let (cmd, input, left) = me.command(&prompt()?);
+            let r = run(cmd, input, stop.flag(), TIMEOUT);
             if let Some(d) = left {
-                // La sesión que deja Copilot (aparte de esperar a que la acabe de escribir).
-                std::thread::sleep(Duration::from_millis(300));
-                let _ = std::fs::remove_dir_all(d);
+                // La sesión que deja Copilot, sin hacer esperar a la respuesta.
+                crate::job::detach("quitar la sesión de Copilot", move || {
+                    // (la acaba de escribir al cerrarse)
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = std::fs::remove_dir_all(d);
+                });
             }
-        });
-        Job { rx, cancel }
+            r.and_then(|t| if t.trim().is_empty() { Err(tr("La IA no ha contestado nada").into_owned()) } else { Ok(t) })
+        }))
     }
 }
 
@@ -214,8 +226,12 @@ impl App {
             (Kind::OpenCode, crate::agent::find_agent_cli(&a.cur, st.opencode_cli.trim()), st.opencode_model.trim())
         } else if a.is_codex() {
             (Kind::Codex, crate::agent::find_agent_cli(&a.cur, st.codex_cli.trim()), st.codex_model.trim())
+        } else if a.is_antigravity() {
+            (Kind::Antigravity, crate::agent::find_agent_cli(&a.cur, st.antigravity_cli.trim()), st.antigravity_model.trim())
+        } else if a.is_gemini() {
+            (Kind::Gemini, crate::agent::find_agent_cli(&a.cur, st.gemini_cli.trim()), st.gemini_model.trim())
         } else {
-            return Err(tr("Este agente no sirve para esto: elige Claude, GitHub Copilot, OpenCode o Codex").into_owned());
+            return Err(tr("Este agente no sirve para esto: elige Claude, GitHub Copilot, OpenCode, Codex o Gemini").into_owned());
         };
         let cli = cli.ok_or_else(|| format!("{} {}", tr("No se encuentra el programa de"), a.name()))?;
         Ok(Engine { kind, cli, model: model.to_string() })
@@ -289,8 +305,7 @@ const WARM_TIMEOUT: Duration = Duration::from_secs(25);
 
 struct WarmAsk {
     prompt: String,
-    cancel: Arc<AtomicBool>,
-    tx: Sender<Result<String, String>>,
+    reply: crate::job::Reply<Answer>,
 }
 
 /// Un Claude abierto para contestar deprisa preguntas sueltas.
@@ -369,7 +384,11 @@ impl Live {
     fn why(&self, or: String) -> String {
         std::thread::sleep(Duration::from_millis(30));
         let e = self.err.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if e.is_empty() { or } else { e }
+        if e.is_empty() {
+            or
+        } else {
+            e
+        }
     }
 }
 
@@ -381,18 +400,16 @@ impl Warm {
         if self.tx.as_ref().is_some_and(|t| t.1 != key) {
             self.tx = None;
         }
-        let (tx, rx) = channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut ask = WarmAsk { prompt, cancel: cancel.clone(), tx };
+        let (job, reply) = crate::job::Job::open("sugerencia de la IA", (), Some(ctx.clone()));
+        let mut ask = WarmAsk { prompt, reply };
         if let Some((t, _)) = &self.tx {
             match t.send(ask) {
-                Ok(()) => return Job { rx, cancel },
+                Ok(()) => return Job(job),
                 // El hilo se había cerrado (un rato sin usarlo).
                 Err(e) => ask = e.0,
             }
         }
         let (t, asks) = channel::<WarmAsk>();
-        let ctx = ctx.clone();
         let (cli, model) = key.clone();
         std::thread::spawn(move || {
             let mut live: Option<Live> = None;
@@ -405,7 +422,7 @@ impl Warm {
                 while let Ok(next) = asks.try_recv() {
                     ask = next;
                 }
-                if ask.cancel.load(Ordering::Relaxed) {
+                if ask.reply.stop.asked() {
                     continue;
                 }
                 if live.as_ref().is_some_and(|l| l.turns >= TURNS) {
@@ -415,8 +432,7 @@ impl Warm {
                     match Live::start(&cli, &model) {
                         Ok(l) => live = Some(l),
                         Err(e) => {
-                            let _ = ask.tx.send(Err(e));
-                            ctx.request_repaint();
+                            ask.reply.send(Err(e));
                             continue;
                         }
                     }
@@ -425,13 +441,12 @@ impl Warm {
                 if r.is_err() {
                     live = None;
                 }
-                let _ = ask.tx.send(r);
-                ctx.request_repaint();
+                ask.reply.send(r);
             }
         });
         let _ = t.send(ask);
         self.tx = Some((t, key));
-        Job { rx, cancel }
+        Job(job)
     }
 
     /// Cierra el proceso (se apagan las sugerencias o se cambia de agente).

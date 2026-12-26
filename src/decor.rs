@@ -43,7 +43,15 @@ pub fn guide_indent(doc: &Doc, line: usize) -> usize {
 
 fn is_header_candidate(text: &str) -> bool {
     let t = text.trim_start();
-    !(t.starts_with('}') || t.starts_with(')') || t.starts_with(']') || t.starts_with('#') || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with("--") || t.starts_with("<!--"))
+    !(t.starts_with('}')
+        || t.starts_with(')')
+        || t.starts_with(']')
+        || t.starts_with('#')
+        || t.starts_with("//")
+        || t.starts_with("/*")
+        || t.starts_with('*')
+        || t.starts_with("--")
+        || t.starts_with("<!--"))
 }
 
 /// `} else {`, `} else if x {`, `} catch (e) {`…: cierra un bloque y abre otro.
@@ -124,7 +132,8 @@ pub fn sticky_header(doc: &Doc, first: usize, limit: usize, line_at: impl Fn(usi
 fn starts_quiet(doc: &Doc, line: usize, text: &str) -> bool {
     use crate::syntax::Class;
     let b = text.len() - text.trim_start().len();
-    if doc.syn.spans(line).is_some_and(|sp| sp.iter().any(|s| (s.start as usize) <= b && b < s.end as usize && matches!(s.cls, Class::String | Class::Comment))) {
+    if doc.syn.spans(line).is_some_and(|sp| sp.iter().any(|s| (s.start as usize) <= b && b < s.end as usize && matches!(s.cls, Class::String | Class::Comment)))
+    {
         return true;
     }
     // Las comillas que cierran una cadena que viene de la línea de antes.
@@ -188,11 +197,17 @@ pub fn find_colors(text: &str) -> Vec<(usize, usize, Color32)> {
         if (c == 'r' || c == 'R') && (i == 0 || !chars[i - 1].is_alphanumeric()) {
             let rest: String = chars[i..chars.len().min(i + 40)].iter().collect();
             let lower = rest.to_lowercase();
-            let head = if lower.starts_with("rgba(") { 5 } else if lower.starts_with("rgb(") { 4 } else { 0 };
+            let head = if lower.starts_with("rgba(") {
+                5
+            } else if lower.starts_with("rgb(") {
+                4
+            } else {
+                0
+            };
             if head > 0 {
                 if let Some(close) = rest.find(')') {
                     let inner = &rest[head..close];
-                    let parts: Vec<&str> = inner.split(|c| c == ',' || c == ' ' || c == '/').map(str::trim).filter(|p| !p.is_empty()).collect();
+                    let parts: Vec<&str> = inner.split([',', ' ', '/']).map(str::trim).filter(|p| !p.is_empty()).collect();
                     let num = |p: &str| -> Option<f32> {
                         if let Some(pc) = p.strip_suffix('%') {
                             pc.parse::<f32>().ok().map(|v| v / 100.0 * 255.0)

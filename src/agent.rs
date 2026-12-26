@@ -12,7 +12,9 @@
 //! otro.
 
 use crate::app::{Action, App};
+use crate::diag::{self, Area, Level, Val};
 use crate::i18n::tr;
+use crate::job::{self, Job};
 use crate::theme::{alpha, mix};
 use crate::widgets::{button, checkbox, text_w, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Ui};
@@ -37,12 +39,20 @@ pub const OPENCODE_ID: &str = "opencode";
 /// Codex (el verde de OpenAI) y su id.
 pub const CODEX: Color32 = Color32::from_rgb(0x10, 0xa3, 0x7f);
 pub const CODEX_ID: &str = "codex";
+/// Gemini, con sus dos CLI: Antigravity (`agy`, la de las cuentas personales
+/// de Google) y Gemini CLI (la de las empresas y las claves de API).
+pub const ANTIGRAVITY: Color32 = Color32::from_rgb(0x2b, 0xb5, 0xc9);
+pub const ANTIGRAVITY_ID: &str = "antigravity";
+pub const GEMINI: Color32 = Color32::from_rgb(0x9b, 0x8a, 0xf5);
+pub const GEMINI_ID: &str = "gemini";
 /// Los agentes de programar con su CLI además de Claude: (id, nombre, lo
 /// que se ve al elegirlo). Sus ids no valen en `agentes.json`.
 pub const CLIS: &[(&str, &str, &str)] = &[
     (COPILOT_ID, "GitHub Copilot", "GitHub Copilot CLI, en la carpeta del proyecto"),
     (OPENCODE_ID, "OpenCode", "OpenCode, en la carpeta del proyecto"),
     (CODEX_ID, "Codex", "Codex CLI de OpenAI, en la carpeta del proyecto"),
+    (ANTIGRAVITY_ID, "Antigravity", "Gemini, con tu cuenta de Google"),
+    (GEMINI_ID, "Gemini CLI", "Gemini, de empresa o con clave de API"),
 ];
 
 mod acp;
@@ -271,14 +281,6 @@ enum Proto {
     Codex,
 }
 
-/// Una pregunta aparte (`/btw`): se contesta con una copia de la
-/// conversación, sin herramientas y sin tocar la de verdad.
-pub struct Btw {
-    pub q: String,
-    pub answer: Option<Result<String, String>>,
-    rx: Option<Receiver<Result<String, String>>>,
-}
-
 #[derive(Default)]
 pub struct AgentState {
     pub open: bool,
@@ -291,14 +293,15 @@ pub struct AgentState {
     /// La CLI los mete en el turno en cuanto puede y los devuelve
     /// (`isReplay`); entonces pasan a la conversación.
     pub queued: Vec<(String, String)>,
-    pub btw: Option<Btw>,
+    /// El chat paralelo (`/btw`), ver `sidechat.rs`.
+    pub side: crate::sidechat::SideChat,
     pub history_view: bool,
     /// El mapa de los agentes y si se ve en lugar de la conversación.
     pub map: crate::agentmap::AgentMap,
     pub map_view: bool,
     /// Una conversación que se está leyendo del disco (las largas ocupan
     /// decenas de MB: leída aquí mismo, la ventana se quedaba congelada).
-    loading: Option<(String, Receiver<(Vec<Msg>, Vec<Change>, Vec<Todo>)>)>,
+    loading: Option<Job<(Vec<Msg>, Vec<Change>, Vec<Todo>), String>>,
     /// Las peticiones de permiso que esperan a que se conteste la de ahora.
     ask_queue: std::collections::VecDeque<Ask>,
     pub msgs: Vec<Msg>,
@@ -308,10 +311,14 @@ pub struct AgentState {
     rx: Option<Receiver<Ev>>,
     proc: Option<Proc>,
     pub ask: Option<Ask>,
+    /// En este turno ya ha usado algo que puede cambiar ficheros, y las órdenes
+    /// que ha lanzado y están por mirar.
+    pub acted: bool,
+    pub ran: Vec<String>,
     turn_done: bool,
     got_delta: bool,
     pub history: Vec<Conv>,
-    history_rx: Option<Receiver<Vec<Conv>>>,
+    history_rx: Option<Job<Vec<Conv>>>,
     pub limits: HashMap<String, Limit>,
     pub usage: Option<crate::usage::Panel>,
     pub models: Vec<(String, String, String)>,
@@ -331,7 +338,7 @@ pub struct AgentState {
     input_h: f32,
     /// Las respuestas ya leídas como Markdown: (mensaje, largo del texto, bloques).
     md: Vec<(usize, usize, Vec<crate::preview::Block>)>,
-    pictures: HashMap<String, Option<crate::media::Picture>>,
+    pub(crate) pictures: HashMap<String, Option<crate::media::Picture>>,
     /// Lo elegido con el ratón en la conversación.
     pub sel: crate::viewsel::TextSel,
     /// Se ha pulsado en la conversación: Ctrl+C y Ctrl+A son suyos hasta
@@ -369,6 +376,10 @@ pub struct AgentState {
     pub undo_ask: Option<usize>,
     /// La pestaña con el último plan de Claude.
     pub plan_doc: Option<u64>,
+    /// El plan que ha propuesto (con el id de la herramienta), y el aprobado,
+    /// hasta que se guarda (ver `plan.rs`).
+    plan_use: Option<(String, String)>,
+    approved: Option<String>,
     /// Lo que hay que contarle a Claude con el próximo mensaje.
     pub note_next: Option<String>,
     /// El mensaje que se está mandando no lo ha escrito el usuario (ver `turn.rs`).
@@ -409,7 +420,7 @@ pub struct AgentState {
     /// Los ficheros del proyecto, para «@».
     pub(crate) files: Option<Vec<String>>,
     /// «!orden» en marcha: lo que devuelve (orden, salida).
-    pub(crate) shell_rx: Option<Receiver<(String, String)>>,
+    pub(crate) shell_rx: Option<Job<String, String>>,
     /// La última instrucción, fija arriba, se ve entera (se ha pulsado «Mostrar más»).
     pub(crate) pin_open: bool,
     /// Lo último copiado con los botones de la conversación (qué mensaje y
@@ -456,7 +467,7 @@ pub struct AgentState {
 
 /// Un texto de la conversación, como una etiqueta, que se puede elegir con
 /// el ratón: se apunta en `pieces` y se pinta lo elegido de él.
-fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces: &mut Vec<crate::viewsel::Piece>, sel: Option<(crate::viewsel::TPos, crate::viewsel::TPos)>, sel_col: Color32) -> Rect {
+pub(crate) fn sel_label(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, pieces: &mut Vec<crate::viewsel::Piece>, sel: Option<(crate::viewsel::TPos, crate::viewsel::TPos)>, sel_col: Color32) -> Rect {
     let (job, links) = crate::preview::web_job(text, font, color, ui.visuals().hyperlink_color, ui.available_width());
     let galley = ui.painter().layout_job(job);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), if links.is_empty() { egui::Sense::hover() } else { egui::Sense::click() });
@@ -547,14 +558,13 @@ fn project_dir(root: &Path) -> Option<PathBuf> {
     Some(claude::config_dir()?.join("projects").join(enc))
 }
 
-/// «/btw ¿qué es X?» → «¿qué es X?».
+/// «/btw ¿qué es X?» → «¿qué es X?»; «/btw» a secas, vacío.
 fn btw_question(text: &str) -> Option<String> {
     let rest = text.strip_prefix("/btw")?;
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    let q = rest.trim();
-    (!q.is_empty()).then(|| q.to_string())
+    Some(rest.trim().to_string())
 }
 
 /// Un UUID v4 para los mensajes (la CLI los devuelve con ese mismo).
@@ -582,10 +592,12 @@ pub fn find_copilot_cli(setting: &str) -> Option<PathBuf> {
     find_agent_cli("copilot", setting)
 }
 
-/// El programa de un agente (`copilot`, `opencode`, `codex`): el de
+/// El programa de un agente (`copilot`, `opencode`, `codex`…): el de
 /// Ajustes; si no, el del `PATH` o el instalado en la carpeta del usuario
-/// (`~/.local/bin`, `~/.<nombre>/bin`, los de npm).
+/// (`~/.local/bin`, `~/.<nombre>/bin`, los de npm, los de winget).
 pub fn find_agent_cli(name: &str, setting: &str) -> Option<PathBuf> {
+    // Antigravity se llama de otra forma en la terminal.
+    let name = if name == ANTIGRAVITY_ID { "agy" } else { name };
     let s = setting.trim();
     if !s.is_empty() {
         let s = crate::dialogs::expand_home(s);
@@ -603,6 +615,12 @@ pub fn find_agent_cli(name: &str, setting: &str) -> Option<PathBuf> {
         if cfg!(windows) {
             if let Some(a) = std::env::var_os("APPDATA") {
                 places.push(PathBuf::from(a).join("npm").join(&exe));
+            }
+            // Los instaladores cambian el `PATH`, pero no el de un Cid abierto.
+            if let Some(a) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+                places.push(a.join(name).join("bin").join(&exe));
+                places.push(a.join("Programs").join("OpenAI").join("Codex").join("bin").join(&exe));
+                places.push(a.join("Microsoft").join("WinGet").join("Links").join(&exe));
             }
         }
     }
@@ -665,7 +683,7 @@ fn list_history(root: &Path) -> Vec<Conv> {
         let Some(title) = title else { continue };
         out.push(Conv { id: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), title, when });
     }
-    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.sort_by_key(|c| std::cmp::Reverse(c.when));
     out
 }
 
@@ -764,6 +782,9 @@ fn cut_point_in(file: &Path, k: usize, text: &str) -> Option<Option<String>> {
 fn tool_summary(b: &Value) -> String {
     let name = b["name"].as_str().unwrap_or("?");
     let inp = &b["input"];
+    if let Some(line) = own_line(name, inp) {
+        return line;
+    }
     let (key, arg) = ["file_path", "path", "command", "pattern", "url", "query", "description", "notebook_path"]
         .iter()
         .find_map(|k| inp[*k].as_str().map(|v| (*k, v)))
@@ -782,6 +803,13 @@ fn tool_summary(b: &Value) -> String {
     } else {
         format!("{name}  {arg}")
     }
+}
+
+/// Lo mismo, de una herramienta del editor de Cid («Depurar  src/main.c:12»).
+fn own_line(tool: &str, input: &Value) -> Option<String> {
+    let (verb, what) = crate::edmcp::plain(tool, input)?;
+    let what: String = what.lines().next().unwrap_or("").chars().take(120).collect();
+    Some(format!("{verb}  {what}").trim_end().to_string())
 }
 
 /// Días desde 1970 de una fecha civil.
@@ -882,13 +910,21 @@ impl AgentState {
         self.cur == CODEX_ID
     }
 
-    /// Se le habla por el Agent Client Protocol (Copilot u OpenCode).
-    pub fn is_acp(&self) -> bool {
-        self.is_copilot() || self.is_opencode()
+    /// La conversación es con Gemini: por Antigravity o por Gemini CLI.
+    pub fn is_antigravity(&self) -> bool {
+        self.cur == ANTIGRAVITY_ID
     }
 
-    /// Es un agente de programar con su CLI (Claude, Copilot, OpenCode o
-    /// Codex): trabaja en el proyecto y pide permisos. Los de
+    pub fn is_gemini(&self) -> bool {
+        self.cur == GEMINI_ID
+    }
+
+    /// Se le habla por el Agent Client Protocol (todos menos Claude y Codex).
+    pub fn is_acp(&self) -> bool {
+        self.is_copilot() || self.is_opencode() || self.is_antigravity() || self.is_gemini()
+    }
+
+    /// Es un agente de programar con su CLI (Claude o los de `CLIS`): trabaja en el proyecto y pide permisos. Los de
     /// `agentes.json` solo contestan.
     pub fn is_cli(&self) -> bool {
         self.is_claude() || CLIS.iter().any(|c| c.0 == self.cur)
@@ -924,6 +960,8 @@ impl AgentState {
             COPILOT_ID => COPILOT,
             OPENCODE_ID => OPENCODE,
             CODEX_ID => CODEX,
+            ANTIGRAVITY_ID => ANTIGRAVITY,
+            GEMINI_ID => GEMINI,
             _ => self.other().map(|d| d.color).unwrap_or(CLAUDE),
         }
     }
@@ -933,6 +971,8 @@ impl AgentState {
             COPILOT_ID => crate::widgets::Icon::Copilot,
             OPENCODE_ID => crate::widgets::Icon::OpenCode,
             CODEX_ID => crate::widgets::Icon::Codex,
+            ANTIGRAVITY_ID => crate::widgets::Icon::Antigravity,
+            GEMINI_ID => crate::widgets::Icon::Gemini,
             _ if self.other().is_some() => crate::widgets::Icon::DocSearch,
             _ => crate::widgets::Icon::Claude,
         }
@@ -990,6 +1030,9 @@ impl AgentState {
 
     fn answer(&mut self, act: AskAct) {
         let Some(mut ask) = self.ask.take() else { return };
+        if ask.tool == "ExitPlanMode" && matches!(act, AskAct::Allow | AskAct::Always) {
+            self.approved = ask.input["plan"].as_str().map(str::to_string);
+        }
         if self.acp_live() {
             self.acp_answer(ask, act);
             return;
@@ -1137,7 +1180,7 @@ impl AgentState {
         }
     }
 
-    fn handle(&mut self, v: &Value) {
+    pub(crate) fn handle(&mut self, v: &Value) {
         // Copilot y OpenCode hablan otro idioma (ACP), y Codex el suyo.
         match self.proc.as_ref().map(|p| p.proto) {
             Some(Proto::Codex) => return self.handle_codex(v),
@@ -1225,6 +1268,10 @@ impl AgentState {
                         Some("tool_use") => {
                             let summary = tool_summary(b);
                             self.activity = summary.clone();
+                            match (b["name"].as_str().unwrap_or(""), b["input"]["command"].as_str()) {
+                                ("Bash", Some(c)) => self.ran.push(c.to_string()),
+                                (name, _) => self.acted |= !crate::agentsafe::looks(name),
+                            }
                             if b["name"] == "TodoWrite" {
                                 self.todos = parse_todos(&b["input"]);
                                 self.todos_open = true;
@@ -1232,6 +1279,9 @@ impl AgentState {
                                 self.msgs.push(Msg { role: Role::Tool, text: summary, streaming: false });
                             }
                             if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
+                                if name == "ExitPlanMode" {
+                                    self.plan_use = Some((id.to_string(), b["input"]["plan"].as_str().unwrap_or("").to_string()));
+                                }
                                 if crate::review::reviewable(name) {
                                     self.tools.insert(id.to_string(), (name.to_string(), b["input"].clone()));
                                 }
@@ -1264,6 +1314,12 @@ impl AgentState {
                 let info = if v["tool_use_result"].is_object() { &v["tool_use_result"] } else { &v["toolUseResult"] };
                 for b in &results {
                     let Some(id) = b["tool_use_id"].as_str() else { continue };
+                    // El plan, si se aprueba sin que Cid lo haya preguntado.
+                    if let Some((_, plan)) = self.plan_use.take_if(|p| p.0 == id) {
+                        if b["is_error"] != true {
+                            self.approved = Some(info["plan"].as_str().map_or(plan, str::to_string));
+                        }
+                    }
                     let snap = self.snaps.remove(id);
                     let Some((name, input)) = self.tools.remove(id) else { continue };
                     if b["is_error"] == true {
@@ -1413,7 +1469,7 @@ impl Ask {
         } else {
             vec![]
         };
-        let title = tool_summary(&json!({"name": r["display_name"].as_str().unwrap_or(&tool), "input": input}));
+        let title = own_line(&tool, &input).unwrap_or_else(|| tool_summary(&json!({"name": r["display_name"].as_str().unwrap_or(&tool), "input": input})));
         let cmd = matches!(tool.as_str(), "Bash" | "PowerShell").then(|| input["command"].as_str().unwrap_or("").to_string());
         let plain = tool == "Bash" && input["dangerouslyDisableSandbox"] != true;
         Ask { form: None, cmd, plain, id, title, detail: ask_detail(&tool, &input), tool, input, reviewed: false, suggestions: r["permission_suggestions"].clone(), questions }
@@ -1442,11 +1498,38 @@ fn ask_detail(tool: &str, input: &Value) -> String {
         }
         "ExitPlanMode" => cut(s("plan").to_string()),
         "WebFetch" | "WebSearch" | "Read" | "Glob" | "Grep" | "AskUserQuestion" => String::new(),
+        // De las de Cid, solo lo que no cabe en su línea.
+        _ if crate::edmcp::own(tool).is_some() => {
+            let what = crate::edmcp::plain(tool, input).map(|p| p.1).unwrap_or_default();
+            if what.lines().count() > 1 || what.chars().count() > 120 { cut(what) } else { String::new() }
+        }
         _ => match input.as_object() {
             Some(o) if !o.is_empty() => cut(serde_json::to_string_pretty(input).unwrap_or_default()),
             _ => String::new(),
         },
     }
+}
+
+/// Con qué código ha acabado; en negativo, la señal que lo ha matado.
+fn exit_code(s: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&s).map(|n| -n);
+    #[cfg(not(unix))]
+    let signal = None;
+    s.code().or(signal)
+}
+
+/// Por qué se ha quedado a medias, si se ha cerrado él.
+fn closed(who: &str, code: Option<i32>) -> String {
+    let text = match code {
+        // Los avisos de memoria del sistema acaban en esta señal.
+        Some(-9) if cfg!(unix) => format!("El sistema ha cerrado {who} a la fuerza: suele ser por falta de memoria, al compilar algo grande."),
+        Some(n) if cfg!(unix) && n < 0 => format!("{who} se ha cerrado de golpe (señal {}).", -n),
+        Some(0) => format!("{who} se ha cerrado antes de acabar."),
+        Some(n) => format!("{who} se ha cerrado con un error ({n})."),
+        None => format!("{who} se ha cerrado sin decir por qué."),
+    };
+    tr(&text).into_owned()
 }
 
 /// Un mensaje de la CLI con el que el turno acaba o que espera respuesta.
@@ -1467,17 +1550,8 @@ impl App {
         }
         // La conversación que se estaba leyendo, si ya está (y sigue siendo
         // la que se ve). Lo que se haya escrito mientras va detrás.
-        let loaded = match &self.agent.loading {
-            Some((id, rx)) => match rx.try_recv() {
-                Ok(r) => Some((id.clone(), Some(r))),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(_) => Some((id.clone(), None)),
-            },
-            None => None,
-        };
-        if let Some((id, r)) = loaded {
-            self.agent.loading = None;
-            if let (Some((mut msgs, ch, todos)), true) = (r, self.agent.session.as_deref() == Some(id.as_str())) {
+        if let Some((id, r)) = job::take(&mut self.agent.loading) {
+            if let (Ok((mut msgs, ch, todos)), true) = (r, self.agent.session.as_deref() == Some(id.as_str())) {
                 let after: Vec<Msg> = self.agent.msgs.drain(..).skip(1).collect();
                 msgs.extend(after);
                 self.agent.msgs = msgs;
@@ -1488,6 +1562,9 @@ impl App {
                 self.points = Default::default();
                 self.agent.todos = todos;
             }
+        }
+        if let Some(plan) = self.agent.approved.take() {
+            self.plan_save(&plan);
         }
         if std::mem::take(&mut self.agent.touched) {
             self.watch.last_check = None;
@@ -1506,17 +1583,9 @@ impl App {
         }
         self.agent_shell_tick();
         let a = &mut self.agent;
-        if let Some(b) = &mut a.btw {
-            if let Some(r) = b.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                b.answer = Some(r);
-                b.rx = None;
-            }
-        }
-        if let Some(rx) = &a.history_rx {
-            if let Ok(h) = rx.try_recv() {
-                a.history = h;
-                a.history_rx = None;
-            }
+        a.side.tick();
+        if let Some((_, Ok(h))) = job::take(&mut a.history_rx) {
+            a.history = h;
         }
         let Some(rx) = a.rx.take() else { return };
         let mut done = None;
@@ -1554,15 +1623,22 @@ impl App {
             }
         } else {
             // La CLI se ha ido (o no llegó a arrancar).
-            a.running = false;
+            let cut = std::mem::take(&mut a.running) && !turn_done;
             a.proc = None;
             a.ask = None;
             for m in &mut a.msgs {
                 m.streaming = false;
             }
             if let Some((code, err)) = done {
-                if code != Some(0) && !err.trim().is_empty() && !a.msgs.iter().rev().take(1).any(|m| m.role == Role::Error) {
-                    a.msgs.push(Msg { role: Role::Error, text: err.trim().lines().last().unwrap_or("").to_string(), streaming: false });
+                let signal = cfg!(unix) && code.is_some_and(|c| c < 0);
+                diag::note(Area::Agent, if code == Some(0) { Level::Info } else { Level::Warn }, "Se ha cerrado el agente", &[(if signal { "señal" } else { "código" }, code.map_or(Val::Is("ninguno"), |c| Val::N(c.unsigned_abs() as u64)))]);
+                let said = a.msgs.last().is_some_and(|m| m.role == Role::Error);
+                let err = err.trim().lines().last().filter(|_| code != Some(0) && !said);
+                a.msgs.extend(err.map(|e| Msg { role: Role::Error, text: e.to_string(), streaming: false }));
+                // Que no se quede parado sin que se sepa por qué.
+                if cut && (signal || (err.is_none() && !said)) {
+                    let text = format!("{} {}", closed(&a.name(), code), tr("La conversación sigue donde estaba: escribe «sigue»."));
+                    a.msgs.push(Msg { role: Role::Error, text, streaming: false });
                 }
             }
             a.req = None;
@@ -1616,18 +1692,16 @@ impl App {
         let root = self.root.clone();
         let other = self.agent.other().map(|d| d.id.clone());
         let cur = self.agent.cur.clone();
-        let (oc_cli, cx_cli) = (self.settings.opencode_cli.clone(), self.settings.codex_cli.clone());
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(match (other, cur.as_str()) {
-                (Some(id), _) => crate::agents::list(&id, &root),
-                (None, COPILOT_ID) => acp::list_history(&root),
-                (None, OPENCODE_ID) => acp::list_opencode_history(&oc_cli, &root),
-                (None, CODEX_ID) => codex::list_history(&cx_cli, &root),
-                _ => list_history(&root),
-            });
-        });
-        self.agent.history_rx = Some(rx);
+        let (oc_cli, cx_cli, ag_cli) = (self.settings.opencode_cli.clone(), self.settings.codex_cli.clone(), self.settings.antigravity_cli.clone());
+        self.agent.history_rx = Some(Job::start("conversaciones", &self.ctx, move |_| match (other, cur.as_str()) {
+            (Some(id), _) => crate::agents::list(&id, &root),
+            (None, COPILOT_ID) => acp::list_history(&root),
+            (None, OPENCODE_ID) => acp::list_acp_history(OPENCODE_ID, &oc_cli, &root),
+            (None, ANTIGRAVITY_ID) => acp::list_acp_history(ANTIGRAVITY_ID, &ag_cli, &root),
+            (None, GEMINI_ID) => acp::list_gemini_history(&root),
+            (None, CODEX_ID) => codex::list_history(&cx_cli, &root),
+            _ => list_history(&root),
+        }));
     }
 
     /// Pasa la barra a otro agente («» Claude): lo que estuviera haciendo se
@@ -1665,6 +1739,7 @@ impl App {
         a.md.clear();
         a.sel.clear();
         a.keys = false;
+        a.side.clear();
         // Lo que contó el agente de antes (sus órdenes «/», su modelo, su contexto).
         a.slash.clear();
         a.comp_cache = None;
@@ -1776,6 +1851,11 @@ impl App {
                 question = format!("{question}\n\nTexto seleccionado en el editor:\n\"\"\"\n{}\n\"\"\"", sel.trim());
                 shown = format!("{shown}\n[{}]", tr("con la selección"));
             }
+            if self.agent.turns.is_empty() {
+                if let Some(g) = crate::guide::context(&self.root) {
+                    question = format!("{question}\n\n{g}");
+                }
+            }
         }
         let a = &mut self.agent;
         a.msgs.push(Msg { role: Role::User, text: shown, streaming: false });
@@ -1808,6 +1888,7 @@ impl App {
             if self.agent.history.is_empty() {
                 self.refresh_history();
             }
+            self.kit_refresh();
         }
     }
 
@@ -1864,6 +1945,7 @@ impl App {
         self.idea_planned();
         let a = &mut self.agent;
         a.map.reset();
+        a.side.clear();
         a.msgs.clear();
         a.changes.clear();
         a.todos.clear();
@@ -1884,6 +1966,7 @@ impl App {
         a.resume_at = None;
         a.history_view = false;
         a.focus_input = true;
+        self.kit_refresh();
     }
 
     pub fn open_conversation(&mut self, id: String) {
@@ -1894,6 +1977,7 @@ impl App {
         self.agent.editing = None;
         self.agent.resume_at = None;
         self.agent.map.reset();
+        self.agent.side.clear();
         let (msgs, turns, cost) = match self.agent.other() {
             Some(d) => {
                 let s = crate::agents::load_conv(&d.id, &id).unwrap_or_default();
@@ -1912,13 +1996,8 @@ impl App {
                 (vec![Msg { role: Role::Info, text: tr("Cargando la conversación…").into_owned(), streaming: false }], vec![], 0.0)
             }
             None => {
-                let (tx, rx) = channel();
-                let (root, sid, ctx) = (self.root.clone(), id.clone(), self.ctx.clone());
-                std::thread::spawn(move || {
-                    let _ = tx.send(load_conversation(&root, &sid));
-                    ctx.request_repaint();
-                });
-                self.agent.loading = Some((id.clone(), rx));
+                let (root, sid) = (self.root.clone(), id.clone());
+                self.agent.loading = Some(Job::keyed("abrir conversación", id.clone(), &self.ctx, move |_| load_conversation(&root, &sid)));
                 self.agent.changes.clear();
                 self.agent.todos.clear();
                 (vec![Msg { role: Role::Info, text: tr("Cargando la conversación…").into_owned(), streaming: false }], vec![], 0.0)
@@ -2164,40 +2243,6 @@ impl App {
         true
     }
 
-    /// Una pregunta aparte: otra CLI con una copia de la conversación (sin
-    /// herramientas, sin guardarse), que contesta mientras la de verdad sigue.
-    fn ask_btw(&mut self, q: String, ctx: &egui::Context) {
-        let Some(cli) = find_cli(self.settings.agent_cli.trim()) else {
-            self.agent.btw = Some(Btw { q, answer: Some(Err(tr("No se encuentra Claude Code").into_owned())), rx: None });
-            return;
-        };
-        let mut cmd = claude::command(&cli);
-        cmd.args(["-p", "--output-format", "json", "--tools", "", "--no-session-persistence"]);
-        if !self.settings.agent_model.is_empty() {
-            cmd.args(["--model", &self.settings.agent_model]);
-        }
-        if let Some(sid) = &self.agent.session {
-            cmd.args(["--resume", sid, "--fork-session"]);
-        }
-        let prompt = format!("[Pregunta aparte, al margen de la tarea: contesta breve, sin herramientas y sin cambiar nada; luego no sigas con la tarea aquí.]\n\n{q}");
-        cmd.arg(prompt).current_dir(&self.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (tx, rx) = channel();
-        let c2 = ctx.clone();
-        std::thread::spawn(move || {
-            let r = match cmd.output() {
-                Ok(out) => match serde_json::from_slice::<Value>(&out.stdout) {
-                    Ok(v) if v["is_error"] != true => Ok(v["result"].as_str().unwrap_or("").trim().to_string()),
-                    Ok(v) => Err(v["result"].as_str().unwrap_or("error").to_string()),
-                    Err(_) => Err(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("error").to_string()),
-                },
-                Err(e) => Err(e.to_string()),
-            };
-            let _ = tx.send(r);
-            c2.request_repaint();
-        });
-        self.agent.btw = Some(Btw { q, answer: None, rx: Some(rx) });
-    }
-
     /// Lanza la CLI, que se queda leyendo mensajes por su entrada.
     fn start_agent(&mut self, key: &Key, ctx: &egui::Context) -> bool {
         let copilot = self.agent.is_copilot();
@@ -2207,6 +2252,8 @@ impl App {
             let e = match cur.as_str() {
                 COPILOT_ID => tr("No se encuentra GitHub Copilot CLI: instálalo («copilot») o indica el programa en Ajustes → Modelos de IA"),
                 OPENCODE_ID => tr("No se encuentra OpenCode: instálalo («opencode») o indica el programa en Ajustes → Modelos de IA"),
+                ANTIGRAVITY_ID => tr("No se encuentra Antigravity: instálalo («agy») o indica el programa en Ajustes → Modelos de IA"),
+                GEMINI_ID => tr("No se encuentra Gemini CLI: instálalo («gemini») o indica el programa en Ajustes → Modelos de IA"),
                 CODEX_ID => tr("No se encuentra Codex: instálalo («codex») o indica el programa en Ajustes → Modelos de IA"),
                 _ => tr("No se encuentra Claude Code: instálalo con el botón de arriba o indica el programa en Ajustes → Modelos de IA"),
             };
@@ -2219,14 +2266,14 @@ impl App {
         // Y lo que sabe el editor (`cid --mcp-editor`).
         self.agent.editor_mcp = None;
         if self.settings.agent_editor_tools {
-            if let (Ok(exe), Some(f)) = (std::env::current_exe(), self.edmcp.file(ctx)) {
+            if let (Ok(exe), Some(f)) = (std::env::current_exe(), self.edmcp.file(self.settings.agent_drive, self.settings.agent_plan, ctx)) {
                 self.agent.editor_mcp = Some((exe.to_string_lossy().into_owned(), f.to_string_lossy().into_owned()));
             }
         }
-        if cur == OPENCODE_ID {
+        if matches!(cur.as_str(), OPENCODE_ID | ANTIGRAVITY_ID | GEMINI_ID) {
             // Por el Agent Client Protocol; el modelo y el esfuerzo se le
             // dicen al abrir la sesión (ver `acp.rs`).
-            cmd.arg("acp");
+            cmd.arg(if cur == GEMINI_ID { "--acp" } else { "acp" });
             return self.spawn_agent(cmd, &cli, key, ctx, Proto::Acp);
         }
         if cur == CODEX_ID {
@@ -2292,7 +2339,8 @@ impl App {
     }
 
     /// Lanza la CLI y lee lo que dice, una línea de JSON por mensaje.
-    fn spawn_agent(&mut self, mut cmd: std::process::Command, cli: &Path, key: &Key, ctx: &egui::Context, proto: Proto) -> bool {
+    fn spawn_agent(&mut self, cmd: std::process::Command, cli: &Path, key: &Key, ctx: &egui::Context, proto: Proto) -> bool {
+        let mut cmd = crate::apart::with(cmd);
         cmd.current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -2355,7 +2403,7 @@ impl App {
                     None => break None,
                 };
                 match st {
-                    Ok(Some(s)) => break s.code(),
+                    Ok(Some(s)) => break exit_code(s),
                     Ok(None) => std::thread::sleep(Duration::from_millis(50)),
                     Err(_) => break None,
                 }
@@ -2405,12 +2453,12 @@ impl App {
     pub fn send_to_agent(&mut self, ctx: &egui::Context) {
         let mut text = self.agent.input.trim().to_string();
         let cli = self.agent.is_cli();
-        // «/btw …»: una pregunta aparte, sin parar ni tocar la conversación (con Claude).
+        // «/btw …»: al chat paralelo, sin parar ni tocar la conversación (con Claude).
         if cli && !self.agent.auto {
             if let Some(q) = btw_question(&text).filter(|_| self.agent.is_claude()) {
                 self.agent.input.clear();
                 self.remember_prompt(&text);
-                self.ask_btw(q, ctx);
+                self.ask_side(q, ctx);
                 return;
             }
             // Las órdenes de Cid («/clear», «/model»…) y «!orden».
@@ -2473,6 +2521,14 @@ impl App {
         if !busy && !auto {
             context.extend(self.idea_start());
         }
+        // La guía del proyecto, antes que nada en cada conversación.
+        let first = !self.agent.msgs.iter().any(|m| m.role == Role::User);
+        if first {
+            context.extend(crate::guide::context(&self.root));
+            context.extend(self.plan_context());
+        }
+        // Y con qué cuenta en este equipo.
+        context.extend(self.kit_context(first));
         if !auto && self.agent.msgs.iter().any(|m| m.role == Role::User) {
             self.memo_look(&text);
         }
@@ -2621,6 +2677,8 @@ impl App {
             COPILOT_ID => (st.copilot_model.trim(), st.copilot_cli.trim()),
             OPENCODE_ID => (st.opencode_model.trim(), st.opencode_cli.trim()),
             CODEX_ID => (st.codex_model.trim(), st.codex_cli.trim()),
+            ANTIGRAVITY_ID => (st.antigravity_model.trim(), st.antigravity_cli.trim()),
+            GEMINI_ID => (st.gemini_model.trim(), st.gemini_cli.trim()),
             _ => (st.agent_model.as_str(), st.agent_cli.trim()),
         };
         (model.to_string(), st.agent_permission.clone(), cli.to_string(), st.agent_effort.clone())
@@ -2632,6 +2690,8 @@ impl App {
             COPILOT_ID => &mut self.settings.copilot_model,
             OPENCODE_ID => &mut self.settings.opencode_model,
             CODEX_ID => &mut self.settings.codex_model,
+            ANTIGRAVITY_ID => &mut self.settings.antigravity_model,
+            GEMINI_ID => &mut self.settings.gemini_model,
             _ => &mut self.settings.agent_model,
         }
     }
@@ -2697,7 +2757,7 @@ impl App {
         let color = self.agent.color();
         // El nombre del agente: se pulsa para elegir otro. Los tres botones
         // de la derecha (y, con Claude, el del modelo) ocupan su sitio.
-        let buttons_x = head.right() - 8.0 - if claude { 4.0 } else { 3.0 } * (bw + 4.0);
+        let buttons_x = head.right() - 8.0 - if claude { 5.0 } else { 3.0 } * (bw + 4.0);
         let name_room = (buttons_x - head.left() - 36.0 - 22.0 - if cli { 90.0 } else { 0.0 }).max(40.0);
         let name = crate::widgets::elide(&p, &self.agent.name(), ui_bold(s), name_room);
         let nr = Rect::from_min_max(pos2(head.left() + 6.0, head.center().y - s * 0.95), pos2(head.left() + 36.0 + text_w(&p, &name, ui_bold(s)) + 20.0, head.center().y + s * 0.95));
@@ -2711,7 +2771,7 @@ impl App {
         if pick.clicked() {
             self.actions.push(Action::PickAgent);
         }
-        pick.on_hover_text(tr("Elegir el agente (Claude, GitHub Copilot, OpenCode, Codex o los de agentes.json)"));
+        pick.on_hover_text(tr("Elegir el agente (Claude, GitHub Copilot, OpenCode, Codex, Gemini o los de agentes.json)"));
         if cli {
             let chosen = self.agent_model_mut().clone();
             let known = self.agent.cli_models();
@@ -2763,6 +2823,13 @@ impl App {
                 self.agent.history_view = false;
             }
             mr.on_hover_text(tr("Mapa de los agentes: subagentes y ficheros que tocan"));
+            x -= bw + 4.0;
+            let sb = Rect::from_min_size(pos2(x, head.center().y - bw * 0.5), vec2(bw, bw));
+            let sr = crate::widgets::icon_button(ui, sb, Id::unique("agent-side"), crate::widgets::Icon::Split, lk, self.agent.side.open, true);
+            if sr.clicked() {
+                self.toggle_side_chat();
+            }
+            sr.on_hover_text(tr("Chat paralelo (/btw): preguntar sin parar el principal"));
         }
         p.hline(rect.x_range(), head.bottom(), egui::Stroke::new(1.0, t.border));
         let mut body = Rect::from_min_max(pos2(rect.left() + 1.0, head.bottom() + 1.0), rect.max);
@@ -2773,7 +2840,7 @@ impl App {
         }
 
         if self.agent.history_view {
-            self.agent.keys = false;
+            self.agent.keys &= self.agent.side.keys;
             self.agent_history(ui, body, lk);
             return;
         }
@@ -2944,7 +3011,7 @@ impl App {
         let hint = match (self.agent.other().map(|d| d.nombre.clone()), self.agent.running) {
             (None, true) if !claude => tr("Añade o aclara algo mientras trabaja (Enter): va en cuanto acabe"),
             (None, false) if !claude => tr(&format!("Pregunta o pide algo a {}: / órdenes, @ ficheros, ! una orden (Enter envía, Shift+Enter: otra línea)", self.agent.name())).into_owned().into(),
-            (None, true) => tr("Añade o aclara algo mientras trabaja (Enter), o /btw para una pregunta aparte"),
+            (None, true) => tr("Añade o aclara algo mientras trabaja (Enter), o /btw para el chat paralelo"),
             (None, false) => tr("Pregunta o pide algo a Claude: / órdenes, @ ficheros, ! una orden (Enter envía, Shift+Enter: otra línea)"),
             (Some(n), true) => tr(&format!("{n} está buscando…")).into_owned().into(),
             (Some(n), false) => tr(&format!("Pregunta a {n} (Enter envía, Shift+Enter: otra línea)")).into_owned().into(),
@@ -3177,14 +3244,21 @@ impl App {
         // otro, con su menú), no con la selección de etiquetas de egui.
         child.style_mut().interaction.selectable_labels = false;
         let color = self.agent.color();
-        if self.agent.msgs.is_empty() && self.agent.btw.is_none() && self.agent.queued.is_empty() {
+        if self.agent.msgs.is_empty() && self.agent.queued.is_empty() {
             self.agent.sel.clear();
             let c = list.center();
             let p = ui.painter_at(list);
             crate::widgets::draw_icon(&p, Rect::from_center_size(pos2(c.x, c.y - 40.0), vec2(48.0, 48.0)), self.agent.icon(), color, color);
             let idea = self.idea_ready();
+            let area = Rect::from_min_max(pos2(list.left() + 14.0, c.y - 4.0), list.max - vec2(14.0, 4.0));
             match self.agent.other() {
-                None if idea => self.idea_ui(ui, Rect::from_min_max(pos2(list.left() + 14.0, c.y - 4.0), list.max), lk),
+                None if idea => self.idea_ui(ui, area, lk),
+                None if self.plan.next().is_some() => {
+                    if let Some(act) = crate::plan::welcome(&self.plan, ui, area, lk) {
+                        let ctx = ui.ctx().clone();
+                        self.plan_act(act, &ctx);
+                    }
+                }
                 None => {
                     p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_CENTER, tr("¿En qué te ayudo?"), ui_bold(s * 1.1), t.fg);
                     p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, tr("Trabaja en la carpeta del proyecto"), ui_font(s * 0.9), t.muted);
@@ -3306,7 +3380,6 @@ impl App {
         let sel = self.agent.sel.range();
         let sel_col = alpha(t.accent, 0.3);
         let mut ask_rect: Option<Rect> = None;
-        let mut btw_close = false;
         let mut copy: Option<(usize, String)> = None;
         let mut queue_act: Option<(String, QueueAct)> = None;
         let mut edit_click: Option<usize> = None;
@@ -3490,7 +3563,7 @@ impl App {
             }
             // El turno que se acaba de ver y lo que se ofrece apuntar.
             if let Some(turn) = &self.turn {
-                let around = crate::turn::Around { runner: &self.runner, points: &self.points, project: &project, can_run, busy: running };
+                let around = crate::turn::Around { runner: &self.runner, points: &self.points, project: &project, plan: &self.plan, snaps: &self.snaps, can_run, busy: running };
                 turn_act = crate::turn::card(turn, &around, ui, &t, s);
             }
             if let Some(rule) = &mut self.memo {
@@ -3518,10 +3591,19 @@ impl App {
                             });
                         });
                     } else if ask.questions.is_empty() {
-                        let head = if ask.tool == "ExitPlanMode" { tr(&format!("{who} propone un plan")).into_owned() } else { format!("{} {}", tr(&format!("{who} quiere usar")), ask.tool) };
+                        // «Claude quiere depurar», si es una herramienta de Cid.
+                        let (verb, what, _) = tool_parts(&ask.title);
+                        let (head, title) = if ask.tool == "ExitPlanMode" {
+                            (tr(&format!("{who} propone un plan")).into_owned(), "")
+                        } else if crate::edmcp::own(&ask.tool).is_some() {
+                            let low = verb.chars().next().map(|c| c.to_lowercase().chain(verb.chars().skip(1)).collect::<String>()).unwrap_or_default();
+                            (format!("{} {low}", tr(&format!("{who} quiere"))), what)
+                        } else {
+                            (format!("{} {}", tr(&format!("{who} quiere usar")), ask.tool), ask.title.as_str())
+                        };
                         ui.label(egui::RichText::new(head).font(egui::FontId::new(s, egui::FontFamily::Name("ui-bold".into()))).color(tint));
-                        if ask.tool != "ExitPlanMode" {
-                            ui.label(egui::RichText::new(ask.title.replace(&root_slash, "")).font(egui::FontId::new(s * 0.9, egui::FontFamily::Monospace)).color(t.fg));
+                        if !title.is_empty() {
+                            ui.label(egui::RichText::new(title.replace(&root_slash, "")).font(egui::FontId::new(s * 0.9, egui::FontFamily::Monospace)).color(t.fg));
                         }
                         if ask.tool == "ExitPlanMode" && self.agent.plan_doc.is_some() {
                             ui.label(egui::RichText::new(tr("El plan está en su pestaña. Apruébalo para que empiece, o escribe abajo qué cambiar y pulsa «Pedir cambios».")).font(prop.clone()).color(t.muted));
@@ -3645,39 +3727,7 @@ impl App {
                     ui.label(egui::RichText::new(q).font(prop.clone()).color(mix(t.fg, t.muted, 0.5)));
                 });
             }
-            // La pregunta aparte (/btw), con su respuesta.
-            if let Some(b) = &self.agent.btw {
-                egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(1.0, mix(color, t.border, 0.4))).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(tr("Aparte")).font(egui::FontId::new(s * 0.9, egui::FontFamily::Name("ui-bold".into()))).color(color));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (r, x) = ui.allocate_exact_size(vec2(s, s), egui::Sense::click());
-                            let c = if x.hovered() { t.fg } else { t.muted };
-                            crate::widgets::draw_icon(ui.painter(), r.shrink(2.0), crate::widgets::Icon::Close, c, c);
-                            if x.on_hover_text(tr("Cerrar")).clicked() {
-                                btw_close = true;
-                            }
-                        });
-                    });
-                    ui.label(egui::RichText::new(&b.q).font(prop.clone()).color(t.muted));
-                    match &b.answer {
-                        None => {
-                            ui.label(egui::RichText::new(tr("Pensando…")).italics().color(color));
-                        }
-                        Some(Err(e)) => {
-                            ui.label(egui::RichText::new(e).font(prop.clone()).color(t.red));
-                        }
-                        Some(Ok(a)) => {
-                        sel_label(ui, a, prop.clone(), t.fg, &mut pieces, sel, sel_col);
-                    }
-                    }
-                });
-            }
         });
-        if btw_close {
-            self.agent.btw = None;
-        }
         if let Some(a) = turn_act {
             let ctx = ui.ctx().clone();
             self.turn_act(a, &ctx);
@@ -3786,7 +3836,10 @@ impl App {
         if out.started {
             // Ctrl+C y Ctrl+A pasan a ser de la conversación.
             self.agent.keys = true;
+            self.agent.side.keys = false;
             self.split.keys = false;
+            // La caja donde se escribía suelta el teclado: si no, Ctrl+C era suyo.
+            crate::app::release_focus(ui.ctx());
         } else if pressed {
             self.agent.keys = false;
         }
@@ -3910,7 +3963,6 @@ impl App {
     }
 
     /// Lo de la carpeta abierta: comprobar y guardar los turnos, y sus órdenes.
-    #[allow(clippy::too_many_arguments)]
     fn project_settings(&mut self, ui: &mut Ui, y: &mut f32, x_label: f32, x_ctl: f32, bh: f32, row_h: f32, lk: &Look, id: Id) {
         let (t, s) = (&lk.t, lk.size);
         let label = |ui: &Ui, y: f32, text: &str| {
@@ -3931,6 +3983,10 @@ impl App {
             p.check = Some(true);
         }
         *y += row_h;
+        if crate::screen::can_hide() {
+            checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-shots"), "Al acabar cada turno, ejecutarlo sin que se vea y enseñar el antes y el después", &mut p.shots, lk);
+            *y += row_h;
+        }
         // Lo que se deduce, de pista (mirar el disco en cada cuadro sería mucho).
         let hints = ui.data_mut(|d| d.get_temp::<(std::path::PathBuf, f64, String, String)>(id.with("ai-cmds"))).filter(|h| h.0 == self.root && ui.input(|i| i.time) - h.1 < 3.0);
         let (_, _, check, run) = hints.unwrap_or_else(|| {
@@ -3952,7 +4008,6 @@ impl App {
     }
 
     /// Ajustes → Modelos de IA.
-    #[allow(clippy::too_many_arguments)]
     pub fn ai_settings(&mut self, ui: &mut Ui, y: &mut f32, x_label: f32, x_ctl: f32, bh: f32, row_h: f32, lk: &Look, id: Id, changed: &mut bool) {
         let t = &lk.t;
         let s = lk.size;
@@ -4078,15 +4133,30 @@ impl App {
         *y += row_h;
         label(ui, *y, "Herramientas del editor");
         let mut on = self.settings.agent_editor_tools;
-        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-editor-tools"), "Que el agente use lo que sabe Cid: errores, usos, renombrar y pruebas", &mut on, lk).0 {
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-editor-tools"), "Que el agente use lo que sabe Cid: errores, usos, renombrar, pruebas y depurar", &mut on, lk).0 {
             self.settings.agent_editor_tools = on;
             *changed = true;
         }
         *y += row_h;
+        if self.settings.agent_editor_tools {
+            let mut on = self.settings.agent_drive;
+            if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-drive"), "Y que use el programa que está haciendo: pulsar y escribir en él (pide permiso)", &mut on, lk).0 {
+                self.settings.agent_drive = on;
+                *changed = true;
+            }
+            *y += row_h;
+        }
         label(ui, *y, "Resumen del turno");
         let mut on = self.settings.agent_turn_card;
         if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-turn"), "Al acabar el agente, una tarjeta con lo que ha cambiado, para comprobarlo y probarlo", &mut on, lk).0 {
             self.settings.agent_turn_card = on;
+            *changed = true;
+        }
+        *y += row_h;
+        label(ui, *y, "El plan del proyecto");
+        let mut on = self.settings.agent_plan;
+        if checkbox(ui, pos2(x_ctl, *y), bh, id.with("ai-plan"), "Guardar el plan que apruebes en .cid/plan.md y marcar cada objetivo cuando pase su prueba", &mut on, lk).0 {
+            self.settings.agent_plan = on;
             *changed = true;
         }
         *y += row_h;
@@ -4167,6 +4237,18 @@ impl App {
         }
         ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Codex CLI", ui_font(s * 0.9), t.muted);
         *y += row_h;
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-antigravity-cli"), &mut self.settings.antigravity_cli, "agy", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Antigravity CLI (Gemini)", ui_font(s * 0.9), t.muted);
+        *y += row_h;
+        let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
+        if crate::widgets::field(ui, fr, id.with("ai-gemini-cli"), &mut self.settings.gemini_cli, "gemini", lk, false).changed() {
+            *changed = true;
+        }
+        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Gemini CLI", ui_font(s * 0.9), t.muted);
+        *y += row_h;
         ui.painter().text(
             pos2(x_label, *y + bh * 0.5),
             Align2::LEFT_CENTER,
@@ -4231,7 +4313,8 @@ mod tests {
             out.textures_delta.clear();
             (y, app.project())
         };
-        assert_eq!(frame(vec![]).0, 200.0);
+        // La carpeta, tres casillas (la de las capturas, si se puede) y dos órdenes.
+        assert_eq!(frame(vec![]).0, if crate::screen::can_hide() { 240.0 } else { 200.0 });
         // Guardar los turnos enciende también comprobarlos.
         let at = pos2(210.0, 95.0);
         let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -4241,6 +4324,18 @@ mod tests {
         let p = frame(vec![]).1;
         assert_eq!((p.check, p.commits), (Some(true), true));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Para usar una herramienta de Cid no hace falta leer JSON.
+    #[test]
+    fn el_permiso_de_las_de_cid() {
+        let ask = |input: Value| {
+            let a = Ask::new("1".into(), &json!({"tool_name": "mcp__cid-editor__type_text", "display_name": "cid-editor - Teclado (MCP)", "input": input}));
+            (a.title, a.detail)
+        };
+        assert_eq!(ask(json!({"text": "hola"})), ("Escribir en el programa  hola".into(), String::new()));
+        // Lo que no cabe en su línea se ve entero.
+        assert_eq!(ask(json!({"text": "uno\ndos"})), ("Escribir en el programa  uno".into(), "uno\ndos".into()));
     }
 
     #[test]
@@ -4326,6 +4421,123 @@ Una respuesta.
         assert!(a.activity.is_empty() && a.turn_done);
     }
 
+    /// El plan aprobado queda en el proyecto, lo haya preguntado Cid o no.
+    #[test]
+    fn plan_aprobado() {
+        let d = std::env::temp_dir().join(format!("cid-plan-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, d.clone(), 1);
+        app.settings.agent_active = String::new();
+        app.agent.cur.clear();
+        let file = d.join(crate::plan::FILE);
+        let use_ = |id: &str, plan: &str| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "ExitPlanMode", "input": {"plan": plan}}]}});
+        let ask = |id: &str, plan: &str| json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "tool_use_id": id, "input": {"plan": plan}}});
+        let end = |id: &str, bad: bool| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": bad, "content": "x"}]}});
+        let one = "# Plan: uno\n\n- [ ] A · prueba: `a`";
+        app.agent.handle(&use_("p1", one));
+        app.agent.handle(&ask("r1", one));
+        app.agent.answer(AskAct::Deny);
+        app.agent.handle(&end("p1", true));
+        app.agent_tick();
+        assert!(!file.exists());
+        app.agent.handle(&use_("p2", one));
+        app.agent.handle(&ask("r2", one));
+        app.agent.answer(AskAct::Allow);
+        app.agent_tick();
+        assert_eq!((app.plan.goals.len(), app.plan.title.as_str()), (1, "uno"));
+        // Lo que llega después es el mismo: no se guarda otra vez.
+        app.agent.handle(&end("p2", false));
+        app.agent_tick();
+        assert!(!d.join(".cid/planes").exists());
+        // Y sin preguntar.
+        app.agent.handle(&use_("p3", "# Plan: dos\n\n- [ ] B · prueba: `b`"));
+        app.agent.handle(&end("p3", false));
+        app.agent_tick();
+        assert_eq!((app.plan.title.as_str(), app.plan.goals.len()), ("dos", 2));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Si el agente se cierra a medias, se dice por qué; si ya había acabado, no.
+    #[cfg(unix)]
+    #[test]
+    fn si_se_cierra_a_medias() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cid-cierra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cli = d.join("claude.sh");
+        for (end, want) in [("kill -9 $$", "por falta de memoria"), ("kill -15 $$", "(señal 15)"), ("exit 3", "con un error (3)"), ("exit 0", "antes de acabar"), ("echo '{\"type\":\"result\",\"subtype\":\"success\"}'; exit 0", ""), ("echo se acabó >&2; exit 1", "se acabó")] {
+            std::fs::write(&cli, format!("#!/bin/sh\nread -r l; {end}\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let ctx = egui::Context::default();
+            let mut app = App::new_window(&ctx, d.clone(), 1);
+            app.settings.ask_trust = false;
+            app.settings.agent_notify = false;
+            app.settings.agent_next_prompt = false;
+            app.settings.agent_editor_tools = false;
+            app.settings.agent_pdf_tools = false;
+            app.settings.agent_active = String::new();
+            app.agent.cur.clear();
+            app.settings.agent_cli = cli.to_string_lossy().into_owned();
+            app.agent.input = "haz algo".into();
+            app.send_to_agent(&ctx);
+            let start = std::time::Instant::now();
+            while app.agent.rx.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(20), "{end}: sigue ahí");
+                app.agent_tick();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let errors: Vec<&str> = app.agent.msgs.iter().filter(|m| m.role == Role::Error).map(|m| m.text.as_str()).collect();
+            match want {
+                "" => assert!(errors.is_empty(), "{errors:?}"),
+                w => assert!(errors.len() == 1 && errors[0].contains(w) && errors[0].contains("escribe «sigue»") != (w == "se acabó"), "{end}: {errors:?}"),
+            }
+            assert!(!app.agent.running);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Lo escrito mientras trabaja se le da al acabar, pasa a la conversación
+    /// cuando lo coge y, contestado, el agente deja de trabajar.
+    #[cfg(unix)]
+    #[test]
+    fn lo_escrito_mientras_trabaja() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cid-cola-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cli = d.join("claude.sh");
+        // Devuelve cada mensaje como lo hace la CLI, y acaba el turno.
+        let script = "while read -r l; do case \"$l\" in *'\"type\":\"user\"'*) echo \"{\\\"isReplay\\\":true,${l#?}\"; sleep 0.2; echo '{\"type\":\"result\",\"subtype\":\"success\"}';; esac; done";
+        std::fs::write(&cli, format!("#!/bin/bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, d.clone(), 1);
+        app.settings.ask_trust = false;
+        app.settings.agent_notify = false;
+        app.settings.agent_editor_tools = false;
+        app.settings.agent_pdf_tools = false;
+        app.settings.agent_active = String::new();
+        app.agent.cur.clear();
+        app.settings.agent_cli = cli.to_string_lossy().into_owned();
+        for text in ["uno", "dos"] {
+            app.agent.input = text.into();
+            app.send_to_agent(&ctx);
+        }
+        assert_eq!(app.agent.queued.len(), 1);
+        let start = std::time::Instant::now();
+        while app.agent.running && start.elapsed() < Duration::from_secs(10) {
+            app.agent_tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let said: Vec<&str> = app.agent.msgs.iter().filter(|m| m.role == Role::User).map(|m| m.text.as_str()).collect();
+        assert_eq!((said, app.agent.queued.len(), app.agent.running), (vec!["uno", "dos"], 0, false));
+        app.agent.kill();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn next_prompt_from_claude() {
         let ctx = egui::Context::default();
@@ -4406,7 +4618,6 @@ Una respuesta.
     #[test]
     fn cola_editable() {
         let mut a = AgentState::default();
-        a.cur = String::new();
         a.queued.push(("u1".into(), "uno".into()));
         a.queued.push(("u2".into(), "dos\n[a.rs]".into()));
         a.held.push(("u1".into(), json!({"type": "user", "uuid": "u1"})));
@@ -4502,7 +4713,7 @@ Una respuesta.
         assert!(a.turn_done);
         assert_eq!(btw_question("/btw ¿qué es X?").as_deref(), Some("¿qué es X?"));
         assert_eq!(btw_question("/btwx"), None);
-        assert_eq!(btw_question("/btw   "), None);
+        assert_eq!(btw_question("/btw   ").as_deref(), Some(""));
         let u = new_uuid();
         assert!(u.len() == 36 && u.as_bytes()[14] == b'4' && u != new_uuid());
     }

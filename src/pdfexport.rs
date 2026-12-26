@@ -9,7 +9,6 @@ use crate::i18n::tr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc::channel;
 
 /// A qué se exporta el PDF.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -372,7 +371,7 @@ impl App {
         let (src, temp) = if pv.needs_copy() {
             let dir = crate::print::work_dir();
             let tmp = dir.join(format!("exportar-{id}.pdf"));
-            if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| pv.save_to(&tmp)) {
+            if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| pv.save_to(&tmp).map_err(String::from)) {
                 self.say(e, true);
                 return;
             }
@@ -380,13 +379,12 @@ impl App {
         } else {
             (pv.path.clone(), false)
         };
-        let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut work = crate::print::Work::new(if what.office() { "Exportando con LibreOffice:" } else { "Exportando:" });
         work.label = format!("{} {name}", work.label);
         let progress = work.progress.clone();
-        std::thread::spawn(move || {
+        self.print.exports.push(crate::job::Job::keyed("exportar el PDF", work, &self.ctx, move |_| {
             let on = |done: usize, total: usize| {
                 progress.set(done, total);
                 ctx.request_repaint();
@@ -396,10 +394,8 @@ impl App {
                 let _ = std::fs::remove_file(&src);
                 let _ = std::fs::remove_dir(crate::print::work_dir());
             }
-            let _ = tx.send(r);
-            ctx.request_repaint();
-        });
-        self.print.exports.push((work, rx));
+            r
+        }));
         self.say("", false);
     }
 }

@@ -9,6 +9,7 @@
 //! que escribe el programa.
 
 use crate::app::{Action, App};
+use crate::diag::{self, Area, Level, Val};
 use crate::i18n::tr;
 use crate::widgets::{elide, outline_button, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
@@ -17,7 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State {
@@ -68,6 +70,28 @@ pub struct DebugCfg {
     pub stop_on_entry: bool,
 }
 
+/// El gdb con el que se puede depurar: tiene que saber DAP, y para eso le hace
+/// falta Python. El que trae Alire no lo lleva y suele ir delante en el `PATH`.
+/// Se les pregunta (tarda unas décimas) y se recuerda cuál.
+pub fn gdb() -> Option<PathBuf> {
+    static FOUND: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if found.as_ref().is_none_or(|p| !p.is_file()) {
+        let able = |g: &PathBuf| {
+            let mut c = crate::sys::command(g);
+            c.args(["-nx", "-q", "-batch", "-ex", "python import gdb.dap"]).stdin(Stdio::null());
+            crate::sys::output_limited(&mut c, std::time::Duration::from_secs(10), 1 << 16).is_ok_and(|(o, late)| !late && o.status.success())
+        };
+        *found = crate::sys::which_all("gdb").into_iter().find(able);
+    }
+    found.clone()
+}
+
+/// Lo va mirando, para que no se note al empezar a depurar.
+fn gdb_soon() {
+    std::thread::spawn(gdb);
+}
+
 /// El adaptador de lldb que haya: `lldb-dap` (antes `lldb-vscode`).
 pub fn lldb_dap() -> Option<&'static str> {
     ["lldb-dap", "lldb-vscode"].into_iter().find(|t| have(t))
@@ -95,6 +119,15 @@ pub fn js_debug() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// Una línea de la consola de depuración.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub text: String,
+    pub err: bool,
+    /// La ha escrito el programa (o un punto de parada que solo apunta).
+    pub program: bool,
+}
+
 pub struct Session {
     /// El adaptador (las sesiones hijas de js-debug no tienen proceso propio).
     child: Option<Child>,
@@ -110,13 +143,27 @@ pub struct Session {
     pub frames: Vec<Frame>,
     pub frame_sel: usize,
     pub vars: Vec<VarRow>,
-    pub output: Vec<(String, bool)>,
+    pub output: Vec<Line>,
+    /// Las líneas que ya se han tirado de `output`, por arriba.
+    pub dropped: usize,
     pub reason: String,
+    /// Con qué código ha acabado el programa.
+    pub exit: Option<i64>,
+    /// Ha acabado porque el depurador no podía con él, o se ha cerrado.
+    pub broken: bool,
+    /// Qué se depura (para «Otra vez»).
+    pub cfg: DebugCfg,
+    /// La lleva el agente: sus puntos de parada y lo que ha preguntado.
+    pub agent: Option<Box<crate::agentdebug::Own>>,
+    /// Los avisos de excepciones que sabe dar el adaptador.
+    pub filters: Vec<String>,
+    /// Lo que dice el adaptador por su salida de errores.
+    errs: Arc<Mutex<Vec<String>>>,
     pub title: String,
     /// Con gdb (la consola distingue sus órdenes de las expresiones).
     pub gdb: bool,
     /// La última línea de la salida del programa aún sin su salto de línea.
-    partial: bool,
+    pub partial: bool,
 }
 
 /// Las órdenes de gdb más usadas en la consola; lo demás se evalúa como expresión.
@@ -136,20 +183,6 @@ pub struct Debug {
     pub console: String,
     pub history: Vec<String>,
     pub hist_pos: usize,
-}
-
-/// El Python con debugpy (se mira una vez). Se pregunta desde «/»: `python -c`
-/// pone la carpeta actual la primera al importar, y un `debugpy.py` dentro
-/// del proyecto abierto se ejecutaría solo con mirar.
-pub fn debugpy() -> Option<&'static str> {
-    static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        // En Windows `python3` suele ser solo el enlace a la Tienda: antes, `python` y `py`.
-        let names: &[&'static str] = if cfg!(windows) { &["python", "py", "python3"] } else { &["python3", "python"] };
-        names.iter().copied().find(|py| {
-            crate::sys::have(py) && crate::sys::command(py).args(["-c", "import debugpy"]).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-        })
-    })
 }
 
 /// Un mensaje DAP con su cabecera.
@@ -196,7 +229,7 @@ fn read_loop(out: impl Read, tx: std::sync::mpsc::Sender<Value>, ctx: egui::Cont
 }
 
 impl Session {
-    fn send(&mut self, cmd: &str, args: Value, tag: i64) -> i64 {
+    pub fn send(&mut self, cmd: &str, args: Value, tag: i64) -> i64 {
         self.seq += 1;
         let v = json!({"seq": self.seq, "type": "request", "command": cmd, "arguments": args});
         let _ = self.out.write_all(&frame_msg(&v));
@@ -213,9 +246,24 @@ impl Session {
         let _ = self.out.flush();
     }
 
-    fn set_breakpoints(&mut self, path: &Path, lines: &BTreeSet<usize>) {
-        let bps: Vec<Value> = lines.iter().map(|l| json!({"line": l + 1})).collect();
-        self.send("setBreakpoints", json!({"source": {"path": path, "name": path.file_name().map(|n| n.to_string_lossy().into_owned())}, "breakpoints": bps}), 0);
+    /// Los del usuario en ese fichero (líneas desde 0) y, si la lleva el agente, también los suyos.
+    pub fn set_breakpoints(&mut self, path: &Path, lines: &BTreeSet<usize>) {
+        let (mut bps, tag) = self.agent.as_mut().map(|a| a.points_in(path)).unwrap_or_default();
+        bps.extend(lines.iter().map(|l| json!({"line": l + 1})));
+        self.send("setBreakpoints", json!({"source": {"path": path, "name": path.file_name().map(|n| n.to_string_lossy().into_owned())}, "breakpoints": bps}), tag);
+    }
+
+    /// Aún se está preguntando dónde se ha parado y qué hay ahí.
+    pub fn busy(&self) -> bool {
+        self.pending.values().any(|(c, _)| matches!(c.as_str(), "stackTrace" | "scopes" | "variables"))
+    }
+
+    fn trim(&mut self) {
+        // Con tope: un programa que escribe sin parar llenaba la memoria.
+        if self.output.len() > 5000 {
+            self.output.drain(..1000);
+            self.dropped += 1000;
+        }
     }
 
     /// Lo que escribe el programa, que puede llegar a trozos: se junta hasta el salto de línea.
@@ -223,7 +271,7 @@ impl Session {
         let mut pieces = raw.split('\n').peekable();
         if self.partial {
             if let (Some(first), Some(last)) = (pieces.next(), self.output.last_mut()) {
-                last.0.push_str(first);
+                last.text.push_str(first);
             }
         }
         while let Some(p) = pieces.next() {
@@ -231,31 +279,24 @@ impl Session {
             if pieces.peek().is_none() && p.is_empty() {
                 break;
             }
-            self.output.push((p.to_string(), err));
+            self.output.push(Line { text: p.to_string(), err, program: true });
         }
         self.partial = !raw.ends_with('\n');
-        // Con tope, como `say`: un programa que escribe sin parar (o una línea
-        // sin fin) llenaba la memoria.
-        if self.output.len() > 5000 {
-            self.output.drain(..1000);
-        }
+        self.trim();
+        // Y una línea sin fin, también.
         if let Some(last) = self.output.last_mut() {
-            if last.0.len() > 64 * 1024 {
-                let cut = (0..=64 * 1024).rev().find(|&i| last.0.is_char_boundary(i)).unwrap_or(0);
-                last.0.truncate(cut);
+            if last.text.len() > 64 * 1024 {
+                let cut = (0..=64 * 1024).rev().find(|&i| last.text.is_char_boundary(i)).unwrap_or(0);
+                last.text.truncate(cut);
                 self.partial = false;
             }
         }
     }
 
-    fn say(&mut self, s: &str, err: bool) {
+    pub fn say(&mut self, s: &str, err: bool) {
         self.partial = false;
-        for l in s.lines() {
-            self.output.push((l.to_string(), err));
-        }
-        if self.output.len() > 5000 {
-            self.output.drain(..1000);
-        }
+        self.output.extend(s.lines().map(|l| Line { text: l.to_string(), err, program: false }));
+        self.trim();
     }
 }
 
@@ -308,7 +349,7 @@ fn connect(port: u16) -> Option<std::net::TcpStream> {
 }
 
 impl Session {
-    fn new(child: Option<Child>, out: Box<dyn Write + Send>, rx: Receiver<Value>, port: Option<u16>, title: String, gdb: bool) -> Self {
+    fn new(child: Option<Child>, out: Box<dyn Write + Send>, rx: Receiver<Value>, port: Option<u16>, cfg: DebugCfg, gdb: bool) -> Self {
         Session {
             child,
             out,
@@ -322,8 +363,15 @@ impl Session {
             frame_sel: 0,
             vars: vec![],
             output: vec![],
+            dropped: 0,
             reason: String::new(),
-            title,
+            exit: None,
+            broken: false,
+            title: cfg.name.clone(),
+            cfg,
+            agent: None,
+            filters: vec![],
+            errs: Default::default(),
             gdb,
             partial: false,
         }
@@ -338,9 +386,21 @@ impl Session {
     }
 }
 
-/// Lo que se le pasa al adaptador para lanzar `program`.
-fn launch_args(program: &str, args: &[String], cwd: &Path) -> Value {
-    json!({"program": program, "args": args, "cwd": cwd, "stopAtBeginningOfMainSubprogram": false})
+/// Lo que se le pasa a gdb (o a otro adaptador que se ponga en Ajustes).
+fn launch_args(cfg: &DebugCfg, gdb: bool) -> Value {
+    // «Al empezar» es en `main`: con `stopOnEntry`, gdb se para en el cargador del sistema.
+    let mut a = json!({"program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "stopAtBeginningOfMainSubprogram": cfg.stop_on_entry});
+    let own = cfg.env.iter().map(|(k, v)| (k.clone(), Value::from(v.clone())));
+    if !gdb {
+        a["stopOnEntry"] = cfg.stop_on_entry.into();
+        a["env"] = Value::Object(own.collect());
+    } else if !cfg.env.is_empty() {
+        // Ese pasa a ser *todo* su entorno: sin lo de siempre no tendría ni
+        // PATH, ni HOME, ni pantalla.
+        let now = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, Value::from(v.into_string().ok()?))));
+        a["env"] = Value::Object(now.chain(own).collect());
+    }
+    a
 }
 
 /// Parte una línea de órdenes en palabras (con comillas simples o dobles).
@@ -393,6 +453,7 @@ impl App {
     }
 
     pub fn ask_debug(&mut self) {
+        gdb_soon();
         let guess = self.guess_program();
         self.dialog = Some(crate::dialogs::Dialog::prompt("Depurar el programa (y sus argumentos)", guess, crate::dialogs::PromptKind::Debug));
     }
@@ -417,9 +478,7 @@ impl App {
         let kind = match ext.as_str() {
             "py" | "pyw" => DapKind::Python,
             "js" | "mjs" | "cjs" => DapKind::Node,
-            _ if !self.settings.debug_adapter.trim().is_empty() => DapKind::Custom(self.settings.debug_adapter.clone()),
-            _ if !have("gdb") && lldb_dap().is_some() => DapKind::Lldb,
-            _ => DapKind::Gdb,
+            _ => self.native_dap(),
         };
         // Python y Node, desde la carpeta del script; lo compilado, desde el proyecto.
         let cwd = if matches!(kind, DapKind::Python | DapKind::Node) { program.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()) } else { self.root.clone() };
@@ -427,61 +486,77 @@ impl App {
         self.start_debug_cfg(DebugCfg { name, kind, program, args: words, cwd, env: vec![], stop_on_entry: false }, ctx);
     }
 
-    /// Arranca el adaptador que toca y le pide que lance el programa.
-    pub fn start_debug_cfg(&mut self, cfg: DebugCfg, ctx: &egui::Context) {
-        self.stop_debug();
-        if !cfg.program.exists() {
-            self.say(format!("{} {}", tr("No existe"), cfg.program.display()), true);
-            return;
+    /// Con qué se depura lo compilado.
+    pub fn native_dap(&self) -> DapKind {
+        let own = self.settings.debug_adapter.trim();
+        if !own.is_empty() {
+            DapKind::Custom(own.into())
+        } else if gdb().is_none() && lldb_dap().is_some() {
+            DapKind::Lldb
+        } else {
+            DapKind::Gdb
         }
+    }
+
+    pub fn start_debug_cfg(&mut self, cfg: DebugCfg, ctx: &egui::Context) {
+        if let Err(e) = self.launch_debug(cfg, &Default::default(), None, ctx) {
+            self.say(e, true);
+        }
+    }
+
+    /// Arranca el adaptador que toca y le pide que lance el programa, con su
+    /// ventana en `place`. Con `agent`, lo lleva el agente.
+    pub fn launch_debug(&mut self, cfg: DebugCfg, place: &crate::screen::Place, agent: Option<crate::agentdebug::Own>, ctx: &egui::Context) -> Result<(), String> {
+        self.stop_debug();
+        let with = match cfg.kind {
+            DapKind::Python => "debugpy",
+            DapKind::Node => "js-debug",
+            DapKind::Lldb => "lldb",
+            DapKind::Gdb => "gdb",
+            DapKind::Custom(_) => "otro",
+        };
+        diag::note(Area::Debug, Level::Info, "Empieza a depurar", &[("con", Val::Is(with))]);
+        if !cfg.program.exists() {
+            return Err(format!("{} {}", tr("No existe"), cfg.program.display()));
+        }
+        let fail = |t: &str| Err(tr(t).into_owned());
+        let mut rust = false;
         let env_map: serde_json::Map<String, Value> = cfg.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
         let (adapter, launch) = match &cfg.kind {
-            DapKind::Python => match debugpy() {
+            // (el adaptador se lanza desde la carpeta del proyecto)
+            DapKind::Python => match Some(crate::pyenv::of(&self.root, &self.root)).filter(|py| py.has("debugpy")) {
                 Some(py) => (
-                    format!("{py} -m debugpy.adapter"),
+                    format!("{} -m debugpy.adapter", py.cmd),
                     json!({"type": "python", "request": "launch", "program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "env": env_map, "stopOnEntry": cfg.stop_on_entry, "console": "internalConsole", "justMyCode": true, "redirectOutput": true}),
                 ),
-                None => {
-                    self.say(tr("Para depurar Python hace falta debugpy (pip install debugpy)").into_owned(), true);
-                    return;
-                }
+                None => return fail("Para depurar Python hace falta debugpy (pip install debugpy)"),
             },
             DapKind::Node => match (js_debug(), have("node")) {
                 (Some(js), true) => (
                     format!("node {}", crate::run::q(&js)),
                     json!({"type": "pwa-node", "request": "launch", "name": cfg.name, "program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "env": env_map, "stopOnEntry": cfg.stop_on_entry, "console": "internalConsole", "outputCapture": "std"}),
                 ),
-                (_, false) => {
-                    self.say(tr("Para depurar JavaScript hace falta Node").into_owned(), true);
-                    return;
-                }
-                (None, true) => {
-                    self.say(tr("Para depurar JavaScript hace falta js-debug: el «js-debug-dap» de github.com/microsoft/vscode-js-debug/releases, descomprimido en ~/.local/share/cid/js-debug").into_owned(), true);
-                    return;
-                }
+                (_, false) => return fail("Para depurar JavaScript hace falta Node"),
+                (None, true) => return fail("Para depurar JavaScript hace falta js-debug: el «js-debug-dap» de github.com/microsoft/vscode-js-debug/releases, descomprimido en ~/.local/share/cid/js-debug"),
             },
             DapKind::Lldb => match lldb_dap() {
                 Some(l) => {
                     let env: Vec<String> = cfg.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
                     (l.to_string(), json!({"program": cfg.program, "args": cfg.args, "cwd": cfg.cwd, "env": env, "stopOnEntry": cfg.stop_on_entry}))
                 }
-                None => {
-                    self.say(tr("Para depurar con lldb hace falta lldb-dap (en el paquete lldb)").into_owned(), true);
-                    return;
-                }
+                None => return fail("Para depurar con lldb hace falta lldb-dap (en el paquete lldb)"),
             },
-            DapKind::Gdb => ("gdb -q -i dap".to_string(), {
-                let mut a = launch_args(&cfg.program.to_string_lossy(), &cfg.args, &cfg.cwd);
-                a["env"] = Value::Object(env_map);
-                a["stopOnEntry"] = cfg.stop_on_entry.into();
-                a
-            }),
-            DapKind::Custom(cmd) => (cmd.clone(), {
-                let mut a = launch_args(&cfg.program.to_string_lossy(), &cfg.args, &cfg.cwd);
-                a["env"] = Value::Object(env_map);
-                a["stopOnEntry"] = cfg.stop_on_entry.into();
-                a
-            }),
+            DapKind::Gdb => match gdb() {
+                Some(g) => {
+                    // Los de Rust, con `rust-gdb`: enseña un Vec o un String como lo que son.
+                    rust = cfg!(unix) && self.root.join("Cargo.toml").is_file() && have("rust-gdb") && !g.to_string_lossy().contains(' ');
+                    let bin = if rust { "rust-gdb".to_string() } else { crate::run::q(&g) };
+                    (format!("{bin} -q -i dap"), launch_args(&cfg, true))
+                }
+                None if have("gdb") => return fail("El gdb que hay no sirve para depurar desde aquí: está compilado sin Python. Instala el de tu sistema, o lldb"),
+                None => return fail("Para depurar hace falta gdb o lldb"),
+            },
+            DapKind::Custom(cmd) => (cmd.clone(), launch_args(&cfg, cmd.contains("gdb"))),
         };
         let node = cfg.kind == DapKind::Node;
         let mut aw = split_args(&adapter);
@@ -493,18 +568,31 @@ impl App {
             aw.push("127.0.0.1".into());
         }
         let mut cmd = crate::sys::command(&bin);
-        crate::procs::own_group(&mut cmd).args(&aw).current_dir(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                self.say(format!("{bin}: {e}"), true);
-                return;
-            }
-        };
+        cmd.args(&aw).current_dir(&self.root);
+        if let Some(g) = gdb().filter(|_| rust) {
+            cmd.env("RUST_GDB", g);
+        }
+        for (k, v) in place.env() {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        let mut cmd = crate::apart::with(cmd);
+        crate::procs::own_group(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("{bin}: {e}"))?;
+        let errs: Arc<Mutex<Vec<String>>> = Default::default();
         if let Some(err) = child.stderr.take() {
+            let errs = errs.clone();
             std::thread::spawn(move || {
                 for l in BufReader::new(err).lines().map_while(Result::ok) {
                     eprintln!("dap: {l}");
+                    // Por si se cierra: las últimas dirán por qué.
+                    let mut e = errs.lock().unwrap_or_else(|e| e.into_inner());
+                    e.push(l);
+                    if e.len() > 20 {
+                        e.remove(0);
+                    }
                 }
             });
         }
@@ -528,15 +616,21 @@ impl App {
             }
         };
         let gdb = cfg.kind == DapKind::Gdb || matches!(&cfg.kind, DapKind::Custom(c) if c.contains("gdb"));
-        let mut s = Session::new(Some(child), out, rx, port, cfg.name.clone(), gdb);
         // La ruta, corta: dentro del proyecto, relativa; si no, con «~».
         let shown = cfg.program.strip_prefix(&self.root).map(|p| p.display().to_string()).unwrap_or_else(|_| crate::chrome::short_path(&cfg.program.to_string_lossy()));
+        let mut s = Session::new(Some(child), out, rx, port, cfg, gdb);
+        s.errs = errs;
+        if let Some(a) = agent {
+            s.title = format!("{} · {}", s.title, tr("agente"));
+            s.agent = Some(Box::new(a));
+        }
         s.say(&format!("{} {shown} ({bin})", tr("Depurando")), false);
         s.initialize(if node { "pwa-node" } else { "cid" });
         s.send("launch", launch, 0);
         self.debug.session = Some(s);
         self.debug.show = true;
         self.term_open = true;
+        Ok(())
     }
 
     pub fn stop_debug(&mut self) {
@@ -574,6 +668,7 @@ impl App {
     }
 
     pub fn toggle_breakpoint(&mut self, line: Option<usize>) {
+        gdb_soon();
         let Some(d) = self.doc() else { return };
         let Some(path) = d.path.clone() else { return };
         let line = line.unwrap_or_else(|| d.buf.line_of(d.caret));
@@ -624,14 +719,14 @@ impl App {
         (f.path.as_ref() == path && path.is_some()).then_some(f.line)
     }
 
-    fn select_frame(&mut self, i: usize) {
+    fn select_frame(&mut self, i: usize, show: bool) {
         let Some(s) = &mut self.debug.session else { return };
         let Some(f) = s.frames.get(i).cloned() else { return };
         s.frame_sel = i;
         s.vars.clear();
         s.send("scopes", json!({"frameId": f.id}), 0);
         if let Some(p) = f.path {
-            if p.exists() {
+            if show && p.exists() {
                 self.open_path(&p);
                 if let Some(d) = self.doc_mut() {
                     let pos = d.buf.line_start(f.line.min(d.buf.len_lines().saturating_sub(1)));
@@ -663,11 +758,15 @@ impl App {
                 }
             }
         }
+        let root = self.root.clone();
         let Some(s) = &mut self.debug.session else { return };
         let mut msgs = Vec::new();
-        while let Ok(v) = s.rx.try_recv() {
-            msgs.push(v);
-        }
+        let gone = loop {
+            match s.rx.try_recv() {
+                Ok(v) => msgs.push(v),
+                Err(e) => break e == TryRecvError::Disconnected,
+            }
+        };
         let mut jump: Option<usize> = None;
         let mut send_bps = false;
         let mut child_cfg: Option<(String, Value)> = None;
@@ -695,6 +794,9 @@ impl App {
                             if why != "function call" || s.reason.is_empty() {
                                 s.reason = why.to_string();
                             }
+                            if let Some(a) = &mut s.agent {
+                                a.stopped(b);
+                            }
                             let t = s.thread;
                             s.send("stackTrace", json!({"threadId": t, "levels": 50}), 0);
                         }
@@ -707,21 +809,31 @@ impl App {
                             let cat = b["category"].as_str().unwrap_or("console");
                             // Sin los avisos de gdb de antes de cargar el programa.
                             let raw = b["output"].as_str().unwrap_or("");
-                            let noise = raw.contains("No source file named") || raw.trim_end().ends_with("pending.");
+                            let noise = raw.contains("No source file named") || raw.trim_end().ends_with("pending.") || raw.starts_with("No symbol table is loaded.") || (raw.starts_with("Function \"") && raw.contains("\" not defined"));
                             if cat != "telemetry" && !noise {
                                 let text: String = raw.chars().filter(|c| !('\u{2600}'..='\u{27bf}').contains(c) && *c != '\u{fe0f}' && *c != '\r').collect();
                                 if cat == "stdout" || cat == "stderr" {
                                     s.program_output(&text, cat == "stderr");
                                 } else {
+                                    let from = s.output.len();
                                     s.say(text.trim_end_matches('\n'), false);
+                                    // Lo que apunta un punto de parada llega así (lo de js-debug y debugpy, también).
+                                    s.output.iter_mut().skip(from).for_each(|l| l.program = true);
                                 }
+                            }
+                        }
+                        "breakpoint" => {
+                            if let Some(a) = &mut s.agent {
+                                a.found(&b["breakpoint"], None);
                             }
                         }
                         "exited" => {
                             let c = b["exitCode"].as_i64().unwrap_or(0);
+                            s.exit = b["exitCode"].as_i64();
                             s.say(&format!("{} {c}", tr("El programa terminó con el código")), c != 0);
                         }
                         "terminated" => {
+                            diag::note(Area::Debug, Level::Info, "Ha acabado el programa depurado", &[]);
                             s.state = State::Ended;
                             s.frames.clear();
                             s.vars.clear();
@@ -732,6 +844,11 @@ impl App {
                 Some("response") => {
                     let req = v["request_seq"].as_i64().unwrap_or(0);
                     let (cmd, tag) = s.pending.remove(&req).unwrap_or_default();
+                    // Lo que ha preguntado el agente se le contesta a él.
+                    if let Some(a) = s.agent.as_mut().filter(|_| cmd == "evaluate" && tag > 0) {
+                        a.answered(tag, &v);
+                        continue;
+                    }
                     if v["success"] == false {
                         let m = v["message"].as_str().unwrap_or("error");
                         if cmd != "disconnect" {
@@ -739,11 +856,20 @@ impl App {
                         }
                         if cmd == "launch" {
                             s.state = State::Ended;
+                            s.broken = true;
                         }
                         continue;
                     }
                     let b = &v["body"];
                     match cmd.as_str() {
+                        "initialize" => {
+                            s.filters = b["exceptionBreakpointFilters"].as_array().into_iter().flatten().filter_map(|f| f["filter"].as_str().map(str::to_string)).collect();
+                        }
+                        "setBreakpoints" | "setFunctionBreakpoints" | "setExceptionBreakpoints" => {
+                            if let Some(a) = &mut s.agent {
+                                a.placed(b, tag);
+                            }
+                        }
                         "launch" => {
                             if s.state == State::Starting {
                                 s.state = State::Running;
@@ -761,8 +887,9 @@ impl App {
                                     line: f["line"].as_u64().unwrap_or(1).saturating_sub(1) as usize,
                                 })
                                 .collect();
-                            // La primera con fuente propia.
-                            let first = s.frames.iter().position(|f| f.path.as_ref().is_some_and(|p| p.exists())).unwrap_or(0);
+                            // La primera con fuente propia (para el agente, del proyecto).
+                            let ours = s.agent.as_ref().and_then(|_| s.frames.iter().position(|f| f.path.as_ref().is_some_and(|p| p.starts_with(&root) && p.exists())));
+                            let first = ours.or_else(|| s.frames.iter().position(|f| f.path.as_ref().is_some_and(|p| p.exists()))).unwrap_or(0);
                             jump = Some(first);
                         }
                         "scopes" => {
@@ -822,17 +949,35 @@ impl App {
                 _ => {}
             }
         }
+        // El adaptador se ha cerrado sin decir que acababa.
+        if gone && s.state != State::Ended {
+            let why = s.errs.lock().map(|e| e.join("\n")).unwrap_or_default();
+            s.say(&if why.trim().is_empty() { tr("El depurador se ha cerrado").into_owned() } else { why }, true);
+            s.state = State::Ended;
+            s.broken = true;
+            s.frames.clear();
+            s.vars.clear();
+        }
+        let mine = s.agent.is_some();
         if send_bps {
-            let bps: Vec<(PathBuf, BTreeSet<usize>)> = self.debug.breakpoints.iter().map(|(p, l)| (p.clone(), l.clone())).collect();
-            let s = self.debug.session.as_mut().unwrap();
+            let mut bps = self.debug.breakpoints.clone();
+            // Y los ficheros donde solo hay puntos del agente.
+            for p in s.agent.iter().flat_map(|a| a.files()) {
+                bps.entry(p).or_default();
+            }
             for (p, l) in bps {
                 s.set_breakpoints(&p, &l);
             }
-            s.send("setExceptionBreakpoints", json!({"filters": []}), 0);
+            let filters = s.agent.as_mut().map(|a| a.filters(&s.filters)).unwrap_or_default();
+            if let Some((list, tag)) = s.agent.as_mut().and_then(|a| a.functions()) {
+                s.send("setFunctionBreakpoints", list, tag);
+            }
+            s.send("setExceptionBreakpoints", json!({"filters": filters}), crate::agentdebug::THROWN);
             s.send("configurationDone", json!({}), 0);
         }
         if let Some(i) = jump {
-            self.select_frame(i);
+            // Si lo lleva el agente, sin quitarle al usuario el fichero que tiene delante.
+            self.select_frame(i, !mine);
         }
         if let Some((request, conf)) = child_cfg {
             self.start_child_session(&request, conf);
@@ -849,8 +994,9 @@ impl App {
         };
         let (tx, rx) = channel();
         let stream = connect_async(port, tx, self.ctx.clone());
-        let mut s = Session::new(None, stream, rx, None, parent.title.clone(), false);
-        s.output = parent.output.clone();
+        let mut parent = parent;
+        let mut s = Session::new(None, stream, rx, None, parent.cfg.clone(), false);
+        (s.title, s.output, s.agent, s.errs) = (parent.title.clone(), parent.output.clone(), parent.agent.take(), parent.errs.clone());
         s.initialize("pwa-node");
         s.send(request, conf, 0);
         self.debug.session = Some(s);
@@ -915,11 +1061,15 @@ impl App {
             let w = crate::widgets::text_w(&p, &tr("Otra vez"), ui_bold(s * 0.9)) + 22.0;
             let r = Rect::from_min_size(pos2(x, bar.top() + 3.0), vec2(w, bar.height() - 6.0));
             if outline_button(ui, r, Id::unique("dbg-again"), "Otra vez", lk, true).clicked() {
-                self.actions.push(Action::DebugStart(self.settings.debug_last.clone()));
+                act = Some("again");
             }
         }
+        let cfg = sess.cfg.clone();
         match act {
             Some("stop") => self.actions.push(Action::DebugStop),
+            Some("again") => {
+                self.start_debug_cfg(cfg, &ui.ctx().clone());
+            }
             Some(c) => self.debug_cmd(c),
             None => {}
         }
@@ -941,7 +1091,7 @@ impl App {
         head(stack, "Pila");
         head(vars, "Variables");
         head(outr, "Consola de depuración");
-        let sess = self.debug.session.as_ref().unwrap();
+        let Some(sess) = self.debug.session.as_ref() else { return };
         // La pila.
         let mut pick_frame = None;
         for (i, f) in sess.frames.iter().enumerate() {
@@ -1014,14 +1164,14 @@ impl App {
         self.debug.console = line;
         let Some(sess) = self.debug.session.as_ref() else { return };
         let n = (((input.top() - outr.top() - rh * 1.2) / (rh * 0.9)).floor() as usize).max(1);
-        let lines: Vec<&(String, bool)> = sess.output.iter().rev().take(n).collect();
-        for (k, (l, err)) in lines.iter().rev().enumerate() {
+        let lines: Vec<&Line> = sess.output.iter().rev().take(n).collect();
+        for (k, l) in lines.iter().rev().enumerate() {
             let y = outr.top() + rh * 1.1 + k as f32 * rh * 0.9;
-            let txt = elide(&p, l, mono.clone(), outr.width() - 20.0);
-            p.text(pos2(outr.left() + 10.0, y + rh * 0.45), Align2::LEFT_CENTER, txt, mono.clone(), if *err { t.red } else { t.fg });
+            let txt = elide(&p, &l.text, mono.clone(), outr.width() - 20.0);
+            p.text(pos2(outr.left() + 10.0, y + rh * 0.45), Align2::LEFT_CENTER, txt, mono.clone(), if l.err { t.red } else { t.fg });
         }
         if let Some(i) = pick_frame {
-            self.select_frame(i);
+            self.select_frame(i, true);
         }
         if let Some(i) = toggle {
             let s = self.debug.session.as_mut().unwrap();

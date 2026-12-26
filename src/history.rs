@@ -60,7 +60,7 @@ pub fn record(path: &Path, text: &ropey::Rope) {
     let text = text.clone();
     let Some(dir) = dir_for(path) else { return };
     let path = path.to_path_buf();
-    std::thread::spawn(move || save_copy(&dir, &path, &text.to_string()));
+    crate::job::detach("historial", move || save_copy(&dir, &path, &text.to_string()));
 }
 
 fn save_copy(dir: &Path, path: &Path, text: &str) {
@@ -170,7 +170,7 @@ impl App {
             self.say(tr("Este fichero aún no tiene historia: ni copias guardadas ni commits"), false);
             return;
         }
-        all.sort_by(|a, b| b.0.cmp(&a.0));
+        all.sort_by_key(|x| std::cmp::Reverse(x.0));
         let items = all.into_iter().map(|(_, l, a)| (l, a)).collect();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.dialog = Some(crate::dialogs::Dialog::picker_raw(&format!("{} · {name}", tr("Línea de tiempo")), items));

@@ -68,6 +68,10 @@ pub enum Icon {
     OpenCode,
     /// Codex: el indicador de una terminal, «>_», en un marco (dibujo propio).
     Codex,
+    /// Antigravity: algo que sube, con el suelo debajo (dibujo propio).
+    Antigravity,
+    /// Gemini: una estrella de cuatro puntas (dibujo propio).
+    Gemini,
     /// Una hoja con una lupa: los agentes que consultan documentación.
     DocSearch,
     Note,
@@ -218,6 +222,19 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, second: Co
             p.rect_stroke(Rect::from_min_max(at(-0.9, -0.75), at(0.9, 0.75)), r * 0.35, st, egui::StrokeKind::Middle);
             p.line(vec![at(-0.5, -0.3), at(-0.12, 0.0), at(-0.5, 0.3)], st);
             p.line_segment([at(0.08, 0.32), at(0.5, 0.32)], st);
+        }
+        Icon::Antigravity => {
+            let st = Stroke::new((r * 0.2).max(1.5), color);
+            p.line(vec![at(-0.7, 0.35), at(0.0, -0.8), at(0.7, 0.35)], st);
+            p.line_segment([at(-0.45, 0.8), at(0.45, 0.8)], st);
+        }
+        Icon::Gemini => {
+            // Cuatro puntas, cada una un rombo desde el centro.
+            for (x, y) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                let k = 0.24;
+                let side = |s: f32| at((x + s * y) * k, (y - s * x) * k);
+                p.add(egui::Shape::convex_polygon(vec![c, side(1.0), at(x, y), side(-1.0)], color, Stroke::NONE));
+            }
         }
         Icon::DocSearch => {
             // La hoja (con la esquina doblada y dos renglones) y, encima, una lupa.

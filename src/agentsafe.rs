@@ -105,7 +105,11 @@ fn tokens(cmd: &str) -> Option<Vec<Tok>> {
 pub fn unwrap_shell(cmd: &str) -> Option<String> {
     let t = tokens(cmd)?;
     match t.as_slice() {
-        [Tok::Word(sh), Tok::Word(c), Tok::Word(inner)] if matches!(sh.rsplit('/').next(), Some("sh" | "bash" | "zsh")) && matches!(c.as_str(), "-c" | "-lc") => Some(inner.clone()),
+        [Tok::Word(sh), Tok::Word(c), Tok::Word(inner)]
+            if matches!(sh.rsplit('/').next(), Some("sh" | "bash" | "zsh")) && matches!(c.as_str(), "-c" | "-lc") =>
+        {
+            Some(inner.clone())
+        }
         _ => None,
     }
 }
@@ -139,8 +143,8 @@ fn simple_ok(words: &[String], root: &Path) -> bool {
     let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
     let plain = args.iter().filter(|a| !a.starts_with('-')).count();
     let ok = match name.as_str() {
-        "ls" | "pwd" | "echo" | "cat" | "head" | "tail" | "wc" | "cut" | "tr" | "cmp" | "basename" | "dirname" | "realpath" | "readlink" | "stat" | "nl" | "grep" | "egrep" | "fgrep" | "du" | "df" | "which"
-        | "true" => true,
+        "ls" | "pwd" | "echo" | "cat" | "head" | "tail" | "wc" | "cut" | "tr" | "cmp" | "basename" | "dirname" | "realpath" | "readlink" | "stat" | "nl"
+        | "grep" | "egrep" | "fgrep" | "du" | "df" | "which" | "true" => true,
         // `-C` compila un fichero de reglas.
         "file" => !short('C') && !any(&["--compile"]),
         "diff" => !any(&["--output"]),
@@ -161,7 +165,9 @@ fn git_ok(args: &[String]) -> bool {
     let Some(sub) = args.first() else { return false };
     let rest = &args[1..];
     // Escriben un fichero o llaman a otro programa.
-    if rest.iter().any(|a| a.starts_with("--output") || a.starts_with("--ext-diff") || a.starts_with("--textconv") || a.starts_with("--open-files") || a.starts_with("--contents")) {
+    if rest.iter().any(|a| {
+        a.starts_with("--output") || a.starts_with("--ext-diff") || a.starts_with("--textconv") || a.starts_with("--open-files") || a.starts_with("--contents")
+    }) {
         return false;
     }
     match sub.as_str() {
@@ -199,6 +205,14 @@ pub fn read_only(cmd: &str, root: &Path) -> bool {
     parts.iter().all(|p| simple_ok(p, root))
 }
 
+/// La herramienta de Claude no cambia ningún fichero (de las órdenes responde
+/// `read_only`; un subagente puede hacer de todo).
+pub fn looks(tool: &str) -> bool {
+    const LOOK: &str = "Read Grep Glob LS LSP NotebookRead WebFetch WebSearch ToolSearch BashOutput TodoWrite \
+                        TaskCreate TaskUpdate TaskList TaskGet TaskOutput AskUserQuestion EnterPlanMode ExitPlanMode";
+    LOOK.split_whitespace().any(|t| t == tool) || crate::edmcp::own(tool).is_some_and(|t| crate::edmcp::READ_ONLY.contains(&t))
+}
+
 /// De qué hay que cuidarse en una orden, a simple vista (en español; se
 /// traduce al enseñarlo). No dice que lo demás sea seguro.
 pub fn warnings(cmd: &str) -> Vec<&'static str> {
@@ -213,7 +227,10 @@ pub fn warnings(cmd: &str) -> Vec<&'static str> {
             (r"\bgit\s+([^;&|]*\s)?(reset\s+[^;&|]*--hard|clean\s+[^;&|]*-[a-zA-Z]*f|checkout\s+(--\s|\.)|restore\s)", "Descarta cambios sin confirmar"),
             (r"(^|[\s;&|(])(mkfs\S*|fdisk|parted|wipefs)\s|(^|[\s;&|(])dd\s[^;&|]*of=", "Escribe directamente en un disco"),
             (r"(^|[\s;&|(])(chmod|chown)\s+[^;&|]*-[a-zA-Z]*R", "Cambia los permisos de una carpeta entera"),
-            (r"(^|[\s;&|(])(npm|pnpm|yarn|pip3?|cargo|gem|apt|apt-get|pacman|yay|dnf|brew)\s+([^;&|]*\s)?(install|add|-S\w*|i)\b", "Instala programas o bibliotecas"),
+            (
+                r"(^|[\s;&|(])(npm|pnpm|yarn|pip3?|cargo|gem|apt|apt-get|pacman|yay|dnf|brew)\s+([^;&|]*\s)?(install|add|-S\w*|i)\b",
+                "Instala programas o bibliotecas",
+            ),
             (r"(^|[\s;&|(])(npm|cargo)\s+publish\b", "Publica un paquete"),
             (r"(^|[\s;&|(])(kill|pkill|killall)\s", "Cierra otros programas"),
         ]

@@ -64,7 +64,8 @@ pub fn card<R>(ctx: &egui::Context, id: &str, anchor: Option<Rect>, ed: Rect, t:
 /// Un botón de esas tarjetas (`main`: el que se espera que se pulse).
 pub fn cbtn(ui: &mut Ui, label: &str, t: &Theme, s: f32, main: bool, on: bool) -> bool {
     let (fill, fg) = if main { (t.accent, t.on_accent) } else { (t.raised, t.fg) };
-    ui.add_enabled(on, egui::Button::new(RichText::new(tr(label)).font(FontId::new(s, FontFamily::Proportional)).color(fg)).fill(fill).corner_radius(5.0)).clicked()
+    ui.add_enabled(on, egui::Button::new(RichText::new(tr(label)).font(FontId::new(s, FontFamily::Proportional)).color(fg)).fill(fill).corner_radius(5.0))
+        .clicked()
 }
 
 /// Un botón que es solo un icono, del alto de los demás de la tarjeta.
@@ -155,7 +156,8 @@ impl App {
         // Una selección que acaba al principio de una línea no la incluye.
         let to = d.buf.line_of(if b > a { b - 1 } else { b }) + 1;
         let (x, y) = Self::lines_of(d, from, to);
-        self.inline = Some(Inline { doc: d.id, from, to, orig: d.buf.slice(x, y), input: String::new(), asked: vec![], job: None, result: None, err: None, focus: true });
+        self.inline =
+            Some(Inline { doc: d.id, from, to, orig: d.buf.slice(x, y), input: String::new(), asked: vec![], job: None, result: None, err: None, focus: true });
         self.ai.dismiss();
         self.popup = None;
     }
@@ -187,7 +189,10 @@ impl App {
             ed.orig
         );
         if let (Some(r), [prev @ .., now]) = (&ed.result, ed.asked.as_slice()) {
-            p.push_str(&format!("Antes te pidió: {}\nY propusiste esto para lo elegido:\n```\n{r}\n```\nAhora pide, sobre lo que propusiste: {now}\n", prev.join("; ")));
+            p.push_str(&format!(
+                "Antes te pidió: {}\nY propusiste esto para lo elegido:\n```\n{r}\n```\nAhora pide, sobre lo que propusiste: {now}\n",
+                prev.join("; ")
+            ));
         } else if let Some(now) = ed.asked.last() {
             p.push_str(&format!("Lo que pide el usuario: {now}\n"));
         }
@@ -291,7 +296,11 @@ impl App {
                     act = Do::Close;
                 }
                 let n = ed.to - ed.from;
-                ui.label(RichText::new(if n == 1 { format!("{} {}", tr("línea"), ed.from + 1) } else { format!("{} {}-{}", tr("líneas"), ed.from + 1, ed.to) }).font(FontId::proportional(s * 0.9)).color(t.muted));
+                ui.label(
+                    RichText::new(if n == 1 { format!("{} {}", tr("línea"), ed.from + 1) } else { format!("{} {}-{}", tr("líneas"), ed.from + 1, ed.to) })
+                        .font(FontId::proportional(s * 0.9))
+                        .color(t.muted),
+                );
             });
             if enter && ed.job.is_none() {
                 act = if !ed.input.trim().is_empty() {

@@ -434,35 +434,6 @@ pub fn abbreviation(before: &str) -> &str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn html() {
-        assert_eq!(expand_html("ul>li.item$*2").unwrap(), "<ul>\n\t<li class=\"item1\">$0</li>\n\t<li class=\"item2\"></li>\n</ul>");
-        assert_eq!(expand_html("a").unwrap(), "<a href=\"$0\"></a>");
-        assert_eq!(expand_html("div#x>p{hola}+img").unwrap(), "<div id=\"x\">\n\t<p>hola</p>\n\t<img src=\"$0\" alt=\"\">\n</div>");
-        assert_eq!(expand_html("div>p^span").unwrap(), "<div>\n\t<p>$0</p>\n</div>\n<span></span>");
-        assert_eq!(expand_html(".box").unwrap(), "<div class=\"box\">$0</div>");
-        assert!(expand_html("ul>li.item$*2>a").is_some());
-        assert!(expand_html("hola").is_none());
-        assert!(expand_html("ul>").is_none());
-        assert_eq!(abbreviation("  <p>ul>li"), "ul>li");
-        assert_eq!(abbreviation("x = div.a"), "div.a");
-    }
-
-    #[test]
-    fn css() {
-        assert_eq!(expand_css("m10").unwrap(), "margin: 10px;$0");
-        assert_eq!(expand_css("p10-20").unwrap(), "padding: 10px 20px;$0");
-        assert_eq!(expand_css("w50p").unwrap(), "width: 50%;$0");
-        assert_eq!(expand_css("df").unwrap(), "display: flex;$0");
-        assert_eq!(expand_css("c#f00").unwrap(), "color: #f00;$0");
-        assert!(expand_css("hola").is_none());
-    }
-}
-
 impl crate::app::App {
     /// Tab tras una abreviatura de Emmet: la expande. Devuelve si lo ha hecho.
     pub fn try_emmet(&mut self, popup: bool) -> bool {
@@ -554,5 +525,34 @@ impl crate::app::App {
         if esc || (outside && pos != Some(at)) {
             self.color_edit = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html() {
+        assert_eq!(expand_html("ul>li.item$*2").unwrap(), "<ul>\n\t<li class=\"item1\">$0</li>\n\t<li class=\"item2\"></li>\n</ul>");
+        assert_eq!(expand_html("a").unwrap(), "<a href=\"$0\"></a>");
+        assert_eq!(expand_html("div#x>p{hola}+img").unwrap(), "<div id=\"x\">\n\t<p>hola</p>\n\t<img src=\"$0\" alt=\"\">\n</div>");
+        assert_eq!(expand_html("div>p^span").unwrap(), "<div>\n\t<p>$0</p>\n</div>\n<span></span>");
+        assert_eq!(expand_html(".box").unwrap(), "<div class=\"box\">$0</div>");
+        assert!(expand_html("ul>li.item$*2>a").is_some());
+        assert!(expand_html("hola").is_none());
+        assert!(expand_html("ul>").is_none());
+        assert_eq!(abbreviation("  <p>ul>li"), "ul>li");
+        assert_eq!(abbreviation("x = div.a"), "div.a");
+    }
+
+    #[test]
+    fn css() {
+        assert_eq!(expand_css("m10").unwrap(), "margin: 10px;$0");
+        assert_eq!(expand_css("p10-20").unwrap(), "padding: 10px 20px;$0");
+        assert_eq!(expand_css("w50p").unwrap(), "width: 50%;$0");
+        assert_eq!(expand_css("df").unwrap(), "display: flex;$0");
+        assert_eq!(expand_css("c#f00").unwrap(), "color: #f00;$0");
+        assert!(expand_css("hola").is_none());
     }
 }

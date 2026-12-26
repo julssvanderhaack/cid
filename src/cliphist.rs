@@ -88,9 +88,8 @@ impl App {
 
     /// Al final del fotograma: lo que se ha copiado o pegado.
     pub fn clips_end(&mut self, ctx: &egui::Context) {
-        let mut got: Vec<String> = ctx.output(|o| {
-            o.commands.iter().filter_map(|c| if let egui::OutputCommand::CopyText(s) = c { Some(s.clone()) } else { None }).collect()
-        });
+        let mut got: Vec<String> =
+            ctx.output(|o| o.commands.iter().filter_map(|c| if let egui::OutputCommand::CopyText(s) = c { Some(s.clone()) } else { None }).collect());
         ctx.input(|i| {
             for e in &i.events {
                 if let egui::Event::Paste(s) = e {
@@ -146,10 +145,13 @@ mod clipboard_tests {
     use egui::{Context, Event, OutputCommand};
 
     fn copied(ctx: &Context) -> Vec<String> {
-        ctx.output_mut(|o| std::mem::take(&mut o.commands)).into_iter().filter_map(|c| match c {
-            OutputCommand::CopyText(text) => Some(text),
-            _ => None,
-        }).collect()
+        ctx.output_mut(|o| std::mem::take(&mut o.commands))
+            .into_iter()
+            .filter_map(|c| match c {
+                OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]

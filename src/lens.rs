@@ -83,7 +83,7 @@ impl App {
         self.lens.partial.insert(line, n);
         self.lens.pending = self.lens.pending.saturating_sub(1);
         // Se enseña en cuanto llega todo (o cada pocas, si son muchas).
-        if self.lens.pending == 0 || self.lens.partial.len() % 16 == 0 {
+        if self.lens.pending == 0 || self.lens.partial.len().is_multiple_of(16) {
             self.lens.refs = Some((doc, version, self.lens.partial.clone()));
         }
     }

@@ -14,7 +14,7 @@ use crate::pdfview::{Mode, Need, PdfAsk, PdfView, SideTab};
 use crate::widgets::{outline_button, ui_font, Look};
 use egui::{pos2, vec2, Align2, Id, Pos2, Rect, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 
 /// Qué ficheros se eligen para el PDF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,14 +160,13 @@ pub enum Done {
     Signed(PathBuf, String),
     Compare(String, String, String, String),
     Report(Vec<crate::pdfops::Check>),
-    Props(crate::pdfmeta::Props),
+    Props(Box<crate::pdfmeta::Props>),
     Combined(PathBuf, usize),
-    Fail(String),
 }
 
 #[derive(Default)]
 pub struct PdfTools {
-    jobs: Vec<Receiver<Done>>,
+    jobs: Vec<Job<Result<Done, String>>>,
     /// Firmar en cuanto se diga dónde (con el recuadro).
     sign: Option<SignForm>,
     /// El último certificado (para no tener que buscarlo cada vez).
@@ -298,8 +297,7 @@ impl App {
                 self.dialog = Some(Dialog::Pdf(Box::new(PdfDlg::Ocr(Box::new(OcrDlg { scope: 0, pages: String::new(), prep, review: true, error: None })))));
             }
             PdfCmd::Marks => {
-                let mut m = Marks::default();
-                m.last = pdf.pages;
+                let m = Marks { last: pdf.pages, ..Default::default() };
                 self.dialog = Some(Dialog::Pdf(Box::new(PdfDlg::Marks(Box::new(m), ["1".into(), pdf.pages.to_string(), "1".into(), "60".into()]))));
             }
             PdfCmd::Protect => {
@@ -312,16 +310,7 @@ impl App {
             PdfCmd::SignCert => self.open_sign(None),
             PdfCmd::Accessibility => {
                 let path = pdf.path.clone();
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let r = std::panic::catch_unwind(|| crate::pdfops::accessibility(&path)).unwrap_or_else(|_| Err("no se pudo leer".into()));
-                    let _ = tx.send(match r {
-                        Ok(c) => Done::Report(c),
-                        Err(e) => Done::Fail(e),
-                    });
-                    ctx.request_repaint();
-                });
-                self.pdft.jobs.push(rx);
+                self.pdft.jobs.push(Job::start("PDF: accesibilidad", &ctx, move |_| crate::pdfops::accessibility(&path).map(Done::Report)));
             }
             PdfCmd::ExportData => {
                 let stem = pdf.file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -356,21 +345,11 @@ impl App {
             }
             PdfCmd::Props => {
                 let (path, file, enc, pw) = pdf.props_input();
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<crate::pdfmeta::Props, String> {
-                        let doc = crate::pdfops::load(&path, None)?;
-                        let orig = std::fs::read(&file).map_err(|e| e.to_string())?;
-                        Ok(crate::pdfmeta::props(&doc, &orig, enc.as_ref(), pw.as_deref()))
-                    }))
-                    .unwrap_or_else(|_| Err("no se pudo leer".into()));
-                    let _ = tx.send(match r {
-                        Ok(p) => Done::Props(p),
-                        Err(e) => Done::Fail(e),
-                    });
-                    ctx.request_repaint();
-                });
-                self.pdft.jobs.push(rx);
+                self.pdft.jobs.push(Job::start("PDF: propiedades", &ctx, move |_| {
+                    let doc = crate::pdfops::load(&path, None)?;
+                    let orig = std::fs::read(&file).map_err(|e| e.to_string())?;
+                    Ok(Done::Props(Box::new(crate::pdfmeta::props(&doc, &orig, enc.as_ref(), pw.as_deref()))))
+                }));
             }
             PdfCmd::TurnView(_) => {}
             PdfCmd::ReadMode => {
@@ -433,17 +412,10 @@ impl App {
                 let me = pdf.path.clone();
                 let me_name = pdf.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let other_name = first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let read = |p: &Path| std::panic::catch_unwind(|| crate::pdf::plain_text(p)).unwrap_or_else(|_| Err("no se pudo leer".into()));
-                    let r = read(&me).and_then(|a| read(&first).map(|b| (a, b)));
-                    let _ = tx.send(match r {
-                        Ok((a, b)) => Done::Compare(me_name, a, other_name, b),
-                        Err(e) => Done::Fail(e),
-                    });
-                    ctx.request_repaint();
-                });
-                self.pdft.jobs.push(rx);
+                self.pdft.jobs.push(Job::start("PDF: comparar", &ctx, move |_| {
+                    let (a, b) = (crate::pdf::plain_text(&me)?, crate::pdf::plain_text(&first)?);
+                    Ok(Done::Compare(me_name, a, other_name, b))
+                }));
             }
             PdfPick::Cert => {
                 let p = first.to_string_lossy().into_owned();
@@ -475,28 +447,18 @@ impl App {
                 // En otro hilo (pueden ser muchos y grandes); al acabar se abre.
                 match pdf.current_for_combine() {
                     Ok((me, stem)) => {
-                        let (tx, rx) = channel();
                         let out = to.clone();
-                        std::thread::spawn(move || {
-                            let r = std::panic::catch_unwind(|| -> Result<usize, String> {
-                                let mut docs = vec![(stem, crate::pdfops::load(&me, None)?)];
-                                for f in &combine {
-                                    let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                                    docs.push((name, crate::pdfops::load(f, None).map_err(|e| format!("{}: {e}", f.display()))?));
-                                }
-                                let mut d = crate::pdfops::combine(docs)?;
-                                let n = crate::pdfops::pages(&d).len();
-                                crate::pdfops::write(&mut d, &out)?;
-                                Ok(n)
-                            })
-                            .unwrap_or_else(|_| Err("no se pudieron juntar".into()));
-                            let _ = tx.send(match r {
-                                Ok(n) => Done::Combined(out, n),
-                                Err(e) => Done::Fail(e),
-                            });
-                            ctx.request_repaint();
-                        });
-                        self.pdft.jobs.push(rx);
+                        self.pdft.jobs.push(Job::start("PDF: juntar", &ctx, move |_| {
+                            let mut docs = vec![(stem, crate::pdfops::load(&me, None)?)];
+                            for f in &combine {
+                                let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                                docs.push((name, crate::pdfops::load(f, None).map_err(|e| format!("{}: {e}", f.display()))?));
+                            }
+                            let mut d = crate::pdfops::combine(docs)?;
+                            let n = crate::pdfops::pages(&d).len();
+                            crate::pdfops::write(&mut d, &out)?;
+                            Ok(Done::Combined(out, n))
+                        }));
                         self.say(tr("Juntando los PDF…"), false);
                         return;
                     }
@@ -562,17 +524,7 @@ impl App {
             crate::pdfsign::Cert::File(PathBuf::from(&f.cert), f.secret.clone())
         };
         let opts = crate::pdfsign::SignOpts { reason: f.reason.clone(), location: f.location.clone(), visible: at, image, ..Default::default() };
-        let (tx, rx) = channel();
-        let o = out.clone();
-        std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(|| crate::pdfsign::sign_pdf(&input, &o, &cert, &opts)).unwrap_or_else(|_| Err("no se pudo firmar".into()));
-            let _ = tx.send(match r {
-                Ok(who) => Done::Signed(o, who),
-                Err(e) => Done::Fail(e),
-            });
-            ctx.request_repaint();
-        });
-        self.pdft.jobs.push(rx);
+        self.pdft.jobs.push(Job::start("PDF: firmar", &ctx, move |_| crate::pdfsign::sign_pdf(&input, &out, &cert, &opts).map(|who| Done::Signed(out, who))));
         self.say(tr("Firmando…"), false);
     }
 
@@ -610,16 +562,14 @@ impl App {
             }
             _ => {}
         }
-        let mut done = Vec::new();
-        self.pdft.jobs.retain(|rx| match rx.try_recv() {
-            Ok(d) => {
-                done.push(d);
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
-        });
-        for d in done {
+        for (_, d) in job::drain(&mut self.pdft.jobs) {
+            let d = match job::flat(d) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.say(e, true);
+                    continue;
+                }
+            };
             match d {
                 Done::Signed(p, who) => {
                     self.say(format!("{} {who}: {}", tr("Firmado por"), crate::chrome::short_path(&p.to_string_lossy())), false);
@@ -630,14 +580,13 @@ impl App {
                 Done::Report(checks) => self.dialog = Some(Dialog::Pdf(Box::new(PdfDlg::Report(checks)))),
                 Done::Props(p) => {
                     let info = p.info.clone();
-                    self.dialog = Some(Dialog::Pdf(Box::new(PdfDlg::Props(Box::new(PropsDlg { p, info, tab: 0 })))));
+                    self.dialog = Some(Dialog::Pdf(Box::new(PdfDlg::Props(Box::new(PropsDlg { p: *p, info, tab: 0 })))));
                 }
                 Done::Combined(p, n) => {
                     self.say(format!("{} {n} {}: {}", tr("Juntados:"), tr("páginas"), crate::chrome::short_path(&p.to_string_lossy())), false);
                     self.explorer.refresh();
                     self.actions.push(Action::OpenPath(p));
                 }
-                Done::Fail(e) => self.say(e, true),
             }
         }
     }

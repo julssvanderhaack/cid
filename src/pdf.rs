@@ -99,7 +99,7 @@ pub fn page_transforms_rot(path: &Path, rot: u8) -> Result<Vec<(f32, f32, [f64; 
 /// `region`, el trozo (de 0 a 1, como x0, y0, x1, y1). Para ver nítido con
 /// mucho aumento sin dibujar la página entera, que no cabría.
 pub fn render_view(path: &Path, n: usize, width: u32, rot: u8, region: Option<[f32; 4]>) -> Result<egui::ColorImage, String> {
-    if rot % 4 == 0 && region.is_none() {
+    if rot.is_multiple_of(4) && region.is_none() {
         return render_page(path, n, width);
     }
     let pdf = open(path)?;
@@ -111,8 +111,8 @@ pub fn render_view(path: &Path, n: usize, width: u32, rot: u8, region: Option<[f
     let (fw, fh) = (vw * scale, vh * scale);
     let u = region.unwrap_or([0.0, 0.0, 1.0, 1.0]).map(|x| x.clamp(0.0, 1.0) as f64);
     let (ox, oy) = ((u[0] * fw).floor(), (u[1] * fh).floor());
-    let tw = (((u[2] * fw).ceil() - ox).max(1.0)).min(16_000.0) as u16;
-    let th = (((u[3] * fh).ceil() - oy).max(1.0)).min(16_000.0) as u16;
+    let tw = ((u[2] * fw).ceil() - ox).clamp(1.0, 16_000.0) as u16;
+    let th = ((u[3] * fh).ceil() - oy).clamp(1.0, 16_000.0) as u16;
     let cache = RenderCache::new();
     let mut ctx = hayro::vello_cpu::RenderContext::new(tw, th);
     let transform = Affine::translate((-ox, -oy)) * Affine::scale(scale) * t * page.initial_transform(true).to_kurbo();
@@ -192,7 +192,7 @@ pub fn page_words_rot(path: &Path, n: usize, rot: u8) -> Option<(f32, f32, Vec<(
     let mut dev = TextDev::default();
     interpret_page(page, &mut ctx, &mut dev);
     let ws = words(&dev.glyphs);
-    if rot % 4 == 0 {
+    if rot.is_multiple_of(4) {
         return Some((w, h, ws));
     }
     let (t, vw, vh) = turn(w as f64, h as f64, rot);

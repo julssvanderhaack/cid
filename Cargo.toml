@@ -1,6 +1,6 @@
 [package]
 name = "cid"
-version = "0.9.9"
+version = "0.9.10"
 edition = "2021"
 description = "Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear"
 authors = ["Julio Albisua"]
@@ -56,7 +56,15 @@ default = ["una-instancia", "wayland"]
 una-instancia = []
 # Soltar ficheros y el pellizco del panel táctil hablando con Wayland
 # (solo en Linux y los BSD; en los demás sistemas no hace nada).
-wayland = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols"]
+# También el ratón y el teclado con que el agente usa el programa que prueba.
+wayland = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-protocols-misc"]
+
+# Lo que se le deja pasar a Clippy (lo demás es un error en el CI: ver
+# `pruebas/revisar.sh`). Son cosas de estilo: las funciones que dibujan
+# reciben muchas cosas, y una tupla de usar y tirar no necesita nombre.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
 
 # En Windows no hay `wl-paste`: el HTML y las imágenes del portapapeles.
 [target.'cfg(windows)'.dependencies]
@@ -65,8 +73,20 @@ arboard = "3"
 [profile.dev]
 opt-level = 1
 
+# Las dependencias, sin datos de depuración: se depura Cid, no ellas, y con
+# ellos `target` ocupa decenas de GB y el depurador pasa de 4 GB de memoria.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+# Las pruebas, sin optimizar y con lo justo para saber en qué línea fallan:
+# compilarlas pide 1 GB menos de memoria. Va aquí, y no solo en la orden, para
+# que valga también al lanzar una suelta.
+[profile.test]
+opt-level = 0
+
+[profile.test.package.cid]
+debug = "line-tables-only"
 
 [profile.release]
 opt-level = 3
@@ -81,6 +101,9 @@ libc = "0.2"
 wayland-client = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"], optional = true }
+# El ratón y el teclado virtuales (ver drive/wl.rs).
+wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
+wayland-protocols-misc = { version = "0.3", features = ["client"], optional = true }
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

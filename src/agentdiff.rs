@@ -15,7 +15,7 @@ use crate::widgets::{elide, text_w, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use similar::{DiffOp, TextDiff};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -44,7 +44,7 @@ type Stamp = Vec<(PathBuf, Option<(usize, usize)>, Option<(SystemTime, u64)>)>;
 pub struct Live {
     pub files: Arc<Vec<FileDiff>>,
     stamp: Stamp,
-    rx: Option<Receiver<Vec<FileDiff>>>,
+    job: Option<Job<Vec<FileDiff>>>,
     last: Option<Instant>,
     doc: Option<u64>,
 }
@@ -214,15 +214,12 @@ impl App {
     /// vuelve a contar (en otro hilo) y se pone al día la pestaña.
     pub fn agent_diff_tick(&mut self, ctx: &egui::Context) {
         let live = &mut self.agent.live;
-        if let Some(rx) = &live.rx {
-            match rx.try_recv() {
-                Ok(files) => {
-                    live.rx = None;
-                    self.agent_diff_arrived(files);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(_) => live.rx = None,
+        if let Some((_, r)) = job::take(&mut live.job) {
+            if let Ok(files) = r {
+                self.agent_diff_arrived(files);
             }
+        } else if live.job.is_some() {
+            return;
         }
         let a = &mut self.agent;
         if a.changes.is_empty() && a.live.stamp.is_empty() {
@@ -242,13 +239,7 @@ impl App {
         }
         a.live.stamp = now;
         let before = befores(&a.changes);
-        let (tx, rx) = channel();
-        a.live.rx = Some(rx);
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(collect(before));
-            ctx.request_repaint();
-        });
+        a.live.job = Some(Job::start("cambios del agente", ctx, move |_| collect(before)));
     }
 
     fn agent_diff_arrived(&mut self, files: Vec<FileDiff>) {
@@ -300,7 +291,7 @@ impl App {
     pub fn agent_diff_open(&mut self, path: Option<PathBuf>) {
         // Al día ya, sin esperar al otro hilo.
         let live = &mut self.agent.live;
-        live.rx = None;
+        live.job = None;
         live.stamp = stamp(&self.agent.changes);
         let files = collect(befores(&self.agent.changes));
         self.agent_diff_arrived(files);

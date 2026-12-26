@@ -9,6 +9,8 @@
 //!   qué. Va a `<carpeta de objetos>/cid-cobertura`.
 //!   Sin gnatcov, con gcov (viene con GNAT): se compila aparte con
 //!   `--coverage`, se ejecutan los programas y Cid lee lo que dice gcov.
+//! - C y C++ con CMake: lo mismo, con las pruebas de CTest y el gcov del
+//!   compilador que haya elegido CMake.
 //! - Rust: sin instalar nada: `cargo test` con `-C instrument-coverage` (de
 //!   rustc) y Cid junta las trazas con el llvm-cov de rustc o del sistema.
 //! - Python: coverage.py si ya está; si no, un rastreador propio de Cid
@@ -94,6 +96,8 @@ pub enum Kind {
     Gnatcov(Gpr),
     /// Ada sin gnatcov: gcov.
     AdaGcov(Gpr),
+    /// C y C++ con CMake y CTest: gcov.
+    Cmake,
     Rust,
     Python,
     Vitest,
@@ -116,6 +120,7 @@ impl Backend {
         match &self.kind {
             Kind::Gnatcov(g) => format!("gnatcov ({})", g.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
             Kind::AdaGcov(g) => format!("gcov ({})", g.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            Kind::Cmake => format!("ctest ({name})"),
             Kind::Rust => format!("cargo test ({name})"),
             Kind::Python => format!("Python ({name})"),
             Kind::Vitest => format!("vitest ({name})"),
@@ -129,10 +134,20 @@ impl Backend {
     fn exts(&self) -> &'static [&'static str] {
         match self.kind {
             Kind::Gnatcov(_) | Kind::AdaGcov(_) => &["adb"],
+            Kind::Cmake => &["txt"],
             Kind::Rust => &["rs"],
             Kind::Python => &["py"],
             Kind::Vitest | Kind::Jest | Kind::Node => &["js", "mjs", "cjs", "ts", "tsx", "jsx", "mts"],
             Kind::Go => &["go"],
+        }
+    }
+
+    /// Las del código que mide.
+    pub fn measures(&self) -> &'static [&'static str] {
+        match self.kind {
+            Kind::Gnatcov(_) | Kind::AdaGcov(_) => &["adb", "ads", "c", "h", "cpp", "cc", "cxx", "hpp"],
+            Kind::Cmake => &["c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl"],
+            _ => self.exts(),
         }
     }
 
@@ -162,6 +177,20 @@ impl Backend {
         match &self.kind {
             Kind::Gnatcov(g) => gnatcov_command(g, level),
             Kind::AdaGcov(g) => ada_gcov_command(g, &rep.at),
+            Kind::Cmake => {
+                // Compilado aparte: el `build` de siempre no se toca.
+                let at = cache_dir(&self.dir).join("cmake");
+                let build = q(&at);
+                let make = format!("cmake -S . -B {build} -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS=--coverage -DCMAKE_CXX_FLAGS=--coverage && cmake --build {build}");
+                let tests = format!("ctest --test-dir {build} --output-on-failure");
+                let helper = format!("{} --cid-cobertura gcov {build} {dir} {out}", q(cid_exe()));
+                // Sin lo que contaron las de la vez anterior.
+                if cfg!(windows) {
+                    Ok(format!("{CD} {dir} && {make} && (del /s /q {} >nul 2>nul & {tests} & {helper})", q(at.join("*.gcda"))))
+                } else {
+                    Ok(format!("{CD} {dir} && {make} && {{ find {build} -name '*.gcda' -delete; {tests}; f=$?; {helper} || exit 1; exit $f; }}"))
+                }
+            }
             Kind::Rust => {
                 // Las trazas y lo compilado con instrumentos, en la caché (no
                 // se toca el `target` de siempre).
@@ -180,9 +209,9 @@ impl Backend {
                 }
             }
             Kind::Python => {
-                let py = crate::sys::python();
-                let runner = if python_has(py, "pytest") { "-m pytest -v" } else { "-m unittest discover -v" };
-                if python_has(py, "coverage") {
+                let env = crate::pyenv::of(&self.dir, &self.dir);
+                let (py, runner) = (&env.cmd, env.tests(&self.dir));
+                if env.has("coverage") {
                     return Ok(then(format!("{py} -m coverage run {runner}"), format!("{py} -m coverage lcov -o {out}")));
                 }
                 // El rastreador de Cid.
@@ -220,6 +249,10 @@ impl Backend {
 
 /// Este mismo programa (para lo que se hace después de las pruebas).
 fn cid_exe() -> PathBuf {
+    #[cfg(all(test, unix))]
+    if let Some(p) = tests::stand_in() {
+        return p;
+    }
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cid"))
 }
 
@@ -230,16 +263,6 @@ fn cache_dir(dir: &Path) -> PathBuf {
     dir.hash(&mut h);
     let base = crate::sys::cache_base().unwrap_or_else(std::env::temp_dir);
     base.join("cid").join("cobertura").join(format!("{:016x}", h.finish()))
-}
-
-fn python_has(py: &str, module: &str) -> bool {
-    crate::sys::command(py)
-        .args(["-c", &format!("import {module}")])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
 /// gnatcov: instrumentar, compilar, ejecutar los programas y sacar el informe.
@@ -485,6 +508,20 @@ pub fn load(rep: &Report, root: &Path) -> Vec<FileCov> {
     out
 }
 
+/// Si se puede usar gnatcov en ese proyecto: está en el equipo o, con Alire,
+/// entre lo que pide el proyecto (tener Alire no es tener gnatcov).
+fn has_gnatcov(g: &Gpr) -> bool {
+    have("gnatcov") || (ada::tool(g) == Tool::Alire && std::fs::read_to_string(g.dir.join("alire.toml")).is_ok_and(|t| t.contains("gnatcov")))
+}
+
+/// El CMakeLists.txt de esa carpeta tiene pruebas.
+fn has_ctest(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("CMakeLists.txt")).is_ok_and(|t| {
+        let t = t.to_lowercase();
+        t.contains("enable_testing") || t.contains("include(ctest)") || t.contains("include( ctest )")
+    })
+}
+
 #[derive(Default)]
 pub struct Coverage {
     pub files: Vec<FileCov>,
@@ -492,6 +529,8 @@ pub struct Coverage {
     pub show: bool,
     /// En marcha: el informe que dejará.
     pub running: Option<Report>,
+    /// La ha pedido el agente: al usuario no se le cambia nada de lo que ve.
+    pub quiet: bool,
     /// De dónde salió lo que hay.
     pub from: Option<String>,
     /// Plegado en el panel.
@@ -537,11 +576,15 @@ impl App {
             gprs.extend(self.tests.gprs.iter().filter_map(|p| ada::parse_gpr(p)).filter(|g| !g.mains.is_empty()).take(1));
         }
         // Con gnatcov si está; si no, con gcov (viene con GNAT).
-        let gnatcov = have("gnatcov") || have("alr");
         for g in gprs {
             let dir = g.dir.clone();
-            let kind = if gnatcov || ada::tool(&g) == Tool::Alire { Kind::Gnatcov(g) } else { Kind::AdaGcov(g) };
+            let kind = if has_gnatcov(&g) { Kind::Gnatcov(g) } else { Kind::AdaGcov(g) };
             push(Backend { kind, dir });
+        }
+        // C y C++: lo que se configura desde la raíz, o desde donde estén las pruebas.
+        let tops = self.tests.project.iter().filter(|f| f.path.file_name().is_some_and(|n| n == "CMakeLists.txt")).filter_map(|f| crate::testrun::cmake_top(&f.path, root));
+        for dir in std::iter::once(root.as_path()).filter(|d| has_ctest(d)).chain(tops) {
+            push(Backend { kind: Kind::Cmake, dir: dir.to_path_buf() });
         }
         let up = |p: &Path, marker: &str| p.ancestors().skip(1).take_while(|d| d.starts_with(root)).find(|d| d.join(marker).is_file()).map(Path::to_path_buf);
         let ext_of = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -598,14 +641,15 @@ impl App {
             }
         };
         let b = self.coverage.backends[pick].clone();
+        if let Err(e) = self.start_coverage(&b, ctx) {
+            self.say(e, true);
+        }
+    }
+
+    /// Pasa las pruebas con esa herramienta, en el panel «Salida».
+    pub fn start_coverage(&mut self, b: &Backend, ctx: &egui::Context) -> Result<(), String> {
         let level = if LEVELS.contains(&self.settings.coverage_level.as_str()) { self.settings.coverage_level.clone() } else { "stmt+decision".into() };
-        let cmd = match b.command(&level) {
-            Ok(c) => c,
-            Err(e) => {
-                self.say(e, true);
-                return;
-            }
-        };
+        let cmd = b.command(&level)?;
         let rep = b.report();
         // Que no se lea un informe viejo si esta vez no sale.
         if rep.format != Format::Xcov {
@@ -633,6 +677,7 @@ impl App {
         }
         self.coverage.from = Some(b.label());
         self.coverage.running = Some(rep);
+        Ok(())
     }
 
     /// Dónde va el informe en HTML: `<proyecto>/.cid/cobertura.html`.
@@ -658,6 +703,10 @@ impl App {
     pub fn coverage_finished(&mut self) {
         let Some(rep) = self.coverage.running.take() else { return };
         let files = load(&rep, &self.root);
+        if std::mem::take(&mut self.coverage.quiet) {
+            self.coverage.files = files;
+            return;
+        }
         if files.is_empty() {
             self.say(tr("No ha salido informe de cobertura: mira la salida").into_owned(), true);
             return;
@@ -674,7 +723,7 @@ impl App {
     /// Al abrir el panel la primera vez: las herramientas, y el informe más
     /// reciente que ya hubiera (de Cid, o un `lcov.info` del proyecto).
     pub fn coverage_autoload(&mut self) {
-        if self.coverage.looked.as_ref() == Some(&self.root) || self.tests.scan_rx.is_some() || self.tests.scanned.is_none() {
+        if self.coverage.looked.as_ref() == Some(&self.root) || self.tests.scan.is_some() || self.tests.scanned.is_none() {
             return;
         }
         self.coverage.looked = Some(self.root.clone());
@@ -752,7 +801,9 @@ fn ada_gcov_command(g: &Gpr, out: &Path) -> Result<String, String> {
     if g.mains.is_empty() {
         return Err(format!("{} {}", tr("El proyecto no dice qué programas tiene («for Main use»):"), g.file.display()));
     }
-    if !have("gprbuild") {
+    // Con Alire, su GNAT y su gcov, que pueden no estar en el PATH.
+    let pre = if ada::tool(g) == Tool::Alire { "alr exec -- " } else { "" };
+    if pre.is_empty() && !have("gprbuild") {
         return Err(tr("Para compilar el proyecto de Ada hace falta gprbuild (viene con GNAT), y no está").into_owned());
     }
     let build = cache_dir(&g.dir).join("gcov");
@@ -766,8 +817,8 @@ fn ada_gcov_command(g: &Gpr, out: &Path) -> Result<String, String> {
             q(build.join(rel))
         })
         .collect();
-    let helper = format!("{} --cid-cobertura gcov {} {} {}", q(cid_exe()), q(&build), q(&g.dir), q(out));
-    let compile = format!("gprbuild -p -P {gpr} --relocate-build-tree={} -cargs --coverage -largs --coverage", q(&build));
+    let helper = format!("{pre}{} --cid-cobertura gcov {} {} {}", q(cid_exe()), q(&build), q(&g.dir), q(out));
+    let compile = format!("{pre}gprbuild -p -P {gpr} --relocate-build-tree={} -cargs --coverage -largs --coverage", q(&build));
     if cfg!(windows) {
         Ok(format!("{CD} {dir} && (if exist {b} rmdir /s /q {b}) & {compile} && ({runs} & ver>nul) & {helper}", dir = q(&g.dir), b = q(&build), runs = runs.join(" & ")))
     } else {
@@ -805,7 +856,7 @@ pub fn helper(args: &[String]) -> i32 {
 
 /// Una herramienta de LLVM: la de rustc (`llvm-tools`) o la del sistema
 /// (también con el número de versión, `llvm-cov-19`).
-fn llvm_tool(name: &str) -> Option<PathBuf> {
+pub fn llvm_tool(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     let out = |args: &[&str]| crate::sys::command("rustc").args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let vv = out(&["-vV"]).unwrap_or_default();
@@ -886,12 +937,11 @@ fn file_url(url: &str) -> Option<PathBuf> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
-            if let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        // (`get`: lo que sigue al «%» podría ser media letra)
+        if let Some(v) = rest.get(i + 1..i + 3).filter(|_| b[i] == b'%').and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
@@ -978,30 +1028,55 @@ fn lcov_record(out: &mut String, path: &Path, lines: &[(usize, u64)]) {
     let _ = writeln!(out, "LF:{}\nLH:{hit}\nend_of_record", lines.len());
 }
 
-/// gcov por cada `.gcda` de `build`: las líneas de los fuentes de `root`.
-fn gcov_report(build: &Path, root: &Path) -> Result<String, String> {
-    if !have("gcov") {
-        return Err(tr("No está gcov (viene con GCC / GNAT)").into_owned());
+/// El gcov que entiende lo de ese compilador: `/usr/bin/cc` → `/usr/bin/gcov`,
+/// `g++-14` → `gcov-14` y, con clang, `llvm-cov gcov`.
+fn gcov_beside(compiler: &Path) -> Option<Vec<PathBuf>> {
+    let name = compiler.file_name()?.to_string_lossy().into_owned();
+    let exe = |n: String| Some(compiler.with_file_name(n)).filter(|p| p.is_file());
+    if name.contains("clang") {
+        let ver = name.rsplit_once('-').map(|x| x.1).filter(|v| v.parse::<u32>().is_ok());
+        let own = ver.and_then(|v| exe(format!("llvm-cov-{v}"))).or_else(|| exe(if cfg!(windows) { "llvm-cov.exe".into() } else { "llvm-cov".into() }));
+        return Some(vec![own.or_else(|| llvm_tool("llvm-cov"))?, "gcov".into()]);
     }
-    let mut gcdas = Vec::new();
+    let own = ["g++", "gcc", "c++", "cc"].iter().filter(|c| name.contains(*c)).find_map(|c| exe(name.replacen(c, "gcov", 1)));
+    own.map(|p| vec![p])
+}
+
+/// El de lo compilado en `build`: CMake apunta con qué compilador lo ha hecho.
+fn gcov_tool(build: &Path) -> Option<Vec<PathBuf>> {
+    let cache = std::fs::read_to_string(build.join("CMakeCache.txt")).unwrap_or_default();
+    let set = |k: &str| cache.lines().find_map(|l| Some(l.strip_prefix(k)?.strip_prefix(':')?.split_once('=')?.1.trim())).filter(|v| !v.is_empty());
+    let used = set("CMAKE_CXX_COMPILER").or_else(|| set("CMAKE_C_COMPILER")).map(PathBuf::from);
+    used.and_then(|c| gcov_beside(&c)).or_else(|| have("gcov").then(|| vec!["gcov".into()]))
+}
+
+/// gcov por cada objeto de `build`: las líneas de los fuentes de `root`. Los
+/// que no ha usado ninguna prueba cuentan también, sin recorrer.
+fn gcov_report(build: &Path, root: &Path) -> Result<String, String> {
+    let Some(tool) = gcov_tool(build) else {
+        return Err(tr("No está gcov (viene con GCC / GNAT)").into_owned());
+    };
+    let (mut gcnos, mut ran) = (Vec::new(), false);
     let mut todo = vec![build.to_path_buf()];
     while let Some(d) = todo.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() {
                 todo.push(p);
-            } else if p.extension().is_some_and(|e| e == "gcda") {
-                gcdas.push(p);
+            } else if p.extension().is_some_and(|e| e == "gcno") {
+                gcnos.push(p);
+            } else {
+                ran |= p.extension().is_some_and(|e| e == "gcda");
             }
         }
     }
-    if gcdas.is_empty() {
+    if !ran {
         return Err(tr("Los programas no han dejado datos de cobertura (.gcda)").into_owned());
     }
     let mut all: std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<usize, u64>> = Default::default();
-    for g in &gcdas {
+    for g in &gcnos {
         let obj = g.parent().unwrap_or(build);
-        let o = crate::sys::command("gcov").args(["-t", "-o"]).arg(obj).arg(g).current_dir(root).output().map_err(|e| e.to_string())?;
+        let o = crate::sys::command(&tool[0]).args(&tool[1..]).args(["-t", "-o"]).arg(obj).arg(g).current_dir(root).output().map_err(|e| e.to_string())?;
         for (src, lines) in parse_gcov(&String::from_utf8_lossy(&o.stdout)) {
             let p = if Path::new(&src).is_absolute() { PathBuf::from(&src) } else { root.join(&src) };
             if !p.starts_with(root) || p.starts_with(build) {
@@ -1135,6 +1210,48 @@ pre span {{ display:block; padding:0 12px 0 0; white-space:pre; }} pre b {{ disp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// En las pruebas no hay un `cid` al que llamar: un guion que lanza estas
+    /// mismas pruebas pidiéndoles solo que hagan de él.
+    #[cfg(unix)]
+    pub(super) fn stand_in() -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        static AT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        AT.get_or_init(|| {
+            let me = std::env::current_exe().ok()?;
+            let p = me.with_extension("ayudante.sh");
+            let text = format!("#!/bin/bash\nCID_AYUDANTE=\"$(printf '%s\\037' \"${{@:2}}\")\" exec {} --ignored --exact coverage::tests::hace_de_cid --nocapture\n", q(me));
+            std::fs::write(&p, text).ok()?;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).ok()?;
+            Some(p)
+        })
+        .clone()
+    }
+
+    #[test]
+    #[ignore = "la lanza `stand_in`"]
+    fn hace_de_cid() {
+        let Ok(a) = std::env::var("CID_AYUDANTE") else { return };
+        let a: Vec<String> = a.split('\u{1f}').filter(|a| !a.is_empty()).map(str::to_string).collect();
+        assert_eq!(helper(&a), 0);
+    }
+
+    #[test]
+    fn el_gcov_de_cada_compilador() {
+        let d = std::env::temp_dir().join(format!("cid-gcov-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["gcov", "gcov-14", "x86_64-w64-mingw32-gcov", "llvm-cov"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let is = |c: &str| gcov_beside(&d.join(c)).map(|v| v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" "));
+        for (c, g) in [("cc", "gcov"), ("g++", "gcov"), ("gcc-14", "gcov-14"), ("x86_64-w64-mingw32-g++", "x86_64-w64-mingw32-gcov"), ("clang++", "llvm-cov gcov")] {
+            assert_eq!(is(c).as_deref(), Some(g), "{c}");
+        }
+        assert_eq!((is("g++-15"), is("tcc-9")), (None, None));
+        std::fs::write(d.join("CMakeCache.txt"), format!("# x\nCMAKE_C_COMPILER:FILEPATH={}\nCMAKE_CXX_COMPILER:FILEPATH=\n", d.join("gcc-14").display())).unwrap();
+        assert_eq!(gcov_tool(&d), Some(vec![d.join("gcov-14")]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn lee_un_xcov() {

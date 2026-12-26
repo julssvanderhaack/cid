@@ -91,9 +91,11 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
         "zsh" => script("zsh", format!("zsh {file}"), Some(("zsh -x".into(), format!("zsh -x {file}")))),
         "fish" => script("fish", format!("fish {file}"), None),
         "py" | "pyw" => {
-            let py = crate::sys::python();
-            let mut p = script(py, format!("{py} {file}"), Some(("pdb".into(), format!("{py} -m pdb {file}"))))?;
-            if crate::debug::debugpy().is_some() {
+            let env = crate::pyenv::of(&dir, root);
+            let py = &env.cmd;
+            let tool = if env.own { ".venv" } else { py };
+            let mut p = script(tool, format!("{py} {file}"), Some(("pdb".into(), format!("{py} -m pdb {file}"))))?;
+            if env.has("debugpy") {
                 p.debug = Some(("debugpy".into(), String::new()));
                 p.dap = Some(path.to_path_buf());
             }
@@ -153,7 +155,7 @@ pub fn plan(path: &Path, root: &Path) -> Option<Plan> {
         _ => {
             // Sin extensión conocida: lo que diga su «#!».
             let interp = shebang(path)?;
-            if interp.contains("python") && crate::debug::debugpy().is_some() {
+            if interp.contains("python") && crate::pyenv::of(&dir, root).has("debugpy") {
                 let tool = interp.rsplit(['/', ' ']).next().unwrap_or("").to_string();
                 let mut p = script(&tool, format!("{interp} {file}"), Some(("debugpy".into(), String::new())))?;
                 p.dap = Some(path.to_path_buf());
@@ -230,6 +232,24 @@ fn with_siblings(build: &str, path: &Path, root: &Path) -> String {
     }
 }
 
+/// Cómo se lanza `cmd` en una terminal para que al acabar diga con qué código
+/// (ver `turn::ended`) y luego quede una shell o, sin ella, nada que escuche.
+#[cfg(not(windows))]
+pub fn in_terminal(cmd: &str, shell: bool) -> (String, Vec<String>) {
+    let done = tr("terminado, código");
+    // (sin shell, Ctrl+C para el programa y aún se dice con qué código)
+    let (before, after) = if shell { ("", "exec \"${SHELL:-bash}\"") } else { ("trap ':' INT; ", "stty -echo 2>/dev/null; exec cat >/dev/null") };
+    ("bash".to_string(), vec!["-c".to_string(), format!("{before}{cmd}; c=$?; printf '\\n\\033[2m── {done} %s ──\\033[0m\\n' \"$c\"; {after}")])
+}
+
+#[cfg(windows)]
+pub fn in_terminal(cmd: &str, shell: bool) -> (String, Vec<String>) {
+    let done = tr("terminado, código");
+    let after = if shell { "" } else { " & for /L %i in (0,0,1) do @pause >nul" };
+    // Con /V el código de salida se lee al acabar (`!errorlevel!`), no al leer la línea.
+    ("cmd".to_string(), vec!["/V:ON".to_string(), "/S".to_string(), "/K".to_string(), format!("\"chcp 65001 >nul & {cmd} & echo. & echo ── {done} !errorlevel! ──{after}\"")])
+}
+
 impl App {
     /// El plan del fichero activo (solo ficheros locales, de texto y guardados alguna vez).
     pub fn run_plan(&self) -> Option<Plan> {
@@ -278,14 +298,13 @@ impl App {
 
     /// Una terminal nueva abajo que ejecuta `cmd` y luego se queda con la shell.
     pub fn run_in_terminal(&mut self, cmd: &str, dir: &Path, ctx: &egui::Context) {
-        let done = tr("terminado, código");
-        // Al acabar, el código de salida y la shell, para seguir ahí.
-        #[cfg(not(windows))]
-        let shell = ("bash".to_string(), vec!["-c".to_string(), format!("{cmd}; c=$?; printf '\\n\\033[2m── {done} %s ──\\033[0m\\n' \"$c\"; exec \"${{SHELL:-bash}}\"")]);
-        #[cfg(windows)]
-        // Con /V el código de salida se lee al acabar (`!errorlevel!`), no al leer la línea.
-        let shell = ("cmd".to_string(), vec!["/V:ON".to_string(), "/S".to_string(), "/K".to_string(),format!("\"chcp 65001 >nul & {cmd} & echo. & echo ── {done} !errorlevel! ──\"")]);
-        match TermPane::with_command(ctx, dir, Some(shell)) {
+        self.run_in_terminal_then(cmd, dir, true, ctx);
+    }
+
+    /// Lo mismo, y sin `shell` al acabar no queda nada escuchando: lo que el
+    /// agente le escriba a su programa nunca puede acabar siendo una orden.
+    pub fn run_in_terminal_then(&mut self, cmd: &str, dir: &Path, shell: bool, ctx: &egui::Context) {
+        match TermPane::with_command(ctx, dir, Some(in_terminal(cmd, shell))) {
             Ok(t) => {
                 self.terms.push(t);
                 self.term_cur = self.terms.len() - 1;

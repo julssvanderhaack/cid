@@ -62,7 +62,7 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8]) {
     out.extend_from_slice(&0x0409u16.to_le_bytes()); // el idioma
     out.extend_from_slice(&[0u8; 8]); // Version y Characteristics
     out.extend_from_slice(data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }

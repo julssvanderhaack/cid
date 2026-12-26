@@ -27,7 +27,7 @@ pub struct Momentum {
 
 impl Momentum {
     /// Mira la entrada de esta vez y, si toca, le añade el desplazamiento
-    /// de inercia. `skip`: donde no se hace (el visor de PDF lleva la suya).
+    /// de inercia. `skip`: donde no se hace (lo que lleva la suya: `Glide`).
     /// Devuelve si sigue deslizándose (hay que volver a dibujar).
     pub fn hook(&mut self, raw: &mut RawInput, skip: impl Fn(Pos2) -> bool) -> bool {
         let now = raw.time.unwrap_or(0.0);
@@ -85,6 +85,127 @@ impl Momentum {
         }
         self.coasting
     }
+}
+
+/// El desplazamiento de un documento (un PDF, la vista previa), como en Vista
+/// Previa: con su propia inercia, y con los bordes que se estiran al pasarse
+/// y vuelven. Quien lo usa pide que `Momentum` no actúe ahí
+/// (`App::momentum_skip`).
+#[derive(Default)]
+pub struct Glide {
+    /// La velocidad de los dedos (puntos por segundo).
+    vel: Vec2,
+    /// Sigue deslizándose tras soltarlos.
+    pub coasting: bool,
+    /// Cuándo se movieron por última vez.
+    last: f64,
+    /// Siguen en el touchpad (para que el borde aguante estirado).
+    touching: bool,
+}
+
+impl Glide {
+    /// Mira qué hacen los dedos (con el ratón encima del documento).
+    pub fn fingers(&mut self, ui: &egui::Ui) {
+        let (now, dt) = clock(ui);
+        let (fingers, lifted) = ui.input(|i| {
+            let (mut d, mut lifted) = (Vec2::ZERO, false);
+            for e in &i.events {
+                if let Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, modifiers, source } = e {
+                    if modifiers.ctrl || modifiers.command || *source == MouseWheelSource::Momentum {
+                        continue;
+                    }
+                    if *phase == TouchPhase::End {
+                        lifted = true;
+                    } else {
+                        d += *delta;
+                    }
+                }
+            }
+            (d, lifted)
+        });
+        if fingers != Vec2::ZERO {
+            self.coasting = false;
+            self.touching = true;
+            let v = fingers / dt.max(1.0 / 240.0);
+            self.vel = if now - self.last > 0.1 { v } else { self.vel * 0.3 + v * 0.7 };
+            self.last = now;
+        }
+        if lifted {
+            self.touching = false;
+            // Solo si iba moviéndose al soltar (no si los dedos se quedaron quietos).
+            self.coasting = now - self.last < 0.08 && self.vel.length() > 120.0;
+        }
+    }
+
+    /// Lo que se desliza esta vez por la inercia (un clic la para).
+    pub fn coast(&mut self, ui: &egui::Ui) -> Vec2 {
+        if !self.coasting {
+            return Vec2::ZERO;
+        }
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.coasting = false;
+            return Vec2::ZERO;
+        }
+        let (_, dt) = clock(ui);
+        let d = self.vel * dt;
+        self.vel *= (-dt * FRICTION).exp();
+        if self.vel.length() < STOP {
+            self.coasting = false;
+        }
+        ui.ctx().request_repaint();
+        d
+    }
+
+    /// Se ha ido a otro sitio (una tecla, un enlace…): ya no se desliza.
+    pub fn stop(&mut self) {
+        self.coasting = false;
+        self.touching = false;
+    }
+
+    /// Dónde queda lo que estaba en `before` y se quiere llevar a `y`, con el
+    /// final en `max`. Pasado el principio o el final, con los dedos (o la
+    /// inercia) se estira con resistencia; al soltar, vuelve con un muelle.
+    pub fn edge(&mut self, ui: &egui::Ui, before: f32, y: f32, max: f32, view_h: f32) -> f32 {
+        let (now, dt) = clock(ui);
+        let band = (view_h * 0.2).max(60.0);
+        let over = |y: f32| if y < 0.0 { y } else if y > max { y - max } else { 0.0 };
+        let edge = |o: f32| if o < 0.0 { o } else { max + o };
+        let (new, old) = (over(y), over(before));
+        // Los dedos quietos no avisan: se espera a que se levanten (y, por si
+        // eso no llegara, un segundo).
+        let touching = self.touching && now - self.last < 1.0;
+        if new != 0.0 && (touching || self.coasting) {
+            let prev = if old * new > 0.0 { old } else { 0.0 };
+            let extra = new - prev;
+            let o = if extra * new > 0.0 { prev + extra * 0.5 * (1.0 - prev.abs() / band).clamp(0.0, 1.0).powi(2) } else { new };
+            if self.coasting {
+                // La inercia choca con el borde: frena en seco y vuelve.
+                self.vel.y *= (-dt * 30.0).exp();
+                if self.vel.y.abs() < 40.0 {
+                    self.coasting = false;
+                }
+            }
+            ui.ctx().request_repaint();
+            edge(o.clamp(-band, band))
+        } else if new != 0.0 && old != 0.0 {
+            let o = if new.abs() < old.abs() { new } else { old } * (-dt * 14.0).exp();
+            ui.ctx().request_repaint();
+            if o.abs() >= 0.5 {
+                edge(o)
+            } else if new < 0.0 {
+                0.0
+            } else {
+                max
+            }
+        } else {
+            y.clamp(0.0, max)
+        }
+    }
+}
+
+/// La hora, y lo que ha pasado desde la vez anterior.
+fn clock(ui: &egui::Ui) -> (f64, f32) {
+    ui.input(|i| (i.time, i.stable_dt.min(0.05)))
 }
 
 /// Una lista que sigue en el final cuando le llega más por debajo. egui ya lo

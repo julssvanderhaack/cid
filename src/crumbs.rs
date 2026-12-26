@@ -108,7 +108,13 @@ impl App {
             if resp.hovered() && act.is_some() {
                 p.rect_filled(r, 4.0, t.raised);
             }
-            let color = if i + 1 == n_path { t.fg } else if i >= n_path { t.accent } else { t.muted };
+            let color = if i + 1 == n_path {
+                t.fg
+            } else if i >= n_path {
+                t.accent
+            } else {
+                t.muted
+            };
             p.text(pos2(x, y), Align2::LEFT_CENTER, name, font.clone(), color);
             if resp.clicked() {
                 if let Some(a) = act {

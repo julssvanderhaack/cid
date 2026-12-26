@@ -12,7 +12,6 @@ use crate::theme::{alpha, mix};
 use crate::widgets::{elide, text_w, ui_bold, ui_font, Icon, Look};
 use egui::{pos2, vec2, Align2, Id, Key, Rect, Ui};
 use std::process::Stdio;
-use std::sync::mpsc::channel;
 
 /// Los modos de permisos, en el orden en que los recorre Shift+Tab:
 /// (el de la CLI, el nombre corto, el del menú).
@@ -34,7 +33,7 @@ const LOCAL: &[(&str, &str)] = &[
     ("model", "Elegir el modelo"),
     ("effort", "Elegir el esfuerzo (cuánto piensa)"),
     ("plan", "Pasar al modo plan"),
-    ("btw", "Una pregunta aparte, sin pararle"),
+    ("btw", "Chat paralelo, sin pararle"),
     ("export", "Exportar la conversación a Markdown"),
     ("diff", "Revisar todos los cambios de la conversación"),
     ("login", "Iniciar la sesión de Claude Code"),
@@ -187,7 +186,7 @@ impl App {
             }
             // Con algo escrito, lo que mejor casa; sin nada, en su orden.
             if !q.is_empty() {
-                scored.sort_by(|a, b| b.0.cmp(&a.0));
+                scored.sort_by_key(|x| std::cmp::Reverse(x.0));
             }
             let items: Vec<(String, String, String)> = scored.into_iter().take(40).map(|(_, it)| it).collect();
             self.agent.comp_cache = Some((key, items));
@@ -408,11 +407,11 @@ impl App {
         }
         let mut c = crate::sys::shell(&cmd);
         c.current_dir(&self.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (tx, rx) = channel();
-        let c2 = ctx.clone();
-        std::thread::spawn(move || {
+        // En su grupo: al pararla se va también lo que haya lanzado ella.
+        crate::procs::own_group(&mut c);
+        self.agent.shell_rx = Some(crate::job::Job::keyed("orden del chat", cmd, ctx, move |stop| {
             // Con tope: un «!npm run dev» no acaba nunca y bloqueaba las demás.
-            let out = match crate::sys::output_limited(&mut c, std::time::Duration::from_secs(120), 256 * 1024) {
+            match crate::sys::output_until(&mut c, std::time::Duration::from_secs(120), 256 * 1024, stop.flag()) {
                 Ok((o, timed_out)) => {
                     let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
                     if timed_out {
@@ -431,18 +430,15 @@ impl App {
                     t
                 }
                 Err(e) => e.to_string(),
-            };
-            let _ = tx.send((cmd, out));
-            c2.request_repaint();
-        });
-        self.agent.shell_rx = Some(rx);
+            }
+        }));
     }
 
     /// Recoge lo que ha devuelto la orden de «!».
     pub(crate) fn agent_shell_tick(&mut self) {
-        let Some((cmd, out)) = self.agent.shell_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        let Some((cmd, out)) = crate::job::take(&mut self.agent.shell_rx) else { return };
+        let out = out.unwrap_or_else(|e| e.to_string());
         let a = &mut self.agent;
-        a.shell_rx = None;
         let lines: Vec<&str> = out.trim_end().lines().collect();
         let mut shown = format!("! {cmd}");
         for l in lines.iter().take(30) {

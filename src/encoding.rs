@@ -10,12 +10,16 @@
 /// Las letras de 0x80–0x9F en Windows-1252 (las que no existen, como en
 /// Latin-1: el mismo código de control).
 const CP1252: [char; 32] = [
-    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜',
-    '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š',
+    '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
 ];
 
 pub(crate) fn byte_char(b: u8) -> char {
-    if (0x80..0xA0).contains(&b) { CP1252[(b - 0x80) as usize] } else { b as char }
+    if (0x80..0xA0).contains(&b) {
+        CP1252[(b - 0x80) as usize]
+    } else {
+        b as char
+    }
 }
 
 /// La letra como byte de Windows-1252, si cabe.
@@ -88,14 +92,19 @@ pub fn utf16_mark(head: &[u8]) -> u8 {
 /// Si es UTF-16 con marca (y un número par de bytes): como `utf16_mark`.
 #[cfg(test)]
 pub fn utf16_kind(bytes: &[u8]) -> u8 {
-    if bytes.len() % 2 == 0 { utf16_mark(bytes) } else { 0 }
+    if bytes.len().is_multiple_of(2) {
+        utf16_mark(bytes)
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
 /// El texto de un UTF-16 con marca (sin ella); `None` si está roto.
 pub fn decode_utf16(bytes: &[u8]) -> Option<String> {
     let be = utf16_kind(bytes) == 2;
-    let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+    let units: Vec<u16> =
+        bytes[2..].as_chunks::<2>().0.iter().map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
     String::from_utf16(&units).ok()
 }
 

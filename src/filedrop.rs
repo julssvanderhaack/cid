@@ -67,10 +67,8 @@ impl Dispatch<WlDataOffer, ()> for State {
                     }
                 }
             }
-            wl_data_offer::Event::Action { dnd_action } => {
-                if state.drag.as_ref().is_some_and(|(o, _)| o == offer) {
-                    state.action = matches!(dnd_action, WEnum::Value(a) if !a.is_empty());
-                }
+            wl_data_offer::Event::Action { dnd_action } if state.drag.as_ref().is_some_and(|(o, _)| o == offer) => {
+                state.action = matches!(dnd_action, WEnum::Value(a) if !a.is_empty());
             }
             _ => {}
         }
@@ -81,12 +79,10 @@ impl Dispatch<WlDataDevice, ()> for State {
     fn event(state: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_data_device::Event::DataOffer { id } => state.pending.push((id, false)),
-            wl_data_device::Event::Selection { id } => {
+            wl_data_device::Event::Selection { id: Some(id) } => {
                 // El portapapeles no es cosa de este módulo.
-                if let Some(id) = id {
-                    state.pending.retain(|(o, _)| *o != id);
-                    id.destroy();
-                }
+                state.pending.retain(|(o, _)| *o != id);
+                id.destroy();
             }
             wl_data_device::Event::Enter { serial, x, y, id, .. } => {
                 if let Some((old, _)) = state.drag.take() {
@@ -165,7 +161,7 @@ pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
         let Some(rest) = line.strip_prefix("file://") else { continue };
         // Puede llevar el nombre del equipo delante de la ruta.
         let Some(start) = rest.find('/') else { continue };
-        let raw = rest[start..].as_bytes();
+        let raw = &rest.as_bytes()[start..];
         let mut bytes = Vec::with_capacity(raw.len());
         let mut i = 0;
         while i < raw.len() {

@@ -1638,7 +1638,7 @@ pub fn accessibility(path: &Path) -> Result<Vec<Check>, String> {
     // Fuentes incrustadas.
     let mut fonts = 0;
     let mut loose = HashSet::new();
-    for (_, o) in doc.objects.iter() {
+    for o in doc.objects.values() {
         let Ok(d) = o.as_dict() else { continue };
         if d.get(b"Type").and_then(Object::as_name).ok() != Some(b"Font") || d.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Type0") {
             continue;

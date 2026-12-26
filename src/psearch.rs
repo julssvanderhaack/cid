@@ -3,12 +3,12 @@
 //! de Buscar; un clic lleva a la línea.
 
 use crate::app::{Action, App};
+use crate::job::{self, Job};
 use crate::theme::{alpha, mix};
 use crate::widgets::{button, checkbox, elide, field, mono, text_w, ui_bold, ui_font, Look};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, vec2, Align2, Id, Key, Rect, Sense, Ui};
 use std::path::Path;
-use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
 
 const HIT_MAX: usize = 5000;
@@ -40,7 +40,7 @@ pub struct ProjectSearch {
     marked: Option<usize>,
     ran: Option<(String, bool, bool, bool)>,
     typed: Option<(String, Instant)>,
-    rx: Option<Receiver<Found>>,
+    job: Option<Job<Found>>,
     files: Vec<String>,
     rows: Vec<Row>,
     hits: usize,
@@ -166,7 +166,7 @@ impl App {
         ps.word = true;
         ps.ran = Some((ps.query.clone(), false, true, self.settings.ignore_case));
         ps.typed = None;
-        ps.rx = None;
+        ps.job = None;
         ps.files = found.files;
         ps.rows = found.rows;
         ps.hits = found.hits;
@@ -248,7 +248,7 @@ impl App {
         let ps = &mut self.psearch;
         let key = (ps.query.clone(), ps.regex, ps.word, self.settings.ignore_case);
         ps.typed = None;
-        if ps.ran.as_ref() == Some(&key) && ps.rx.is_none() {
+        if ps.ran.as_ref() == Some(&key) && ps.job.is_none() {
             return;
         }
         ps.ran = Some(key.clone());
@@ -259,18 +259,11 @@ impl App {
             ps.files.clear();
             ps.hits = 0;
             ps.error = None;
-            ps.rx = None;
+            ps.job = None;
             return;
         }
-        let (tx, rx) = channel();
-        ps.rx = Some(rx);
         let root = self.root.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let found = search(&root, &key.0, key.1, key.2, key.3);
-            let _ = tx.send(found);
-            ctx.request_repaint();
-        });
+        ps.job = Some(Job::start("buscar en el proyecto", &self.ctx, move |_| search(&root, &key.0, key.1, key.2, key.3)));
     }
 
     /// El panel, debajo del conmutador fichero / proyecto.
@@ -284,15 +277,17 @@ impl App {
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
 
         // Lo que llega del hilo.
-        if let Some(rx) = &self.psearch.rx {
-            if let Ok(found) = rx.try_recv() {
-                let ps = &mut self.psearch;
-                ps.files = found.files;
-                ps.rows = found.rows;
-                ps.hits = found.hits;
-                ps.truncated = found.truncated;
-                ps.error = found.error;
-                ps.rx = None;
+        if let Some((_, r)) = job::take(&mut self.psearch.job) {
+            let ps = &mut self.psearch;
+            match r {
+                Ok(found) => {
+                    ps.files = found.files;
+                    ps.rows = found.rows;
+                    ps.hits = found.hits;
+                    ps.truncated = found.truncated;
+                    ps.error = found.error;
+                }
+                Err(e) => ps.error = Some(e.to_string()),
             }
         }
         // Lo encontrado puede ya no estar donde estaba.
@@ -350,7 +345,7 @@ impl App {
         let ps = &self.psearch;
         let (summary, bad) = if let Some(e) = &ps.error {
             (e.clone(), true)
-        } else if ps.rx.is_some() {
+        } else if ps.job.is_some() {
             ("Buscando…".to_string(), false)
         } else if ps.ran.as_ref().is_none_or(|k| k.0.is_empty()) {
             (String::new(), false)
@@ -362,7 +357,7 @@ impl App {
         };
         // Abrirlo todo en una pestaña.
         let mut w = w;
-        if self.psearch.hits > 0 && self.psearch.rx.is_none() {
+        if self.psearch.hits > 0 && self.psearch.job.is_none() {
             let br = Rect::from_center_size(pos2(x + w - 11.0, y + s * 0.8), vec2(22.0, 22.0));
             let resp = crate::widgets::icon_button(ui, br, Id::unique("ps-tab"), crate::widgets::Icon::Tabs, lk, false, true);
             if resp.clicked() {
@@ -406,8 +401,7 @@ impl App {
             self.psearch.marked = None;
         }
         let marked = self.psearch.marked;
-        for k in first..visible.len().min(first + (list.height() / row_h) as usize + 2) {
-            let i = visible[k];
+        for (k, &i) in visible.iter().enumerate().skip(first).take((list.height() / row_h) as usize + 2) {
             let r = Rect::from_min_size(pos2(list.left() + 8.0, list.top() + k as f32 * row_h - scroll), vec2(list.width() - 16.0, row_h));
             let resp = ui.interact(r.intersect(list), Id::unique(("ps-row", i)), Sense::click());
             if marked == Some(i) {
@@ -520,4 +514,3 @@ impl App {
         y + h + 10.0
     }
 }
-

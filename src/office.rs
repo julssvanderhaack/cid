@@ -21,7 +21,9 @@ const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 /// Un documento de texto con formato que Cid sabe leer: Word (`.docx`, y el
 /// antiguo `.doc`), OpenDocument (`.odt`, de LibreOffice) y RTF.
 pub fn is_word(path: &Path) -> bool {
-    path.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "fodt" | "rtf"))
+    path.extension().is_some_and(|e| {
+        matches!(e.to_string_lossy().to_lowercase().as_str(), "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "fodt" | "rtf")
+    })
 }
 
 /// Un `.docx` de verdad (los demás formatos se pasan antes a `.docx`).
@@ -88,14 +90,9 @@ pub fn to_pdf(path: &Path) -> Result<PathBuf, String> {
 }
 
 /// [`to_pdf`] en otro hilo.
-pub fn start_pages(path: &Path, ctx: &egui::Context) -> std::sync::mpsc::Receiver<Result<PathBuf, String>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (p, c) = (path.to_path_buf(), ctx.clone());
-    std::thread::spawn(move || {
-        let _ = tx.send(to_pdf(&p));
-        c.request_repaint();
-    });
-    rx
+pub fn start_pages(path: &Path, ctx: &egui::Context) -> crate::job::Job<Result<PathBuf, String>> {
+    let p = path.to_path_buf();
+    crate::job::Job::start("páginas de Word", ctx, move |_| to_pdf(&p))
 }
 
 /// Lo que se ha leído de un `.docx`: el HTML (con su título, si lo tiene).
@@ -329,7 +326,13 @@ impl Conv {
                     Some(h) => out.push_str(&format!("<a href=\"{}\">{inner}</a>", esc(&h))),
                     None => out.push_str(&inner),
                 }
-            } else if is(&c, W, "ins") || is(&c, W, "smartTag") || is(&c, W, "fldSimple") || is(&c, W, "customXml") || is(&c, W, "sdt") || is(&c, W, "sdtContent") {
+            } else if is(&c, W, "ins")
+                || is(&c, W, "smartTag")
+                || is(&c, W, "fldSimple")
+                || is(&c, W, "customXml")
+                || is(&c, W, "sdt")
+                || is(&c, W, "sdtContent")
+            {
                 out.push_str(&self.inline(c, extra));
             } else if is(&c, W, "bookmarkStart") {
                 if let Some(name) = c.attribute((W, "name")).filter(|n| !n.starts_with('_')) {

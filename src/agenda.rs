@@ -491,7 +491,6 @@ impl App {
     }
 
     /// El formulario del evento. Devuelve si hay que cerrarlo.
-    #[allow(clippy::too_many_arguments)]
     pub fn event_form_ui(&mut self, ui: &mut Ui, full: Rect, f: &mut EventForm, lk: &Look, id: Id, enter: bool, bh: f32) -> bool {
         use crate::widgets::{checkbox, field, outline_button};
         let t = lk.t.clone();
@@ -1002,7 +1001,7 @@ mod tests {
         let e = f.to_event().unwrap();
         assert_eq!((e.date.as_str(), e.end_date.as_str(), e.time.as_str()), ("2026-12-08", "2026-12-10", ""));
         assert!(e.covers("2026-12-09") && !e.covers("2026-12-11") && e.multi_day());
-        let ics = to_ics(&[e.clone()]);
+        let ics = to_ics(std::slice::from_ref(&e));
         assert!(ics.contains("DTSTART;VALUE=DATE:20261208") && ics.contains("DTEND;VALUE=DATE:20261211"));
         let f = EventForm { title: "9-11 Reunión".into(), from: "2026-12-08".into(), from_time: "10:00".into(), ..Default::default() };
         let e = f.to_event().unwrap();

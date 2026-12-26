@@ -157,7 +157,12 @@ impl App {
         }
         let text = if keep.is_empty() { tail(lines, TAIL) } else { keep.into_iter().map(|i| lines[i].clone()).collect::<Vec<_>>().join("\n") };
         let text = format!("La prueba «{name}» de {rel} ha fallado.\n{text}");
-        self.ask_about_output(&format!("{} {short}", tr("Prueba")), text, "Esta prueba falla: busca por qué y arréglalo (si lo que está mal es la prueba, dímelo antes de cambiarla).", ctx);
+        self.ask_about_output(
+            &format!("{} {short}", tr("Prueba")),
+            text,
+            "Esta prueba falla: busca por qué y arréglalo (si lo que está mal es la prueba, dímelo antes de cambiarla).",
+            ctx,
+        );
     }
 
     /// Lo elegido en la terminal (o lo último que se ve en ella).

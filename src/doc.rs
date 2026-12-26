@@ -2,6 +2,7 @@
 //! las órdenes de edición.
 
 use crate::buffer::Buffer;
+use crate::fault::{SaveError, SaveWhy};
 use crate::syntax::{DocSyntax, Syntaxes};
 use std::path::{Path, PathBuf};
 
@@ -75,7 +76,7 @@ pub struct Doc {
     pub sheet: Option<Box<crate::sheet::SheetView>>,
     /// Un documento (Word, OpenDocument…) repartido en páginas: se prepara en
     /// otro hilo y se ve con el visor de PDF (en `pdf`).
-    pub pages_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    pub pages_rx: Option<crate::job::Job<Result<PathBuf, String>>>,
     /// Las páginas apartadas mientras se lee de corrido (con el ojo, o al buscar).
     pub pages_off: Option<Box<crate::media::PdfView>>,
     /// El documento se lee de corrido, sin páginas.
@@ -106,6 +107,8 @@ pub struct Doc {
     /// La respuesta viaja con la pestaña si cambia de ventana.
     pub upload: Option<crate::remote::Upload>,
     pub format: Option<crate::tasks::FormatJob>,
+    /// Por qué no se guardó, o no se subió, la última vez (si fue mal).
+    pub fault: Option<Box<crate::fault::Fault>>,
     /// Ampliar la selección: de dónde se venía (cursor, ancla) y a qué se llegó.
     pub grow: Vec<((usize, usize), (usize, usize))>,
     last: Kind,
@@ -244,6 +247,7 @@ impl Doc {
             remote: None,
             upload: None,
             format: None,
+            fault: None,
             grow: Vec::new(),
             last: Kind::None,
         }
@@ -286,8 +290,16 @@ impl Doc {
         self.io_at = std::time::Instant::now();
     }
 
-    fn shape(&self) -> crate::textio::Shape {
+    pub fn shape(&self) -> crate::textio::Shape {
         crate::textio::Shape { crlf: self.crlf, cr_only: self.cr_only, bom: self.bom, latin1: self.latin1, utf16: self.utf16 }
+    }
+
+    /// Cómo se guardará. Si no es como está en el disco, queda sin guardar.
+    pub fn set_shape(&mut self, s: crate::textio::Shape) {
+        if s != self.shape() {
+            (self.crlf, self.cr_only, self.bom, self.latin1, self.utf16) = (s.crlf, s.cr_only, s.bom, s.latin1, s.utf16);
+            self.buf.mark_unsaved();
+        }
     }
 
     /// En qué columnas se parte una línea larga y en cuántas filas; `None` si
@@ -428,9 +440,9 @@ impl Doc {
         Ok(doc)
     }
 
-    pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
+    pub fn save_to(&mut self, path: &Path) -> Result<(), SaveError> {
         if self.office {
-            return Err("es de solo lectura".into());
+            return Err(SaveError::before(SaveWhy::ReadOnly));
         }
         let start = std::time::Instant::now();
         let mut shape = self.shape();
@@ -438,14 +450,14 @@ impl Doc {
         let converted = shape.latin1 && shape.utf16 == 0 && !crate::textio::fits_latin1(self.buf.rope());
         shape.latin1 &= !converted;
         let rope = self.buf.rope();
-        crate::fsutil::write_atomic_with(path, &mut |w| crate::textio::write(rope, &shape, w)).map_err(|e| e.to_string())?;
+        crate::fsutil::save_file(path, &mut |w| crate::textio::write(rope, &shape, w))?;
         if converted {
             self.enc_note = Some(crate::i18n::tr("Tenía letras que no caben en Latin-1: se ha guardado en UTF-8").into_owned());
             self.latin1 = false;
         }
         self.buf.mark_saved();
         self.buf.break_group();
-        self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         self.io_done(start);
         Ok(())
     }

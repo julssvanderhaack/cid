@@ -12,7 +12,7 @@ use std::io::{ErrorKind, Read, Write};
 const BLOCK: usize = 1 << 20;
 
 /// Cómo está escrito un fichero, para volver a dejarlo igual.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Shape {
     pub crlf: bool,
     pub cr_only: bool,
@@ -182,7 +182,7 @@ fn load_utf16(r: &mut impl Read, block: usize, be: bool) -> Result<Sink, String>
         if n % 2 != 0 {
             return Err(bad());
         }
-        units.extend(buf[..n].chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }));
+        units.extend(buf[..n].as_chunks::<2>().0.iter().map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }));
         let last = n < buf.len();
         // La primera mitad de una pareja espera a la otra.
         let half = units.last().copied().filter(|u| !last && (0xD800..0xDC00).contains(u));
@@ -440,5 +440,110 @@ mod tests {
         assert!(load_bytes(&[0xFF, 0xFE, 0x3D, 0xD8]).unwrap_err().contains("UTF-16"));
         assert!(write(&Rope::from_str("日"), &Shape { latin1: true, ..Default::default() }, &mut Vec::new()).is_err());
         assert!(!fits_latin1(&Rope::from_str("日")) && fits_latin1(&Rope::from_str("€ñ")));
+    }
+
+    use crate::fuzz::{rounds, Rng};
+
+    /// Un texto al azar. Con `narrow`, solo letras de Windows-1252, y cada una
+    /// seguida de una normal (dos seguidas pueden ser una letra de UTF-8, y
+    /// entonces nadie sabe cuál de las dos cosas es).
+    fn any_text(r: &mut Rng, narrow: bool) -> String {
+        const WIDE: &[&str] = &["ñ", "€", "日本", "👍", "👨‍👩‍👧", "e\u{301}", "\u{7f}", "\u{feff}", "\u{2028}", "\u{85}"];
+        const NARROW: &[&str] = &["ña", "é ", "€5", "“a", "\u{81}x", "ÿ."];
+        let mut s = String::from("a");
+        for _ in 0..r.below(120) {
+            match r.below(8) {
+                0 | 1 => s.push('\n'),
+                2 | 3 => s.push_str(r.pick::<&str>(if narrow { NARROW } else { WIDE })),
+                4 => s.push_str(&"x".repeat(r.below(40))),
+                _ => s.push_str(r.pick::<&str>(&["a", " ", "\t", "fn ", "9"])),
+            }
+        }
+        s
+    }
+
+    /// Cualquier texto, con cualquier codificación y salto de línea, se lee
+    /// igual que se escribió, y guardarlo otra vez deja los mismos bytes.
+    #[test]
+    fn ida_y_vuelta_al_azar() {
+        for seed in 0..rounds() * 3 {
+            let mut r = Rng::new(seed);
+            let utf16 = if r.chance(30) { 1 + r.below(2) as u8 } else { 0 };
+            let latin1 = utf16 == 0 && r.chance(40);
+            let text = any_text(&mut r, latin1);
+            let eol = r.below(3);
+            let shape = Shape { crlf: eol == 1, cr_only: eol == 2, bom: utf16 == 0 && !latin1 && r.chance(30), latin1, utf16 };
+            let mut bytes = Vec::new();
+            write(&Rope::from_str(&text), &shape, &mut bytes).unwrap();
+            let block = 16 << r.below(9);
+            let who = format!("semilla {seed}, bloques de {block}, {shape:?}, {text:?}");
+            let got = load_by(|| Ok(Drip(&bytes, 1 + (seed as usize % 97))), bytes.len() as u64, block).unwrap();
+            assert!(got.rope == text.as_str(), "{who}: se lee {:?}", got.rope.to_string());
+            assert_eq!(got.repaired, 0, "{who}");
+            // Sin saltos no se sabe cuál era, ni sin letras raras la codificación.
+            let seen =
+                Shape { crlf: shape.crlf && text.contains('\n'), cr_only: shape.cr_only && text.contains('\n'), latin1: latin1 && !text.is_ascii(), ..shape };
+            assert_eq!(got.shape, seen, "{who}");
+            let mut again = Vec::new();
+            write(&got.rope, &got.shape, &mut again).unwrap();
+            assert!(again == bytes, "{who}: guardar sin tocar cambia el fichero");
+        }
+    }
+
+    /// Unos bytes cualesquiera: no se cae, da igual de qué tamaño sean los
+    /// bloques, y lo que se guarda se vuelve a leer igual.
+    #[test]
+    fn bytes_al_azar() {
+        const BITS: &[&[u8]] = &[
+            b"a",
+            b"\n",
+            b"\r\n",
+            b"\r",
+            "ñ".as_bytes(),
+            "👍".as_bytes(),
+            b"\xE2\x82",
+            b"\xF0\x9F",
+            b"\x92",
+            b"\xFF",
+            b"\xC3",
+            b"\xED\xA0\x80",
+            b" fin ",
+            b"\xEF\xBB\xBF",
+        ];
+        for seed in 0..rounds() * 3 {
+            let mut r = Rng::new(seed);
+            let mut bytes: Vec<u8> = match r.below(6) {
+                0 => vec![0xEF, 0xBB, 0xBF],
+                1 => vec![0xFF, 0xFE],
+                2 => vec![0xFE, 0xFF],
+                _ => vec![],
+            };
+            for _ in 0..r.below(60) {
+                match r.below(10) {
+                    0 => bytes.push(r.next() as u8),
+                    1 => bytes.extend(std::iter::repeat_n(b'x', r.below(50))),
+                    _ => bytes.extend_from_slice(r.pick::<&[u8]>(BITS)),
+                }
+            }
+            let read = |b: &[u8], block: usize| load_by(|| Ok(Drip(b, 61)), b.len() as u64, block);
+            let (a, b) = (read(&bytes, SMALL), read(&bytes, 16 << r.below(7)));
+            let who = format!("semilla {seed}: {bytes:?}");
+            let (Ok(a), Ok(b)) = (&a, &b) else {
+                assert_eq!(a.err(), b.err(), "{who}");
+                continue;
+            };
+            assert!(a.rope == b.rope && a.shape == b.shape && a.repaired == b.repaired, "{who}: según los bloques, {a:?} o {b:?}");
+            if a.shape.utf16 == 0 && crate::encoding::utf16_mark(&bytes) != 0 {
+                continue; // un UTF-16 al que le falta medio carácter: no se sabe qué es
+            }
+            // Se guarda y se vuelve a leer: el mismo texto, y ya no cambia más.
+            let mut one = Vec::new();
+            write(&a.rope, &a.shape, &mut one).unwrap();
+            let c = read(&one, SMALL).unwrap();
+            assert!(c.rope == a.rope, "{who}: se guarda {one:?} y se lee {:?}", c.rope.to_string());
+            let mut two = Vec::new();
+            write(&c.rope, &c.shape, &mut two).unwrap();
+            assert!(two == one, "{who}: {one:?} → {two:?}");
+        }
     }
 }

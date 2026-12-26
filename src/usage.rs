@@ -9,6 +9,7 @@
 use crate::agent::{find_cli, CODEX_ID, COPILOT_ID};
 use crate::app::{Action, App};
 use crate::i18n::tr;
+use crate::job::{self, Job};
 use crate::theme::{alpha, mix};
 use crate::widgets::{button, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui};
@@ -19,7 +20,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -113,11 +114,6 @@ pub fn has_usage(agent: &str) -> bool {
     kind(agent).is_some()
 }
 
-enum Msg {
-    Limits(Result<Vec<Row>, String>),
-    Counted(Counted),
-}
-
 /// La ventanita abierta.
 pub struct Panel {
     pub at: egui::Pos2,
@@ -126,7 +122,9 @@ pub struct Panel {
     opened: Instant,
     limits: Option<Result<Vec<Row>, String>>,
     counted: Option<Counted>,
-    rx: Receiver<Msg>,
+    asking: Option<Job<Result<Vec<Row>, String>>>,
+    /// Los límites solo vienen con el recuento en los de Codex.
+    counting: Option<Job<(Counted, Option<Vec<Row>>)>>,
 }
 
 // ---------------------------------------------------------------- leer
@@ -488,30 +486,17 @@ impl App {
         if self.agent.usage.take().is_some() {
             return;
         }
-        let (tx, rx) = channel();
         let tz = self.agent.tz();
-        {
-            let (tx, ctx) = (tx.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let files = read_all(kind);
-                if kind == Kind::Codex {
-                    let last = files.iter().filter_map(|f| f.limits.as_ref()).max_by_key(|l| l.0);
-                    let _ = tx.send(Msg::Limits(last.map(|l| l.1.clone()).ok_or_else(|| tr("Llegan con la primera respuesta").into_owned())));
-                }
-                let _ = tx.send(Msg::Counted(count(&files, crate::agent::now_secs(), tz)));
-                ctx.request_repaint();
-            });
-        }
-        if kind == Kind::Claude {
+        let counting = Job::start("uso: contar", ctx, move |_| {
+            let files = read_all(kind);
+            let last = files.iter().filter_map(|f| f.limits.as_ref()).max_by_key(|l| l.0).map(|l| l.1.clone());
+            (count(&files, crate::agent::now_secs(), tz), last)
+        });
+        let asking = (kind == Kind::Claude).then(|| {
             let cli = find_cli(self.settings.agent_cli.trim());
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let r = cli.ok_or_else(|| tr("No se encuentra Claude Code").into_owned()).and_then(|c| ask_claude(&c));
-                let _ = tx.send(Msg::Limits(r));
-                ctx.request_repaint();
-            });
-        }
-        self.agent.usage = Some(Panel { at, ctx: ctx.clone(), agent, opened: Instant::now(), limits: None, counted: None, rx });
+            Job::start("uso: límites", ctx, move |_| cli.ok_or_else(|| tr("No se encuentra Claude Code").into_owned()).and_then(|c| ask_claude(&c)))
+        });
+        self.agent.usage = Some(Panel { at, ctx: ctx.clone(), agent, opened: Instant::now(), limits: None, counted: None, asking, counting: Some(counting) });
     }
 
     /// La ventanita del uso.
@@ -520,10 +505,14 @@ impl App {
         if u.agent != self.agent.cur {
             return;
         }
-        while let Ok(m) = u.rx.try_recv() {
-            match m {
-                Msg::Limits(l) => u.limits = Some(l),
-                Msg::Counted(c) => u.counted = Some(c),
+        if let Some(l) = job::take_result(&mut u.asking) {
+            u.limits = Some(l);
+        }
+        if let Some((_, r)) = job::take(&mut u.counting) {
+            let (counted, limits) = r.unwrap_or_default();
+            u.counted = Some(counted);
+            if u.agent == CODEX_ID {
+                u.limits = Some(limits.ok_or_else(|| tr("Llegan con la primera respuesta").into_owned()));
             }
         }
         // Si la CLI no los dice, los que llegaron con la última respuesta.

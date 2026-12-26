@@ -13,7 +13,7 @@ use crate::widgets::{text_w, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Key, Rect, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 
 /// Una hoja de cálculo que Cid sabe leer.
 pub fn is_sheet(path: &Path) -> bool {
@@ -267,7 +267,7 @@ pub struct SheetView {
     sheets: Vec<Sheet>,
     pub cur: usize,
     pub error: Option<String>,
-    rx: Option<Receiver<Result<Vec<Sheet>, String>>>,
+    job: Option<Job<Result<Vec<Sheet>, String>>>,
     pub zoom: f32,
     scroll: Vec2,
     /// Lo elegido: de `anchor` a `cursor` (fila, columna).
@@ -289,7 +289,7 @@ impl SheetView {
             sheets: vec![],
             cur: 0,
             error: None,
-            rx: None,
+            job: None,
             zoom: 1.0,
             scroll: Vec2::ZERO,
             anchor: (0, 0),
@@ -305,14 +305,10 @@ impl SheetView {
     /// Un libro: se lee en otro hilo.
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
         let mut v = Self::empty(path, false);
-        let (tx, rx) = channel();
-        let (p, c) = (path.to_path_buf(), ctx.clone());
-        std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(|| load_book(&p)).unwrap_or_else(|_| Err(crate::i18n::tr("no es una hoja de cálculo que se pueda leer").into_owned()));
-            let _ = tx.send(r);
-            c.request_repaint();
-        });
-        v.rx = Some(rx);
+        let p = path.to_path_buf();
+        v.job = Some(Job::start("hoja de cálculo", ctx, move |_| {
+            std::panic::catch_unwind(|| load_book(&p)).unwrap_or_else(|_| Err(crate::i18n::tr("no es una hoja de cálculo que se pueda leer").into_owned()))
+        }));
         v
     }
 
@@ -371,22 +367,18 @@ impl SheetView {
     /// Dibuja la hoja. Devuelve si se ha pulsado en ella.
     pub fn ui(&mut self, ui: &mut Ui, rect: Rect, lk: &Look, interactive: bool, keys: bool) -> bool {
         let t = lk.t.clone();
-        if let Some(rx) = &self.rx {
-            if let Ok(r) = rx.try_recv() {
-                self.rx = None;
-                match r {
-                    Ok(s) => self.sheets = s,
-                    Err(e) => self.error = Some(e),
-                }
-            }
+        match job::take_result(&mut self.job) {
+            Some(Ok(s)) => self.sheets = s,
+            Some(Err(e)) => self.error = Some(e),
+            None => {}
         }
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.bg);
         let s = lk.size;
-        if self.rx.is_some() || self.error.is_some() || self.sheets.is_empty() {
+        if self.job.is_some() || self.error.is_some() || self.sheets.is_empty() {
             let (msg, col) = match &self.error {
                 Some(e) => (e.clone(), t.red),
-                None if self.rx.is_some() => (crate::i18n::tr("Leyendo…").into_owned(), t.muted),
+                None if self.job.is_some() => (crate::i18n::tr("Leyendo…").into_owned(), t.muted),
                 None => (crate::i18n::tr("Vacío").into_owned(), t.muted),
             };
             p.text(rect.center(), Align2::CENTER_CENTER, msg, ui_font(s), col);
@@ -651,8 +643,8 @@ impl SheetView {
             let y = cells.top() + r as f32 * rh - scroll.y;
             pc.hline(cells.left()..=(cells.left() + total_w - scroll.x).min(cells.right()), y, Stroke::new(1.0, grid_col));
         }
-        for c in first_c..=last_c {
-            let x = cells.left() + xs[c] - scroll.x;
+        for left in xs.iter().take(last_c + 1).skip(first_c) {
+            let x = cells.left() + left - scroll.x;
             pc.vline(x, cells.top()..=(cells.top() + total_h - scroll.y).min(cells.bottom()), Stroke::new(1.0, grid_col));
         }
         // El cursor.

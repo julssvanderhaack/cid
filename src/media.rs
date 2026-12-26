@@ -3,12 +3,12 @@
 //! de PDF está en `pdfview.rs`.
 
 use crate::i18n::tr;
+use crate::job::{self, Job};
 use crate::theme::mix;
 use crate::viewsel::ViewMenu;
 use crate::widgets::{ui_font, Look};
 use egui::{pos2, vec2, Align2, Color32, ColorImage, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
 
 pub fn is_image(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -26,7 +26,7 @@ const FRAME_BUDGET: usize = 320 * 1024 * 1024; // bytes de todos los fotogramas 
 type Decoded = (Vec<(ColorImage, f32)>, [usize; 2]);
 
 pub struct ImageView {
-    rx: Option<Receiver<Result<Decoded, String>>>,
+    job: Option<Job<Result<Decoded, String>>>,
     frames: Vec<(TextureHandle, f32)>, // con lo que dura cada uno, en segundos
     pub size: [usize; 2],
     pub error: Option<String>,
@@ -80,15 +80,10 @@ fn decode(path: &Path, max_side: u32) -> Result<Decoded, String> {
 
 impl ImageView {
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
-        let (p, c) = (path.to_path_buf(), ctx.clone());
+        let p = path.to_path_buf();
         let max_side = ctx.input(|i| i.max_texture_side).min(8192) as u32;
-        std::thread::spawn(move || {
-            let _ = tx.send(decode(&p, max_side));
-            c.request_repaint();
-        });
         Self {
-            rx: Some(rx),
+            job: Some(Job::start("imagen", ctx, move |_| decode(&p, max_side))),
             frames: vec![],
             size: [0, 0],
             error: None,
@@ -110,21 +105,17 @@ impl ImageView {
 
     pub fn ui(&mut self, ui: &mut Ui, rect: Rect, lk: &Look, interactive: bool, pinch: f32) -> bool {
         let t = &lk.t;
-        if let Some(rx) = &self.rx {
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok((frames, size)) => {
-                        self.size = size;
-                        self.frames = frames
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (img, d))| (ui.ctx().load_texture(format!("{}#{i}", self.name), img, TextureOptions::LINEAR), d))
-                            .collect();
-                    }
-                    Err(e) => self.error = Some(e),
-                }
-                self.rx = None;
+        match job::take_result(&mut self.job) {
+            Some(Ok((frames, size))) => {
+                self.size = size;
+                self.frames = frames
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (img, d))| (ui.ctx().load_texture(format!("{}#{i}", self.name), img, TextureOptions::LINEAR), d))
+                    .collect();
             }
+            Some(Err(e)) => self.error = Some(e),
+            None => {}
         }
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, t.surface);
@@ -150,7 +141,13 @@ impl ImageView {
             // La rueda acerca o aleja hacia el ratón; arrastrar mueve; doble clic la ajusta.
             if let Some(mouse) = resp.hover_pos() {
                 let (dy, zd) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
-                let factor = if (pinch - 1.0).abs() > 0.0005 { pinch } else if (zd - 1.0).abs() > 0.001 { zd } else { (dy * 0.004).exp() };
+                let factor = if (pinch - 1.0).abs() > 0.0005 {
+                    pinch
+                } else if (zd - 1.0).abs() > 0.001 {
+                    zd
+                } else {
+                    (dy * 0.004).exp()
+                };
                 if (factor - 1.0).abs() > 0.0005 {
                     let new = (scale * factor).clamp(fit.min(0.05), 32.0);
                     let rel = mouse - rect.center() - self.offset;
@@ -234,7 +231,7 @@ pub use crate::pdfview::PdfView;
 // ---- una imagen dentro de una vista previa ------------------------------------
 
 pub struct Picture {
-    rx: Option<Receiver<Result<Decoded, String>>>,
+    job: Option<Job<Result<Decoded, String>>>,
     tex: Option<TextureHandle>,
     size: [usize; 2],
     name: String,
@@ -242,30 +239,19 @@ pub struct Picture {
 
 impl Picture {
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
-        let (p, c) = (path.to_path_buf(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(decode(&p, 4096));
-            c.request_repaint();
-        });
-        Self { rx: Some(rx), tex: None, size: [0, 0], name: path.to_string_lossy().into_owned() }
+        let p = path.to_path_buf();
+        Self { job: Some(Job::start("imagen", ctx, move |_| decode(&p, 4096))), tex: None, size: [0, 0], name: path.to_string_lossy().into_owned() }
     }
 
     /// La textura y su tamaño, cuando ya se ha leído.
     pub fn get(&mut self, ctx: &egui::Context) -> Option<(egui::TextureId, [usize; 2])> {
-        if let Some(rx) = &self.rx {
-            if let Ok(res) = rx.try_recv() {
-                if let Ok((mut frames, size)) = res {
-                    if !frames.is_empty() {
-                        let (img, _) = frames.swap_remove(0);
-                        self.size = size;
-                        self.tex = Some(ctx.load_texture(format!("pic:{}", self.name), img, TextureOptions::LINEAR));
-                    }
-                }
-                self.rx = None;
+        if let Some(Ok((mut frames, size))) = job::take_result(&mut self.job) {
+            if !frames.is_empty() {
+                let (img, _) = frames.swap_remove(0);
+                self.size = size;
+                self.tex = Some(ctx.load_texture(format!("pic:{}", self.name), img, TextureOptions::LINEAR));
             }
         }
         self.tex.as_ref().map(|t| (t.id(), self.size))
     }
 }
-

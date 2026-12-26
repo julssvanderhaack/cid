@@ -289,11 +289,7 @@ impl Doc {
             return false;
         }
         let cl = self.buf.line_of(self.caret.min(self.buf.len_chars()));
-        let target = if down {
-            marks.iter().find(|l| **l > cl).or(marks.first())
-        } else {
-            marks.iter().rev().find(|l| **l < cl).or(marks.last())
-        };
+        let target = if down { marks.iter().find(|l| **l > cl).or(marks.first()) } else { marks.iter().rev().find(|l| **l < cl).or(marks.last()) };
         if let Some(&l) = target {
             self.set_caret(self.buf.line_start(l.min(self.buf.len_lines() - 1)), false);
             self.center = true;

@@ -3,9 +3,9 @@
 
 use crate::app::{Action, App};
 use crate::code::Wait;
+use crate::dialogs::{Menu, MenuItem};
 use crate::i18n::tr;
 use crate::lsp::CodeAction;
-use crate::dialogs::{Menu, MenuItem};
 use std::time::{Duration, Instant};
 
 impl App {

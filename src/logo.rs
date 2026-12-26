@@ -1,4 +1,4 @@
-use egui::{Color32, ColorImage, Id, Painter, Rect, TextureHandle, TextureOptions, pos2};
+use egui::{pos2, Color32, ColorImage, Id, Painter, Rect, TextureHandle, TextureOptions};
 
 pub fn draw(p: &Painter, rect: Rect) {
     let ctx = p.ctx();

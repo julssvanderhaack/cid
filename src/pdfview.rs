@@ -12,7 +12,9 @@ use crate::widgets::{draw_icon, icon_button, text_w, ui_bold, ui_font, Icon, Loo
 use egui::{pos2, vec2, Align2, Color32, ColorImage, FontId, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use crate::fault::{Kept, SaveError, SaveOp, SaveWhy};
+use crate::job::{self, Job};
+use std::sync::mpsc::{channel, Receiver};
 
 #[path = "pdfedit.rs"]
 mod edit;
@@ -274,11 +276,11 @@ pub struct PdfView {
     pub pages: usize,
     ratio: f32, // alto / ancho de la página
     textures: HashMap<usize, (TextureHandle, u32)>, // con el ancho en píxeles al que se dibujó
-    pending: HashSet<usize>,
     thumbs: HashMap<usize, TextureHandle>,
-    thumb_pending: HashSet<usize>,
-    tx: Sender<(usize, u32, Result<ColorImage, String>)>,
-    rx: Receiver<(usize, u32, Result<ColorImage, String>)>,
+    /// Lo que se está dibujando en otros hilos (la página y su ancho): las
+    /// páginas y las miniaturas, aparte.
+    page_jobs: Vec<Job<Result<ColorImage, String>, (usize, u32)>>,
+    thumb_jobs: Vec<Job<Result<ColorImage, String>, (usize, u32)>>,
     pub scroll: f32,
     pub zoom: f32,
     /// Dos páginas, una al lado de la otra.
@@ -303,13 +305,8 @@ pub struct PdfView {
     zoom_vel: f32,
     coast: bool,
     zoom_at: Option<Pos2>,
-    /// Lo mismo al desplazar con dos dedos: la velocidad (puntos por
-    /// segundo), si sigue deslizándose tras soltarlos, y cuándo se movió.
-    scroll_vel: egui::Vec2,
-    scroll_coast: bool,
-    scroll_t: f64,
-    /// Los dedos siguen en el touchpad (para estirar el borde al pasarse).
-    scroll_touch: bool,
+    /// Lo mismo al desplazar con dos dedos, y los bordes que ceden.
+    glide: crate::momentum::Glide,
     /// El tamaño que piden los dedos (en logaritmo), aunque se pase de los
     /// límites: lo que se ve cede con resistencia y luego vuelve.
     pinch_raw: f32,
@@ -317,9 +314,7 @@ pub struct PdfView {
     goal_at: Option<Pos2>,
     /// El texto de las páginas cercanas, que se pide según se van viendo.
     texts: HashMap<usize, PageText>,
-    text_pending: HashSet<usize>,
-    ttx: Sender<(usize, Option<PageText>)>,
-    trx: Receiver<(usize, Option<PageText>)>,
+    text_jobs: Vec<Job<Option<PageText>, usize>>,
     /// No se puede sacar el texto.
     no_text: bool,
     /// Lo elegido con el ratón, por palabras: de dónde a dónde (las dos incluidas).
@@ -336,7 +331,9 @@ pub struct PdfView {
     /// Se puede rellenar, firmar y guardar (no en lo que es una copia, como un Word hecho páginas).
     pub editable: bool,
     // Lo que hay dentro del PDF, leído en otro hilo.
-    srx: Option<Receiver<Result<Inside, String>>>,
+    srx: Option<Job<Result<Inside, String>>>,
+    /// La ventana en la que se ve, para despertarla al acabar un trabajo.
+    wake: Option<egui::Context>,
     /// De cada página: tamaño tal como se ve y la transformación de sus coordenadas.
     geom: Vec<(f32, f32, [f64; 6])>,
     links: Vec<Link>,
@@ -387,7 +384,7 @@ pub struct PdfView {
     work: PathBuf,
     serial: usize,
     queue: edit::Queue,
-    job: Option<edit::Job>,
+    job: Option<edit::OpJob>,
     /// La contraseña con la que se abrió y el cifrado que tenía.
     password: Option<String>,
     enc: Option<lopdf::EncryptionState>,
@@ -425,7 +422,7 @@ pub struct PdfView {
     /// Arrastrando miniaturas: cuáles y desde qué página.
     thumb_drag: Option<(Vec<usize>, usize)>,
     sigs: Option<Vec<crate::pdfsign::SigInfo>>,
-    sig_rx: Option<Receiver<Result<Vec<crate::pdfsign::SigInfo>, String>>>,
+    sig_job: Option<Job<Result<Vec<crate::pdfsign::SigInfo>, String>>>,
     calc_order: Vec<lopdf::ObjectId>,
     /// Lo que se dice al acabar algo (y si es un error): la ventana lo enseña.
     pub notice: Option<(String, bool)>,
@@ -445,7 +442,7 @@ pub struct PdfView {
     layers: Vec<crate::pdfmeta::Layer>,
     /// Las capas apagadas (solo en lo que se ve).
     layers_off: HashSet<lopdf::ObjectId>,
-    layer_rx: Option<Receiver<Result<(), String>>>,
+    layer_job: Option<Job<Result<(), String>>>,
     attachments: Vec<crate::pdfmeta::Attachment>,
     /// El PDF que se dibuja sin los campos (para volver a él al cambiar las capas).
     bare: Option<std::sync::Arc<Vec<u8>>>,
@@ -455,9 +452,8 @@ pub struct PdfView {
     pub thumb_zoom: f32,
     /// El trozo que se ve, dibujado aparte con todo detalle (con mucho zoom).
     tiles: HashMap<usize, (Rect, u32, TextureHandle)>,
-    tile_pending: HashSet<usize>,
-    tile_tx: Sender<(usize, u32, Rect, Result<ColorImage, String>)>,
-    tile_rx: Receiver<(usize, u32, Rect, Result<ColorImage, String>)>,
+    /// La página, el ancho entero y el trozo.
+    tile_jobs: Vec<Job<Result<ColorImage, String>, (usize, u32, Rect)>>,
     /// La respuesta que se está escribiendo a un comentario.
     reply_text: String,
     /// El modo lectura (a pantalla completa, sin nada más).
@@ -504,19 +500,14 @@ struct Inside {
 
 impl PdfView {
     pub fn open(path: &Path) -> Self {
-        let (tx, rx) = channel();
-        let (ttx, trx) = channel();
-        let (tile_tx, tile_rx) = channel();
         let mut v = Self {
             path: path.to_path_buf(),
             pages: 0,
             ratio: 1.414,
             textures: HashMap::new(),
-            pending: HashSet::new(),
             thumbs: HashMap::new(),
-            thumb_pending: HashSet::new(),
-            tx,
-            rx,
+            page_jobs: Vec::new(),
+            thumb_jobs: Vec::new(),
             scroll: 0.0,
             zoom: 1.0,
             two: false,
@@ -532,16 +523,11 @@ impl PdfView {
             zoom_vel: 0.0,
             coast: false,
             zoom_at: None,
-            scroll_vel: egui::Vec2::ZERO,
-            scroll_coast: false,
-            scroll_t: 0.0,
-            scroll_touch: false,
+            glide: Default::default(),
             pinch_raw: 0.0,
             goal_at: None,
             texts: HashMap::new(),
-            text_pending: HashSet::new(),
-            ttx,
-            trx,
+            text_jobs: Vec::new(),
             no_text: false,
             sel: None,
             press: None,
@@ -551,6 +537,7 @@ impl PdfView {
             chrome: true,
             editable: true,
             srx: None,
+            wake: None,
             geom: Vec::new(),
             links: Vec::new(),
             outline: Vec::new(),
@@ -614,7 +601,7 @@ impl PdfView {
             page_sel: Default::default(),
             thumb_drag: None,
             sigs: None,
-            sig_rx: None,
+            sig_job: None,
             calc_order: Vec::new(),
             notice: None,
             need: None,
@@ -627,15 +614,13 @@ impl PdfView {
             labels: Vec::new(),
             layers: Vec::new(),
             layers_off: HashSet::new(),
-            layer_rx: None,
+            layer_job: None,
             attachments: Vec::new(),
             bare: None,
             outline_filter: String::new(),
             thumb_zoom: 1.0,
             tiles: HashMap::new(),
-            tile_pending: HashSet::new(),
-            tile_tx,
-            tile_rx,
+            tile_jobs: Vec::new(),
             reply_text: String::new(),
             read_mode: false,
             disk: None,
@@ -668,12 +653,8 @@ impl PdfView {
 
     /// Lee en otro hilo los enlaces, el índice y los campos.
     fn read_inside(&mut self) {
-        let (tx, rx) = channel();
         let (path, rot, off) = (self.path.clone(), self.view_rot, self.layers_off.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(read_inside_with(&path, rot, &off));
-        });
-        self.srx = Some(rx);
+        self.srx = Some(Job::with("PDF: lo de dentro", (), self.wake.clone(), move |_| read_inside_with(&path, rot, &off)));
     }
 
     /// Una caja de texto suya (un campo, buscar, la página) tiene el teclado,
@@ -683,21 +664,15 @@ impl PdfView {
         self.focus_new || self.page_edit_new || self.locked || self.find.as_ref().is_some_and(|f| f.focus) || self.typing_box.is_some() || ctx.memory(|m| m.focused().is_some_and(|f| f == a || f == b || f == c))
     }
 
-    /// Vuelve a dibujar las páginas desde cero. Con un canal nuevo: lo que
-    /// aún se estaba dibujando con el PDF de antes se pierde por el camino.
+    /// Vuelve a dibujar las páginas desde cero. Al soltar los trabajos, lo
+    /// que aún se estaba dibujando con el PDF de antes se pierde por el camino.
     fn redraw(&mut self) {
-        let (tx, rx) = channel();
-        self.tx = tx;
-        self.rx = rx;
         self.textures.clear();
         self.thumbs.clear();
-        self.pending.clear();
-        self.thumb_pending.clear();
+        self.page_jobs.clear();
+        self.thumb_jobs.clear();
         self.tiles.clear();
-        self.tile_pending.clear();
-        let (tile_tx, tile_rx) = channel();
-        self.tile_tx = tile_tx;
-        self.tile_rx = tile_rx;
+        self.tile_jobs.clear();
     }
 
     /// Hay cosas rellenadas o firmas sin guardar.
@@ -828,10 +803,12 @@ impl PdfView {
     }
 
     /// Guarda lo rellenado y las firmas en `to` (el mismo PDF u otro).
-    pub fn save_to(&mut self, to: &Path) -> Result<(), String> {
+    pub fn save_to(&mut self, to: &Path) -> Result<(), SaveError> {
+        // Montar el PDF: hasta que está entero no se toca el fichero.
+        let build = |e: String| SaveError::before(SaveWhy::Text(e));
         // Si aún se estaba leyendo, se espera (sin eso no se sabe dónde va la firma).
-        if let Some(rx) = self.srx.take() {
-            if let Ok(Ok(inside)) = rx.recv() {
+        if let Some(j) = self.srx.take() {
+            if let Ok(Ok(inside)) = j.wait() {
                 let (fields, changed) = (std::mem::take(&mut self.fields), std::mem::take(&mut self.changed));
                 self.apply_inside(inside);
                 if !changed.is_empty() {
@@ -841,7 +818,7 @@ impl PdfView {
             }
         }
         if self.job.is_some() || !self.queue.is_empty() {
-            return Err(tr("Aún se está cambiando el PDF; espera a que acabe").into_owned());
+            return Err(build(tr("Aún se está cambiando el PDF; espera a que acabe").into_owned()));
         }
         let stamps = self.stamp_list();
         // De una copia (de trabajo o sin cifrar): se escribe aparte y se cambia al final.
@@ -860,19 +837,19 @@ impl PdfView {
             match std::fs::File::create_new(&path) {
                 Ok(_) => break path,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(SaveError::io(SaveOp::Open, e, Kept::Old)),
             }
         };
         let result = (|| {
-            crate::pdfdoc::save(&self.path, &tmp, &self.fields, &self.widgets, &self.changed, &stamps)?;
+            crate::pdfdoc::save(&self.path, &tmp, &self.fields, &self.widgets, &self.changed, &stamps).map_err(build)?;
             if self.protect.is_none() && self.save_incremental(&tmp, to).is_ok() {
                 return Ok(true);
             }
             let previous = (self.password.clone(), self.enc.clone(), self.encrypted);
-            self.secure(&tmp, from_work)?;
+            self.secure(&tmp, from_work).map_err(build)?;
             if let Err(e) = std::fs::rename(&tmp, to) {
                 (self.password, self.enc, self.encrypted) = previous;
-                return Err(e.to_string());
+                return Err(SaveError::io(SaveOp::Replace, e, Kept::Old));
             }
             Ok(false)
         })();
@@ -891,7 +868,10 @@ impl PdfView {
         self.saved();
         if let Some(pw) = self.password.clone() {
             // Con contraseña: se vuelve a abrir en una copia sin cifrar.
-            self.unlock(&pw)?;
+            // (guardado ya está: si no se abre otra vez, se dice y nada más)
+            if let Err(e) = self.unlock(&pw) {
+                self.notice = Some((e, true));
+            }
         } else {
             self.base = self.file.clone();
             self.enc = None;
@@ -911,29 +891,21 @@ impl PdfView {
     }
 
     fn request(&mut self, page: usize, width: u32, ctx: &egui::Context) {
-        let pending = if width % 64 != 0 { &mut self.thumb_pending } else { &mut self.pending };
-        if pending.len() >= 3 || !pending.insert(page) {
+        let jobs = if !width.is_multiple_of(64) { &mut self.thumb_jobs } else { &mut self.page_jobs };
+        if jobs.len() >= 3 || jobs.iter().any(|j| j.key.0 == page) {
             return;
         }
-        let (tx, path, ctx, rot) = (self.tx.clone(), self.path.clone(), ctx.clone(), self.view_rot);
-        std::thread::spawn(move || {
-            // Un PDF roto no debe tirar Cid: lo que falle al dibujarlo, como error.
-            let res = std::panic::catch_unwind(|| crate::pdf::render_view(&path, page, width, rot, None)).unwrap_or_else(|_| Err("no se pudo dibujar la página".into()));
-            let _ = tx.send((page, width, res));
-            ctx.request_repaint();
-        });
+        let (path, rot) = (self.path.clone(), self.view_rot);
+        jobs.push(Job::keyed("PDF: página", (page, width), ctx, move |_| crate::pdf::render_view(&path, page, width, rot, None)));
     }
 
     /// Pide el texto de una página (para poder elegirlo), si no se tiene ya.
     fn request_text(&mut self, page: usize, ctx: &egui::Context) {
-        if self.no_text || self.texts.contains_key(&page) || self.text_pending.len() >= 2 || !self.text_pending.insert(page) {
+        if self.no_text || self.texts.contains_key(&page) || self.text_jobs.len() >= 2 || self.text_jobs.iter().any(|j| j.key == page) {
             return;
         }
-        let (tx, path, ctx, rot) = (self.ttx.clone(), self.path.clone(), ctx.clone(), self.view_rot);
-        std::thread::spawn(move || {
-            let _ = tx.send((page, page_texts(&path, page, page, rot).and_then(|mut v| v.pop())));
-            ctx.request_repaint();
-        });
+        let (path, rot) = (self.path.clone(), self.view_rot);
+        self.text_jobs.push(Job::keyed("PDF: texto", page, ctx, move |_| page_texts(&path, page, page, rot).and_then(|mut v| v.pop())));
     }
 
     /// La palabra más cercana a un punto de la pantalla, si la página de ahí tiene texto.
@@ -1088,37 +1060,36 @@ impl PdfView {
 
     /// Recoge lo que han hecho los otros hilos.
     fn receive(&mut self, ctx: &egui::Context) {
-        while let Ok((page, width, res)) = self.rx.try_recv() {
-            if width % 64 != 0 {
-                self.thumb_pending.remove(&page);
-                if let Ok(img) = res {
-                    self.thumbs.insert(page, ctx.load_texture(format!("{}#t{page}", self.path.display()), img, TextureOptions::LINEAR));
-                }
-                continue;
+        for ((page, _), res) in job::drain(&mut self.thumb_jobs) {
+            if let Ok(img) = job::flat(res) {
+                self.thumbs.insert(page, ctx.load_texture(format!("{}#t{page}", self.path.display()), img, TextureOptions::LINEAR));
             }
-            self.pending.remove(&page);
+        }
+        for ((page, width), res) in job::drain(&mut self.page_jobs) {
             match res {
-                Ok(img) => {
+                Ok(Ok(img)) => {
                     let tex = ctx.load_texture(format!("{}#{page}", self.path.display()), img, TextureOptions::LINEAR);
                     self.textures.insert(page, (tex, width));
                 }
-                Err(e) => self.error = Some(e),
+                Ok(Err(e)) => self.error = Some(e),
+                // Un PDF roto no tira Cid: lo que se caiga al dibujarlo, como error.
+                Err(_) => self.error = Some("no se pudo dibujar la página".into()),
             }
         }
-        while let Ok((page, res)) = self.trx.try_recv() {
-            self.text_pending.remove(&page);
+        for (page, res) in job::drain(&mut self.text_jobs) {
             match res {
-                Some(pt) => {
+                Ok(Some(pt)) => {
                     self.texts.insert(page, pt);
                 }
-                None => self.no_text = true,
+                Ok(None) => self.no_text = true,
+                // Esa página no se puede leer: sin texto, y no se vuelve a pedir.
+                Err(_) => {
+                    self.texts.insert(page, PageText { w: 1.0, h: 1.0, words: Vec::new() });
+                }
             }
         }
-        if let Some(Ok(res)) = self.srx.as_ref().map(|rx| rx.try_recv()) {
-            self.srx = None;
-            if let Ok(inside) = res {
-                self.apply_inside(inside);
-            }
+        if let Some((_, Ok(Ok(inside)))) = job::take(&mut self.srx) {
+            self.apply_inside(inside);
         }
         let current = self.current;
         let mut jump = None;
@@ -1216,6 +1187,9 @@ impl PdfView {
         if self.locked {
             self.locked_ui(ui, rect, lk);
             return false;
+        }
+        if self.wake.is_none() {
+            self.wake = Some(ctx.clone());
         }
         self.receive(&ctx);
         self.tick_jobs(&ctx);
@@ -1363,36 +1337,7 @@ impl PdfView {
             } else {
                 self.scroll -= delta.y;
                 self.scroll_x -= delta.x;
-                // Con dos dedos en el touchpad: la velocidad, para la inercia al soltarlos.
-                let (fingers, lifted) = ui.input(|i| {
-                    let mut d = egui::Vec2::ZERO;
-                    let mut lifted = false;
-                    for e in &i.events {
-                        if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, modifiers, source } = e {
-                            if modifiers.ctrl || modifiers.command || *source == egui::MouseWheelSource::Momentum {
-                                continue;
-                            }
-                            if *phase == egui::TouchPhase::End {
-                                lifted = true;
-                            } else {
-                                d += *delta;
-                            }
-                        }
-                    }
-                    (d, lifted)
-                });
-                if fingers != egui::Vec2::ZERO {
-                    self.scroll_coast = false;
-                    self.scroll_touch = true;
-                    let v = fingers / dt.max(1.0 / 240.0);
-                    self.scroll_vel = if now - self.scroll_t > 0.1 { v } else { self.scroll_vel * 0.3 + v * 0.7 };
-                    self.scroll_t = now;
-                }
-                if lifted {
-                    self.scroll_touch = false;
-                    // Solo si iba moviéndose al soltar (no si los dedos se quedaron quietos).
-                    self.scroll_coast = now - self.scroll_t < 0.08 && self.scroll_vel.length() > 120.0;
-                }
+                self.glide.fingers(ui);
             }
             // Arrastrar mueve la página, salvo que se esté eligiendo texto o
             // moviendo una firma (con el botón del medio, siempre).
@@ -1403,19 +1348,9 @@ impl PdfView {
             }
         }
         // La inercia: sigue deslizándose y frena poco a poco (un clic la para).
-        if self.scroll_coast {
-            if ui.input(|i| i.pointer.any_pressed()) {
-                self.scroll_coast = false;
-            } else {
-                self.scroll -= self.scroll_vel.y * dt;
-                self.scroll_x -= self.scroll_vel.x * dt;
-                self.scroll_vel *= (-dt * 3.2).exp();
-                if self.scroll_vel.length() < 20.0 {
-                    self.scroll_coast = false;
-                }
-                ctx.request_repaint();
-            }
-        }
+        let slid = self.glide.coast(ui);
+        self.scroll -= slid.y;
+        self.scroll_x -= slid.x;
         let (x, max_sx) = row_x(rect, page_w, per, gap, sb, self.scroll_x);
         self.scroll_x = self.scroll_x.clamp(0.0, max_sx);
         if self.zoom_t.is_nan() {
@@ -1428,35 +1363,8 @@ impl PdfView {
         }
         let total = rows as f32 * (page_h + gap) + gap;
         let max_scroll = (total - view_h).max(0.0);
-        // Pasado el principio o el final: con los dedos (o la inercia) la
-        // página se estira con resistencia; al soltar, vuelve con un muelle.
-        let band = (view_h * 0.2).max(60.0);
-        let over = |y: f32| if y < 0.0 { y } else if y > max_scroll { y - max_scroll } else { 0.0 };
-        let (o_new, o_old) = (over(self.scroll), over(scroll_before));
-        // Los dedos quietos no avisan: se espera a que se levanten (y, por si
-        // eso no llegara, un segundo).
-        let touching = self.scroll_touch && now - self.scroll_t < 1.0;
-        let edge = |o: f32| if o < 0.0 { o } else { max_scroll + o };
-        if o_new != 0.0 && (touching || self.scroll_coast) {
-            let prev = if o_old * o_new > 0.0 { o_old } else { 0.0 };
-            let extra = o_new - prev;
-            let o = if extra * o_new > 0.0 { prev + extra * 0.5 * (1.0 - prev.abs() / band).clamp(0.0, 1.0).powi(2) } else { o_new };
-            self.scroll = edge(o);
-            if self.scroll_coast {
-                // La inercia choca con el borde: frena en seco y vuelve.
-                self.scroll_vel.y *= (-dt * 30.0).exp();
-                if self.scroll_vel.y.abs() < 40.0 {
-                    self.scroll_coast = false;
-                }
-            }
-            ctx.request_repaint();
-        } else if o_new != 0.0 && o_old != 0.0 {
-            let o = if o_new.abs() < o_old.abs() { o_new } else { o_old } * (-dt * 14.0).exp();
-            self.scroll = if o.abs() < 0.5 { if o_new < 0.0 { 0.0 } else { max_scroll } } else { edge(o) };
-            ctx.request_repaint();
-        } else {
-            self.scroll = self.scroll.clamp(0.0, max_scroll);
-        }
+        // Pasado el principio o el final, la página se estira y vuelve.
+        self.scroll = self.glide.edge(ui, scroll_before, self.scroll, max_scroll, view_h);
         let banded = self.scroll;
         let geo = Geo { left: x, top: rect.top() + gap - self.scroll, page_w, page_h, gap, per };
         let first_row = ((self.scroll - gap) / (page_h + gap)).floor().max(0.0) as usize;
@@ -1765,7 +1673,7 @@ impl PdfView {
         }
         self.paint_fields(ui, &p, &geo, first, last, hot);
         // Las firmas puestas, y la que sigue al ratón.
-        for (k, s) in self.stamps.iter().enumerate().filter(|(_, s)| s.page >= first + 1 && s.page <= last + 1) {
+        for (k, s) in self.stamps.iter().enumerate().filter(|(_, s)| s.page > first && s.page <= last + 1) {
             let sr = self.to_screen(s.page, s.r, &geo);
             p.image(s.tex.id(), sr, uv, Color32::WHITE);
             if self.stamp_sel == Some(k) || hot.is_some_and(|h| matches!(h, Hit::Stamp(j, _) | Hit::StampClose(j) if j == k)) {
@@ -1816,7 +1724,7 @@ impl PdfView {
         }
         let cur = self.current;
         self.textures.retain(|pg, _| pg.abs_diff(cur) <= 8);
-        self.tiles.retain(|pg, _| *pg >= first + 1 && *pg <= last + 1);
+        self.tiles.retain(|pg, _| *pg > first && *pg <= last + 1);
         self.texts.retain(|pg, _| pg.abs_diff(cur) <= 8);
         // La barra de desplazamiento.
         if max_scroll > 0.0 {
@@ -2308,15 +2216,7 @@ impl PdfView {
                                 }
                                 None => {
                                     // Se piden por orden (no todas a la vez).
-                                    let (tx, path, rot, tw) = (self.tx.clone(), self.path.clone(), self.view_rot, self.thumb_w());
-                                    if self.thumb_pending.len() < 3 && self.thumb_pending.insert(page) {
-                                        let c = ctx.clone();
-                                        std::thread::spawn(move || {
-                                            let res = std::panic::catch_unwind(|| crate::pdf::render_view(&path, page, tw, rot, None)).unwrap_or_else(|_| Err("no se pudo dibujar la página".into()));
-                                            let _ = tx.send((page, tw, res));
-                                            c.request_repaint();
-                                        });
-                                    }
+                                    self.request(page, self.thumb_w(), &ctx);
                                 }
                             }
                             pp.rect_stroke(pr, 0.0, Stroke::new(if on { 2.5 } else { 1.0 }, if on { t.accent } else if resp.hovered() { t.muted } else { t.border }), StrokeKind::Outside);
@@ -2664,16 +2564,16 @@ mod tests {
         }
         frame(&mut v, vec![wheel(0.0, TouchPhase::End)]);
         let at_lift = v.scroll;
-        assert!(v.scroll_coast);
+        assert!(v.glide.coasting);
         for _ in 0..240 {
             frame(&mut v, vec![]);
         }
         // Sigue hacia abajo un buen trecho después de soltar, y se para.
         assert!(v.scroll > at_lift + 100.0, "{at_lift} → {}", v.scroll);
-        assert!(!v.scroll_coast);
+        assert!(!v.glide.coasting);
         // Arriba del todo, tirar hacia abajo estira la página con resistencia...
         v.scroll = 0.0;
-        v.scroll_coast = false;
+        v.glide.coasting = false;
         frame(&mut v, vec![]);
         for _ in 0..30 {
             frame(&mut v, vec![wheel(40.0, TouchPhase::Move)]);
@@ -2702,7 +2602,7 @@ mod tests {
         }
         frame(&mut v, vec![wheel(0.0, TouchPhase::End)]);
         frame(&mut v, vec![Event::PointerButton { pos: pos2(400.0, 300.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
-        assert!(!v.scroll_coast);
+        assert!(!v.glide.coasting);
     }
 
     #[test]

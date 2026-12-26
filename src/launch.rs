@@ -5,8 +5,8 @@
 //! «Tareas…» y en el menú del botón de ejecutar.
 
 use crate::debug::{DapKind, DebugCfg};
-use serde_json::Value;
 use crate::run::CD;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Una tarea del proyecto: su nombre y la orden (ya con su carpeta).
@@ -95,7 +95,7 @@ impl Vars<'_> {
     fn value(&self, name: &str) -> Option<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
         let file = self.file;
-        let rel = |p: &Path| p.strip_prefix(self.root).map(|r| s(r)).unwrap_or_else(|_| s(p));
+        let rel = |p: &Path| p.strip_prefix(self.root).map(&s).unwrap_or_else(|_| s(p));
         Some(match name {
             "workspaceFolder" | "workspaceRoot" | "cwd" => s(self.root),
             "workspaceFolderBasename" => self.root.file_name().map(|n| n.to_string_lossy().into_owned())?,
@@ -108,10 +108,10 @@ impl Vars<'_> {
             "relativeFileDirname" => rel(file?.parent()?),
             "userHome" => crate::fsutil::home_var().ok()?,
             "pathSeparator" => std::path::MAIN_SEPARATOR.to_string(),
-            n => match n.strip_prefix("env:") {
-                Some(v) => std::env::var(v).unwrap_or_default(),
-                None => return None,
-            },
+            n => {
+                let v = n.strip_prefix("env:")?;
+                std::env::var(v).unwrap_or_default()
+            }
         })
     }
 }
@@ -240,7 +240,7 @@ pub fn launches(root: &Path, file: Option<&Path>) -> Vec<Launch> {
                 args,
                 cwd,
                 env: env_of(&c["env"], &vars),
-                stop_on_entry: c["stopOnEntry"] == true,
+                stop_on_entry: c["stopOnEntry"] == true || c["stopAtEntry"] == true,
             },
             before: c["preLaunchTask"].as_str().map(String::from),
         });

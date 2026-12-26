@@ -3,6 +3,12 @@
 Apuntes de mantenimiento para abordar cuando aporten valor; no son cambios
 necesarios para la siguiente versión.
 
+> Hecho en la 0.9.10 (ver [PLAN_CID.md](PLAN_CID.md)): separar `Action`,
+> unificar los trabajos en segundo plano, el formato, Clippy y las variantes en
+> CI, los errores tipados al guardar y al subir, y las pruebas al azar del
+> editor. Queda fijar la versión mínima de Rust y llevar los errores tipados al
+> resto.
+
 ## Prioridad alta
 
 - Separar `Action` y el despacho de `App` por dominios (ficheros, editor,

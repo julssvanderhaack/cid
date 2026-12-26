@@ -24,6 +24,9 @@ pub struct Project {
     pub run_cmd: String,
     /// Guardar cada turno bueno en la rama `cid/…`.
     pub commits: bool,
+    /// Al acabar cada turno, ejecutar el programa sin que se vea, para enseñar
+    /// el antes y el después (ver `snaps.rs`).
+    pub shots: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -78,6 +81,11 @@ pub struct Settings {
     pub opencode_model: String,
     pub codex_cli: String,
     pub codex_model: String,
+    /// Gemini, por Antigravity (`agy`) o por Gemini CLI: lo mismo.
+    pub antigravity_cli: String,
+    pub antigravity_model: String,
+    pub gemini_cli: String,
+    pub gemini_model: String,
     /// Cerrar solos los paréntesis, corchetes, llaves y comillas.
     pub auto_pairs: bool,
     /// Quitar los espacios del final de las líneas al guardar.
@@ -168,14 +176,20 @@ pub struct Settings {
     pub agent_checkpoints: bool,
     /// Darle lo que sabe el editor: errores, usos, renombrar, pruebas (`cid --mcp-editor`).
     pub agent_editor_tools: bool,
+    /// Y que use el programa que está haciendo: pulsar y escribir en él (ver `drive.rs`).
+    pub agent_drive: bool,
     /// La tarjeta al acabar cada turno: qué ha cambiado, comprobarlo, probarlo…
     pub agent_turn_card: bool,
+    /// Guardar el plan aprobado y marcar sus objetivos (ver `plan.rs`).
+    pub agent_plan: bool,
     /// Ofrecer apuntar en CLAUDE.md o AGENTS.md lo que se le corrige.
     pub agent_memory: bool,
     pub agent_cli: String,
     pub agent_width: f32,
+    /// El ancho de la columna del chat paralelo.
+    pub side_chat_width: f32,
     /// El agente de la barra: «» Claude, «copilot» GitHub Copilot,
-    /// «opencode» OpenCode, «codex» Codex; si no, el
+    /// «opencode» OpenCode, «codex» Codex, «antigravity» y «gemini» Gemini; si no, el
     /// id de uno de agentes.json. Solo trabaja uno: el elegido es también el
     /// que da las sugerencias al escribir.
     pub agent_active: String,
@@ -302,10 +316,13 @@ impl Default for Settings {
             agent_hunks: true,
             agent_checkpoints: true,
             agent_editor_tools: true,
+            agent_drive: true,
             agent_turn_card: true,
+            agent_plan: true,
             agent_memory: true,
             agent_cli: String::new(),
             agent_width: 420.0,
+            side_chat_width: 380.0,
             agent_active: String::new(),
             remotes: Vec::new(),
             layouts: Vec::new(),
@@ -339,6 +356,10 @@ impl Default for Settings {
             opencode_model: String::new(),
             codex_cli: String::new(),
             codex_model: String::new(),
+            antigravity_cli: String::new(),
+            antigravity_model: String::new(),
+            gemini_cli: String::new(),
+            gemini_model: String::new(),
             logo_style: "both".into(),
             window_buttons: "gnome_caja".into(),
             window_buttons_position: "right".into(),
@@ -415,6 +436,7 @@ impl Settings {
         s.preview_zoom = crate::preview::clamp_zoom(s.preview_zoom);
         s.note_zoom = crate::preview::clamp_zoom(s.note_zoom);
         s.agent_width = fix(s.agent_width, d.agent_width, 200.0, 2000.0);
+        s.side_chat_width = fix(s.side_chat_width, d.side_chat_width, 200.0, 2000.0);
         s
     }
 

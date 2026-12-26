@@ -42,9 +42,9 @@ fn mark(p: &Painter, c: Pos2, r: f32, st: Status, t: &crate::theme::Theme, time:
 /// Lo de todo un fichero: en marcha si alguna lo está, mal si alguna falló,
 /// bien si todas salieron bien.
 fn sum(sts: &[Status]) -> Status {
-    if sts.iter().any(|s| *s == Some(None)) {
+    if sts.contains(&Some(None)) {
         Some(None)
-    } else if sts.iter().any(|s| *s == Some(Some(false))) {
+    } else if sts.contains(&Some(Some(false))) {
         Some(Some(false))
     } else if !sts.is_empty() && sts.iter().all(|s| *s == Some(Some(true))) {
         Some(Some(true))
@@ -76,13 +76,10 @@ impl App {
     /// Recoge lo encontrado en el proyecto, si ya está (también sin el panel a
     /// la vista: lo pide el agente).
     pub(crate) fn poll_test_scan(&mut self) {
-        if let Some(rx) = &self.tests.scan_rx {
-            if let Ok((v, gprs)) = rx.try_recv() {
-                self.tests.project = v;
-                self.tests.gprs = gprs;
-                self.coverage.backends = self.find_backends();
-                self.tests.scan_rx = None;
-            }
+        if let Some((_, Ok((v, gprs)))) = crate::job::take(&mut self.tests.scan) {
+            self.tests.project = v;
+            self.tests.gprs = gprs;
+            self.coverage.backends = self.find_backends();
         }
     }
 
@@ -199,7 +196,7 @@ impl App {
                 p.text(pos2(x + s * 1.2, cy), Align2::LEFT_CENTER, &txt, ui_font(s), t.fg);
                 x += s * 1.2 + text_w(p, &txt, ui_font(s)) + 14.0;
             }
-            if running > 0 || self.tests.scan_rx.is_some() {
+            if running > 0 || self.tests.scan.is_some() {
                 ui.ctx().request_repaint();
             }
             y += s * 1.4 + 6.0;
@@ -375,7 +372,7 @@ impl App {
             self.actions.push(a);
         }
         if list_rows.is_empty() {
-            let msg = if self.tests.scan_rx.is_some() {
+            let msg = if self.tests.scan.is_some() {
                 "Buscando las pruebas…"
             } else if self.tests.project.is_empty() {
                 "No hay pruebas en el proyecto. «Crear pruebas» hace las del fichero activo (Rust, Python, Go, JavaScript, TypeScript). En Ada se buscan las de AUnit."

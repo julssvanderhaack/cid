@@ -679,7 +679,7 @@ fn fonts(doc: &Document) -> Vec<(String, String, bool)> {
         }
     }
     let mut out: Vec<(String, String, bool)> = seen.into_iter().map(|(n, (s, e))| (n, s, e)).collect();
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_key(|a| a.0.to_lowercase());
     out
 }
 

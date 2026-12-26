@@ -5,6 +5,64 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.9.10 · 26 de diciembre de 2026
+
+### Gemini y Windows
+
+- **Gemini en el panel del agente**, como los demás: respuesta en directo, permisos, modos, modelos, historial y «Deshacer desde aquí». Con una cuenta personal de Google va con **Antigravity** (`agy`); con una de empresa o una clave de API, con **Gemini CLI**.
+- **Instalador para Windows**: pone Cid sin ser administrador, con su acceso en el menú, y te pregunta qué más quieres: Git, Tesseract (leer PDF escaneados), OpenSC (firmar con el DNIe) y los agentes que uses, que son Claude, Codex, Copilot, Antigravity, Gemini CLI y OpenCode. Los descarga de su sitio oficial, así que hace falta internet. Sigue estando el `.zip`.
+- En Windows ya no hace falta tener instalado el Visual C++ Redistributable: sin él, Cid no arrancaba.
+- En Windows, Cid encuentra Tesseract y los agentes recién instalados sin tener que cerrar la sesión.
+
+### Dirigir al agente
+
+- **Una guía para el agente en cada proyecto nuevo**: al empezar desde una idea, Cid deja un `AGENTS.md` con las herramientas de Cid que puede usar para probar y cómo configurar el proyecto para que Cid lo compile, lo pruebe y lo ejecute. Cid se la da a cualquier agente al empezar cada conversación. En un proyecto que ya tengas: Cid → «Preparar el proyecto para el agente».
+- **El plan, con objetivos**: cuando apruebas el plan del agente, Cid lo guarda en `.cid/plan.md`. Marca cada objetivo cuando pasa su prueba y lo desmarca si deja de pasar. Si el agente lo marca sin que pase, le cambia la prueba o lo quita, te lo dice. La tarjeta del turno enseña por dónde va, con «Seguir con el siguiente», y una conversación nueva empieza por lo que queda.
+- **Antes y después**: la tarjeta del turno enseña cómo se veía el programa y cómo se ve ahora, con lo que cambia señalado. De un programa de terminal, lo que escribe. En grande puedes señalar algo y pedir otro cambio. Con sway instalado, Cid lo hace solo al acabar cada turno, sin que se vea; se enciende en cada proyecto.
+- **«¿Está listo para Cid?»** (menú de Cid) comprueba de verdad si el proyecto se compila, se prueba, se ejecuta y se depura, y si algo de lo que genera se colaría en git. Lo que falte lo arregla el agente con un botón.
+- **El proyecto dice cómo se comprueba y cómo se ejecuta**, en `.cid/proyecto.toml` (`comprobar` y `ejecutar`), y lo puede escribir el agente. Mandan tus Ajustes. Con eso, «pasar las pruebas» del agente funciona también en C, C++ y Bash.
+- **Chat paralelo** (con Claude): `/btw` abre una segunda columna junto al chat principal, con su propia caja para seguir preguntando mientras el agente trabaja. Ve la conversación principal, pero no toca nada ni entra en ella. También tiene botón en la cabecera del panel. Sustituye a la tarjeta de la pregunta aparte.
+
+### Lo que el agente puede hacer con Cid
+
+- **Usar el programa que está haciendo**: pulsa y escribe en su ventana, o le contesta en la terminal. Pide permiso. Si tienes sway, lo hace en una pantalla aparte y no te quita el ratón ni el teclado.
+- **Depurarlo**, en C, C++, Ada, Rust y Python: lo para en una línea o donde se rompe, mira las variables y sigue paso a paso. Lo ves en el panel Depurar.
+- **Saber qué no se prueba**: mide qué líneas recorren las pruebas y ve cuáles de las que acaba de escribir no recorre ninguna.
+- **Saber con qué cuenta**: Cid le dice qué compiladores, depuradores y bibliotecas hay en tu equipo, y qué falta.
+- Cuando pide permiso para algo de esto, se entiende: «Claude quiere depurar» y dónde va a parar, en vez del nombre interno de la herramienta y su JSON.
+
+### Guardar, recuperar y diagnosticar
+
+- **Cuando falla un guardado, Cid dice qué ha fallado, qué se conserva y cómo seguir**, también al subir a otra máquina. Si un fichero se queda a medias, lo que tenía se guarda aparte.
+- **Informe de diagnóstico** (menú de Cid): tu equipo, los ajustes cambiados, los trabajos en segundo plano y los últimos fallos. No lleva nombres, textos, carpetas, conversaciones ni contraseñas. Se abre como un documento sin guardar, para revisarlo; Cid no lo manda a ningún sitio.
+- **Quedarse sin memoria al compilar ya no cierra Cid**: antes, si el sistema cerraba algo lanzado desde Cid, se iba con él la ventana entera y la conversación. Hace falta systemd 254 o posterior.
+- Si el sistema cierra al agente a medias, el chat dice por qué y cómo seguir. Antes se quedaba parado, sin más.
+- Si un fichero cambia en el disco con Cid cerrado y tenías algo sin guardar en él, Cid pregunta con cuál te quedas.
+
+### Probar, ejecutar y depurar
+
+- **Cobertura de C y C++ con CMake** en el panel de Pruebas. Compila aparte, sin tocar tu carpeta de compilación.
+- **Las pruebas de CTest**, una a una y con su ▶.
+- **Python con el `.venv` del proyecto** para ejecutar, probar y depurar. Si no está pytest, las pruebas se pasan con unittest.
+- Rust se depura con `rust-gdb`, que enseña bien los `String` y los `Vec`.
+
+### Arreglos
+
+- **F5 no depuraba C, C++ ni Ada** si el gdb de Alire iba delante en el `PATH`: viene sin Python y no sirve para esto. Cid busca otro que sirva y, si no lo hay, lo dice.
+- Al depurar, el programa arranca con tu entorno; «Parar al empezar» para en su primera línea y no en el cargador del sistema; y si el depurador se cierra, el panel ya no se queda en «Arrancando…».
+- **▶ daba por buenas pruebas que no había ejecutado**: las de `tests/`, `examples/` y `benches/` en Rust, y las que ya no existen.
+- De cada clase de pruebas de Python solo salía la primera si había una línea en blanco entre ellas.
+- La cobertura de Ada daba error con Alire si no estaba gnatcov: ahora usa gcov, el de la misma versión que tu compilador, y salen también los ficheros que ninguna prueba usa.
+- Con las versiones nuevas de CMake, la tarjeta del turno vuelve a decir cuántas pruebas han pasado.
+- Al parar un programa que no hace caso al cerrarse su terminal, ya no se queda abierto.
+- **Un mensaje se quedaba sin punto de control** si el agente empezaba a leer ficheros antes de que Cid lo tuviera. Ahora solo pasa si podía haber cambiado algo.
+- **Al recuperar lo que no se había guardado**: no faltan las últimas letras, vuelve a la pestaña en la que estabas, conserva la codificación y los finales de línea elegidos, y una copia que no se pueda poner en su sitio se guarda en lugar de borrarse.
+- El mismo fichero sin guardar en dos ventanas ya no pisa un texto con otro al volver.
+- Si el autoguardado falla, ya no lo intenta cada segundo y medio.
+- Por SSH: una subida que se cae no para las siguientes, si allí se llena el disco no se pierde lo mandado, y funciona también con fish.
+- Una compilación de LaTeX o un OCR se paran al cerrar su pestaña.
+- **La vista previa de Markdown y HTML ya no tiembla** al llegar al final con dos dedos, ni al empujar estando en él: el borde cede y vuelve suave, como en un PDF.
+
 ## 0.9.9 · 23 de diciembre de 2026
 
 ### Dirigir al agente

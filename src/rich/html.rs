@@ -445,7 +445,7 @@ fn attr<'a>(attrs: &'a [(String, String)], k: &str) -> Option<&'a str> {
     attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
 }
 
-fn css<'a>(attrs: &'a [(String, String)]) -> Vec<(String, &'a str)> {
+fn css(attrs: &[(String, String)]) -> Vec<(String, &str)> {
     attr(attrs, "style")
         .map(|s| s.split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim().to_lowercase(), v.trim())).collect())
         .unwrap_or_default()

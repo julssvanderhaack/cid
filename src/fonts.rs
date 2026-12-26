@@ -47,7 +47,15 @@ fn faces() -> Vec<Face> {
             continue;
         }
         let num = |s: &str, d: f32| s.split(['[', ' ']).find_map(|x| x.parse::<f32>().ok()).unwrap_or(d);
-        v.push(Face { family: f[0].to_string(), mono: num(f[3], 0.0) >= 100.0, weight: num(f[1], 80.0), slant: num(f[2], 0.0), width: num(f[5], 100.0), file, index: num(f[4], 0.0) as u32 & 0xffff });
+        v.push(Face {
+            family: f[0].to_string(),
+            mono: num(f[3], 0.0) >= 100.0,
+            weight: num(f[1], 80.0),
+            slant: num(f[2], 0.0),
+            width: num(f[5], 100.0),
+            file,
+            index: num(f[4], 0.0) as u32 & 0xffff,
+        });
     }
     v
 }
@@ -218,13 +226,7 @@ pub fn list() -> Vec<Family> {
         let Some(regular) = pick(false, 80.0) else { continue };
         let bold = pick(false, 200.0).filter(|b| b.2 > regular.2 + 40.0);
         let italic = pick(true, 80.0);
-        v.push(Family {
-            name,
-            mono,
-            regular: (regular.0, regular.1),
-            bold: bold.map(|b| (b.0, b.1)),
-            italic: italic.map(|b| (b.0, b.1)),
-        });
+        v.push(Family { name, mono, regular: (regular.0, regular.1), bold: bold.map(|b| (b.0, b.1)), italic: italic.map(|b| (b.0, b.1)) });
     }
     v
 }

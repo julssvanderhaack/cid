@@ -155,6 +155,8 @@ pub struct Lsp {
     rx: Receiver<Value>,
     next_id: i64,
     ready: bool,
+    /// Se ha cerrado solo (y ya se ha apuntado).
+    gone: bool,
     queue: Vec<Value>,
     open: HashMap<PathBuf, (i64, u64)>, // la versión mandada y la del texto
     pending: HashMap<i64, Req>,
@@ -225,10 +227,15 @@ fn uri(path: &Path) -> String {
 }
 
 impl Lsp {
+    /// Ha contestado al saludo: ya se le puede preguntar.
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
     pub fn start(cmd: &[&str], root: &Path, ctx: &egui::Context) -> Option<Self> {
-        let mut child = crate::sys::command(cmd[0])
-            .args(&cmd[1..])
-            .current_dir(root)
+        let mut server = crate::sys::command(cmd[0]);
+        server.args(&cmd[1..]).current_dir(root);
+        let mut child = crate::apart::with(server)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -287,6 +294,7 @@ impl Lsp {
             rx,
             next_id: 1,
             ready: false,
+            gone: false,
             queue: vec![],
             open: HashMap::new(),
             pending: HashMap::new(),
@@ -464,7 +472,17 @@ impl Lsp {
     /// Lo que ha llegado del servidor.
     pub fn poll(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
-        while let Ok(msg) = self.rx.try_recv() {
+        loop {
+            let msg = match self.rx.try_recv() {
+                Ok(m) => m,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if !std::mem::replace(&mut self.gone, true) {
+                        crate::diag::note(crate::diag::Area::Code, crate::diag::Level::Warn, "Se ha cerrado un servidor de lenguaje", &[]);
+                    }
+                    break;
+                }
+                Err(_) => break,
+            };
             let id = msg.get("id").cloned();
             if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
                 if method == "textDocument/publishDiagnostics" {

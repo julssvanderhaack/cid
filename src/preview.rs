@@ -40,6 +40,8 @@ const NO_LINE: usize = usize::MAX;
 
 /// En la vista previa, el documento empieza esto más abajo de lo alto de la vista.
 const PAD_TOP: f32 = 22.0;
+/// Y lo que se deja por debajo.
+const PAD_END: f32 = 60.0;
 
 /// Los tamaños de la vista previa al acercar o alejar paso a paso (Ctrl++,
 /// Ctrl+-, los botones), como en un navegador; con la rueda, cualquiera entre
@@ -523,11 +525,7 @@ pub fn markdown_blocks(src: &str) -> Vec<Block> {
                 b.code -= 1;
                 b.text(" ");
             }
-            Event::InlineHtml(t) | Event::Html(t) => {
-                if t.to_ascii_lowercase().starts_with("<br") {
-                    b.text("\n");
-                }
-            }
+            Event::InlineHtml(t) | Event::Html(t) if t.to_ascii_lowercase().starts_with("<br") => b.text("\n"),
             _ => {}
         }
     }
@@ -735,9 +733,9 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
             }
             continue;
         }
-        if pre.is_some() && !(closing && name == "pre") {
+        if let Some(p) = pre.as_mut().filter(|_| !(closing && name == "pre")) {
             if name == "br" {
-                pre.as_mut().unwrap().0.push('\n');
+                p.0.push('\n');
             }
             continue;
         }
@@ -812,11 +810,7 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
                 | "form" | "address" | "dl" | "dt" | "dd" | "center" | "body" | "html" | "details" | "summary" | "caption"
                 | "thead" | "tbody",
                 _,
-            ) => {
-                if !matches!(b.stack.last(), Some(Frame::Table { .. })) {
-                    b.flush();
-                }
-            }
+            ) if !matches!(b.stack.last(), Some(Frame::Table { .. })) => b.flush(),
             _ => {}
         }
     }
@@ -829,7 +823,6 @@ pub fn html_blocks(src: &str) -> Vec<Block> {
 /// todo su ancho y apretados (para el panel del agente). El enlace
 /// pulsado queda en `links::take_hot`. Sus textos se añaden a `pieces` (los de toda la
 /// conversación, para elegirlos con el ratón) y `sel` es lo elegido de ellos.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_compact(ui: &mut Ui, blocks: &[Block], lk: &Look, size: f32, base: &Path, pictures: &mut HashMap<String, Option<Picture>>, pieces: &mut Vec<Piece>, sel: Option<(TPos, TPos)>) {
     let w = ui.available_width();
     let at = ui.cursor().min;
@@ -869,6 +862,8 @@ pub struct PreviewState {
     blocks: Vec<Block>,
     version: Option<u64>,
     pub scroll: f32,
+    /// La inercia de los dos dedos y los bordes que ceden, como en un PDF.
+    glide: crate::momentum::Glide,
     pictures: HashMap<String, Option<Picture>>,
     /// Los destinos de los enlaces internos y su altura en el documento.
     anchors: Vec<(String, f32)>,
@@ -1506,6 +1501,7 @@ impl PreviewState {
             blocks: vec![],
             version: None,
             scroll: 0.0,
+            glide: Default::default(),
             pictures: HashMap::new(),
             anchors: vec![],
             jump: None,
@@ -1533,7 +1529,6 @@ impl PreviewState {
 
     /// Dibuja la vista previa. Devuelve si se ha hecho clic en ella y el
     /// enlace pulsado, si lo hay.
-    #[allow(clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -1570,11 +1565,15 @@ impl PreviewState {
         let size = lk.size * 1.08 * self.zoom;
         let sb = 10.0;
         let w = (rect.width() - sb - 64.0).clamp(120.0, 900.0 * self.zoom.max(1.0));
-        let x = rect.left() + ((rect.width() - sb - w) * 0.5).clamp(16.0, 4000.0).min(60.0).max(16.0);
+        let x = rect.left() + ((rect.width() - sb - w) * 0.5).clamp(16.0, 60.0);
+        let scroll_before = self.scroll;
         if interactive && ui.rect_contains_pointer(rect) {
             self.scroll -= ui.input(|i| i.smooth_scroll_delta().y);
+            self.glide.fingers(ui);
         }
+        self.scroll -= self.glide.coast(ui).y;
         if keys {
+            let unkeyed = self.scroll;
             let page = rect.height() * 0.9;
             ui.input(|i| {
                 for ev in &i.events {
@@ -1601,8 +1600,18 @@ impl PreviewState {
                     }
                 }
             });
+            if self.scroll != unkeyed {
+                self.glide.stop();
+            }
         }
-        self.scroll = self.scroll.max(0.0);
+        // El final se mira antes de dibujar (con el alto de la vez anterior):
+        // si no, se veía un momento pasado de largo y temblaba.
+        let known_max = (self.height > 0.0).then(|| (self.height + PAD_END - rect.height()).max(0.0));
+        self.scroll = match known_max {
+            Some(max) => self.glide.edge(ui, scroll_before, self.scroll, max, rect.height()),
+            None => self.scroll.max(0.0),
+        };
+        let drawn = self.scroll;
         let blocks = std::mem::take(&mut self.blocks);
         let top = rect.top() + PAD_TOP - self.scroll;
         // Si cambia lo buscado o el texto, la coincidencia actual ya no es la misma.
@@ -1682,10 +1691,21 @@ impl PreviewState {
             ui.ctx().request_repaint();
         }
         self.blocks = blocks;
-        let total = end - top + 60.0;
-        let max_scroll = (total - rect.height()).max(0.0);
-        if self.scroll > max_scroll {
-            self.scroll = max_scroll;
+        let total = height + PAD_END;
+        let max_scroll = (total - view_h).max(0.0);
+        // El alto se mide restando y baila unas milésimas: eso no es un cambio.
+        let max_scroll = known_max.filter(|m| (m - max_scroll).abs() < 0.1).unwrap_or(max_scroll);
+        // Lo que está estirado el borde, si no se ha ido a otro sitio.
+        let (mut above, mut below) = (0.0, 0.0);
+        if self.scroll == drawn {
+            above = drawn.min(0.0);
+            below = known_max.map_or(0.0, |m| (drawn - m).max(0.0));
+        } else {
+            self.glide.stop();
+        }
+        let settled = self.scroll.clamp(above, max_scroll + below);
+        if settled != self.scroll {
+            self.scroll = settled;
             ui.ctx().request_repaint();
         }
         if blocks_empty(&self.blocks) {
@@ -1720,7 +1740,10 @@ impl PreviewState {
         // Elegir texto con el ratón (no en la barra de desplazamiento).
         let area = Rect::from_min_max(rect.min, pos2(rect.right() - sb, rect.bottom()));
         let out = self.sel.interact(ui, area, interactive && resp.contains_pointer() , &pieces);
-        self.scroll += out.scroll;
+        if out.scroll != 0.0 {
+            self.glide.stop();
+            self.scroll = (self.scroll + out.scroll).clamp(0.0, max_scroll);
+        }
         let started = out.started;
         if let Some(at) = out.menu {
             self.context = Some(crate::viewsel::ViewMenu { at, copy: out.chosen, link: over_link, image: None, pdf: false });
@@ -1734,18 +1757,17 @@ impl PreviewState {
             if r.dragged() {
                 self.scroll = (self.scroll + r.drag_delta().y * max_scroll / span).clamp(0.0, max_scroll);
             }
-            let thumb = Rect::from_min_size(pos2(track.left() + 2.0, track.top() + span * self.scroll / max_scroll), vec2(sb - 4.0, th));
+            let thumb = Rect::from_min_size(pos2(track.left() + 2.0, track.top() + span * self.scroll.clamp(0.0, max_scroll) / max_scroll), vec2(sb - 4.0, th));
             ui.painter_at(track).rect_filled(thumb, 3.0, if r.hovered() || r.dragged() { t.muted } else { t.border });
         }
         // Un enlace a otra parte de este documento no sale de aquí.
         if let Some(url) = clicked_link.as_deref().filter(|u| u.starts_with('#')) {
-            match self.anchor_y(url) {
-                Some(ay) => {
-                    self.scroll = (ay - 8.0).max(0.0);
-                    ui.ctx().request_repaint();
-                    clicked_link = None;
-                }
-                None => {} // se queda: lo avisa quien lo recibe
+            // (si no está, se queda: lo avisa quien lo recibe)
+            if let Some(ay) = self.anchor_y(url) {
+                self.scroll = (ay - 8.0).clamp(0.0, max_scroll);
+                self.glide.stop();
+                ui.ctx().request_repaint();
+                clicked_link = None;
             }
         }
         (resp.clicked() || started, clicked_link)
@@ -2096,6 +2118,59 @@ mod tests {
         assert_eq!(steps_of(&mut acc), 0);
         acc += 0.8f32.ln();
         assert_eq!(steps_of(&mut acc), -2);
+    }
+
+    /// Con dos dedos, el final cede y vuelve una sola vez, como en un PDF: ni
+    /// al llegar con inercia ni al empujar estando ya en él tiembla.
+    #[test]
+    fn el_final_no_tiembla() {
+        use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, "", "", &[]);
+        let src: String = (1..=80).map(|i| format!("## Parte {i}\n\nUn párrafo de la parte {i}.\n\n")).collect();
+        let mut pv = PreviewState::new(false);
+        let mut t = 0.0;
+        // Lo que se ha dibujado pasado del final (negativo: lo que falta).
+        let mut step = |pv: &mut PreviewState, wheel: Option<(f32, TouchPhase)>| {
+            t += 1.0 / 60.0;
+            let mut ev = vec![Event::PointerMoved(pos2(400.0, 300.0))];
+            if let Some((dy, phase)) = wheel {
+                ev.push(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, dy), phase, source: MouseWheelSource::Trackpad, modifiers: Modifiers::NONE });
+            }
+            frame(&ctx, pv, &src, t, ev);
+            pv.scroll - (pv.height + PAD_END - 600.0)
+        };
+        // Sale, llega a lo más lejos, vuelve y se queda clavado.
+        let one_bounce = |v: &[f32]| {
+            let top = v.iter().copied().fold(f32::MIN, f32::max);
+            let at = v.iter().position(|p| *p == top).unwrap();
+            assert!(top > 1.0 && top <= 120.5, "{top}");
+            assert!(v[..=at].windows(2).all(|w| w[1] >= w[0] - 0.01), "{v:?}");
+            assert!(v[at..].windows(2).all(|w| w[1] <= w[0] + 0.01), "{v:?}");
+            assert!(v[v.len() - 60..].iter().all(|p| p.abs() < 0.01), "{v:?}");
+        };
+        step(&mut pv, None);
+        pv.scroll = pv.height - 2200.0;
+        // Un empujón muy rápido que llega al final con mucha inercia.
+        let mut v = vec![];
+        for _ in 0..6 {
+            v.push(step(&mut pv, Some((-90.0, TouchPhase::Move))));
+        }
+        v.push(step(&mut pv, Some((0.0, TouchPhase::End))));
+        assert!(pv.glide.coasting && *v.last().unwrap() < -300.0, "{v:?}");
+        v.extend((0..240).map(|_| step(&mut pv, None)));
+        one_bounce(&v);
+        // Y otro estando ya en el final.
+        let mut v = vec![];
+        for _ in 0..8 {
+            v.push(step(&mut pv, Some((-60.0, TouchPhase::Move))));
+        }
+        v.push(step(&mut pv, Some((0.0, TouchPhase::End))));
+        v.extend((0..240).map(|_| step(&mut pv, None)));
+        one_bounce(&v);
+        // Con la rueda del ratón o las teclas, tope seco.
+        frame(&ctx, &mut pv, &src, 100.0, vec![Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert!((pv.scroll - (pv.height + PAD_END - 600.0)).abs() < 0.1);
     }
 
     /// Ctrl+rueda (o el pellizco) sobre la vista.

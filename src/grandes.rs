@@ -183,7 +183,11 @@ fn historial() {
         }
         let _ = std::fs::remove_dir_all(&out);
         let (med, p95) = stats(times);
-        println!("MEDIDA historial {kb} KB: 50 copias {:.1} MB · con diferencias ~{:.1} MB · por copia {med:.1?} (p95 {p95:.1?})", whole as f64 / 1e6, delta as f64 / 1e6);
+        println!(
+            "MEDIDA historial {kb} KB: 50 copias {:.1} MB · con diferencias ~{:.1} MB · por copia {med:.1?} (p95 {p95:.1?})",
+            whole as f64 / 1e6,
+            delta as f64 / 1e6
+        );
     }
 }
 

@@ -128,9 +128,7 @@ pub enum Btn {
 /// Coloca los tres botones en la barra y devuelve el que se ha pulsado.
 pub fn window_buttons(ui: &mut Ui, bar: Rect, style: Style, position: Position, t: &Theme, maximized: bool) -> Option<Btn> {
     let (cell, _) = style.cell();
-    let Some(left) = position.left(bar, style) else {
-        return None;
-    };
+    let left = position.left(bar, style)?;
     let cells: Vec<(Btn, Rect, egui::Response)> = style
         .order()
         .into_iter()
@@ -167,7 +165,6 @@ pub fn preview(p: &Painter, bar: Rect, style: Style, t: &Theme) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw(p: &Painter, style: Style, t: &Theme, rect: Rect, b: Btn, hover: bool, group: bool, maximized: bool) {
     match style {
         Style::Windows => draw_windows(p, t, rect, b, hover, maximized),
@@ -240,11 +237,7 @@ fn gradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
 fn draw_winxp(p: &Painter, rect: Rect, b: Btn, hover: bool, maximized: bool) {
     let r = Rect::from_center_size(rect.center(), vec2(21.0, 21.0));
     let c = r.center();
-    let (top, mid, bottom) = if b == Btn::Close {
-        (rgb(0xf0a085), rgb(0xe05a32), rgb(0xc23512))
-    } else {
-        (rgb(0x8cb8ff), rgb(0x3d7df0), rgb(0x1f52d6))
-    };
+    let (top, mid, bottom) = if b == Btn::Close { (rgb(0xf0a085), rgb(0xe05a32), rgb(0xc23512)) } else { (rgb(0x8cb8ff), rgb(0x3d7df0), rgb(0x1f52d6)) };
     let lift = |col: Color32| if hover { mix(col, Color32::WHITE, 0.18) } else { col };
     p.rect_filled(r, 3.0, lift(mid));
     let inner = r.shrink(1.5);

@@ -109,9 +109,9 @@ windows_github() {
         exit 1
     fi
     gh run watch "$id" --exit-status >/dev/null
-    rm -f "dist/$1.zip"
+    rm -f "dist/$1.zip" "dist/$1-setup.exe"
     gh run download "$id" -n cid-Windows -D dist
-    echo "   dist/$1.zip"
+    echo "   dist/$1.zip y dist/$1-setup.exe (el instalador)"
 }
 
 case "${1:-linux}" in

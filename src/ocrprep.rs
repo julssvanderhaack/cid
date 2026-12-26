@@ -104,11 +104,8 @@ pub fn skew_angle(img: &GrayImage, max: f64) -> f64 {
     };
     let t = otsu(img);
     let (cx, cy) = (img.width() as f64 / 2.0, img.height() as f64 / 2.0);
-    let ink: Vec<(f64, f64)> = img
-        .enumerate_pixels()
-        .filter(|(_, _, p)| p.0[0] <= t && p.0[0] < 128)
-        .map(|(x, y, _)| (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy))
-        .collect();
+    let ink: Vec<(f64, f64)> =
+        img.enumerate_pixels().filter(|(_, _, p)| p.0[0] <= t && p.0[0] < 128).map(|(x, y, _)| (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy)).collect();
     if ink.is_empty() {
         return 0.0;
     }
@@ -278,10 +275,7 @@ pub fn tesseract_osd(img: &GrayImage) -> Option<u32> {
     }
     // Según la versión sale por una salida o por la otra.
     let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    text.lines()
-        .find_map(|l| l.trim().strip_prefix("Rotate:"))
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .filter(|v| matches!(v, 0 | 90 | 180 | 270))
+    text.lines().find_map(|l| l.trim().strip_prefix("Rotate:")).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| matches!(v, 0 | 90 | 180 | 270))
 }
 
 #[cfg(test)]

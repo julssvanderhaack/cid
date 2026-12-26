@@ -141,7 +141,13 @@ pub fn draw(p: &Painter, rect: Rect, name: &str, dir: bool, open: bool, t: &Them
             let w = if n >= 3 { 1.0 } else { 0.85 };
             let b = Rect::from_min_max(at(-w, -0.8), at(w, 0.8));
             p.rect_filled(b, 2.5, col);
-            let fs = r * if n >= 3 { 0.95 } else if n == 2 { 1.15 } else { 1.4 };
+            let fs = r * if n >= 3 {
+                0.95
+            } else if n == 2 {
+                1.15
+            } else {
+                1.4
+            };
             let ink = if luma(col) > 150.0 { rgb(0x1b1b1b) } else { Color32::WHITE };
             p.text(c + vec2(0.0, 0.5), Align2::CENTER_CENTER, text, crate::widgets::ui_bold(fs), ink);
         }
@@ -182,10 +188,12 @@ pub fn draw(p: &Painter, rect: Rect, name: &str, dir: bool, open: bool, t: &Them
         }
         Glyph::Lock => {
             p.rect_filled(Rect::from_min_max(at(-0.7, -0.1), at(0.7, 0.85)), 2.0, col);
-            let arc: Vec<_> = (0..=10).map(|i| {
-                let a = std::f32::consts::PI * (1.0 + i as f32 / 10.0);
-                at(0.42 * a.cos(), -0.1 + 0.6 * a.sin())
-            }).collect();
+            let arc: Vec<_> = (0..=10)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 10.0);
+                    at(0.42 * a.cos(), -0.1 + 0.6 * a.sin())
+                })
+                .collect();
             p.line(arc, s);
         }
         Glyph::Media => {

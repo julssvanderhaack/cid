@@ -31,7 +31,7 @@ pub const BIG_NOTE: &str =
 impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.momentum_skip = None;
+        self.momentum_skip.clear();
         { let _t = crate::prof::t("begin_frame"); self.begin_frame(&ctx); }
         self.clips_begin(&ctx);
         { let _t = crate::prof::t("apply_visuals"); self.apply_visuals(&ctx); }
@@ -68,10 +68,15 @@ impl App {
                 main.min.x = side.right();
             }
             main.max.x -= agent_w;
-            self.agent_rect = (agent_w > 0.0).then(|| Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())));
+            let mut agent_rect = Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top()));
+            let side_rect = (agent_w > 0.0).then(|| self.side_chat_rect(&mut main, &mut agent_rect)).flatten();
+            self.agent_rect = (agent_w > 0.0).then_some(agent_rect);
             { let _t = crate::prof::t("main_area"); self.main_area(ui, main, &lk); }
             if agent_w > 0.0 {
-                self.agent_panel(ui, Rect::from_min_max(pos2(main.right(), full.top()), pos2(full.right(), status.top())), &lk);
+                self.agent_panel(ui, agent_rect, &lk);
+                if let Some(r) = side_rect {
+                    self.side_chat(ui, r, agent_rect, &lk);
+                }
             }
             { let _t = crate::prof::t("status_bar"); self.status_bar(ui, status, &lk); }
             { let _t = crate::prof::t("completion_popup"); self.completion_popup(ui, full, &lk); }
@@ -105,8 +110,9 @@ impl App {
         let mut main = Rect::from_min_max(pos2(side.right(), body.top()), body.max);
         // La barra de los agentes, a la derecha.
         let agent_w = if self.settings.agent_panel && self.agent.open { self.settings.agent_width.min(main.width() - 300.0).max(260.0) } else { 0.0 };
-        let agent_rect = Rect::from_min_max(pos2(main.right() - agent_w, body.top()), body.max);
+        let mut agent_rect = Rect::from_min_max(pos2(main.right() - agent_w, body.top()), body.max);
         main.max.x -= agent_w;
+        let side_rect = (agent_w > 0.0).then(|| self.side_chat_rect(&mut main, &mut agent_rect)).flatten();
         self.agent_rect = (agent_w > 0.0).then_some(agent_rect);
 
         self.tab_rects = vec![Rect::NOTHING; self.docs.len()];
@@ -141,6 +147,9 @@ impl App {
             }
             if r.drag_stopped() {
                 self.settings.save();
+            }
+            if let Some(r) = side_rect {
+                self.side_chat(ui, r, agent_rect, &lk);
             }
         }
         { let _t = crate::prof::t("status_bar"); self.status_bar(ui, status, &lk); }
@@ -378,6 +387,8 @@ impl App {
                 MenuItem::new("Abrir archivo…", "Ctrl+O", Action::OpenFileDialog),
                 MenuItem::new("Abrir carpeta…", "Ctrl+Shift+O", Action::OpenFolderDialog),
                 MenuItem::new("Proyecto nuevo con IA…", "", Action::NewProject),
+                MenuItem::new("Preparar el proyecto para el agente", "", Action::PrepareProject),
+                MenuItem::new("¿Está listo para Cid?", "", Action::ProjectReady),
                 MenuItem::sub("Recientes", recent),
                 MenuItem::new("Recargar del disco", "", Action::Reload).sep().enabled(self.doc().is_some_and(|d| d.path.is_some())),
                 MenuItem::new("Historial local…", "", Action::LocalHistory).enabled(self.doc().is_some_and(|d| d.path.is_some() && !d.is_media())),
@@ -404,6 +415,7 @@ impl App {
                 MenuItem::new("Sesiones remotas (SSH)…", "", Action::RemoteMenu).sep(),
                 MenuItem::sub("Disposiciones", self.layouts_menu()),
                 MenuItem::new("Procesos de Cid…", "", Action::Procs),
+                MenuItem::new("Informe de diagnóstico…", "", Action::Diagnostics),
                 MenuItem::new("Ajustes", "Ctrl+,", Action::Settings),
                 MenuItem::new(&format!("Acerca de {APP_NAME}"), "", Action::About).sep(),
                 MenuItem::new("Cerrar la ventana", "", Action::CloseWindow).enabled(!self.others.is_empty()),
@@ -511,7 +523,6 @@ impl App {
         let show_text = style != "icon";
         let font = ui_font(s * 0.95);
         // Un botón; `menu` le pone la flecha. Devuelve (pulsado, su rectángulo).
-        #[allow(clippy::too_many_arguments)]
         let tool = |ui: &mut Ui, x: &mut f32, icon: Icon, label: &str, tip: &str, enabled: bool, on: bool, menu: bool| -> (bool, Rect) {
             let label = tr(label);
             let tw = if show_text { text_w(ui.painter(), &label, font.clone()) } else { 0.0 };
@@ -1767,7 +1778,10 @@ impl App {
                 // A pasos, como los botones − y + de la barra de abajo.
                 // En un PDF, en cambio, continuo y con inercia, como en Vista Previa.
                 let pdf_here = doc.diff.is_none() && doc.image.is_none() && doc.sheet.is_none() && doc.pdf.is_some();
-                self.momentum_skip = pdf_here.then_some(ed);
+                let preview_here = doc.diff.is_none() && doc.image.is_none() && doc.sheet.is_none() && doc.preview.is_some();
+                if !modal && (pdf_here || preview_here) {
+                    self.momentum_skip.push(ed);
+                }
                 let mut pinch_now = None;
                 let steps = match self.pinch.as_mut() {
                     Some(p) if !over_side && pdf_here => {
@@ -2282,7 +2296,7 @@ impl App {
                     ui.painter().rect_filled(r, 5.0, if on { t.raised } else { mix(t.bg, t.raised, 0.5) });
                 }
                 ui.painter().circle_filled(pos2(r.left() + 11.0, r.center().y), 3.5, dot);
-                ui.painter().text(pos2(r.left() + 21.0, r.center().y), Align2::LEFT_CENTER, &label, font.clone(), if on && focused { t.fg } else if on { t.fg } else { t.muted });
+                ui.painter().text(pos2(r.left() + 21.0, r.center().y), Align2::LEFT_CENTER, &label, font.clone(), if on { t.fg } else { t.muted });
                 let cr = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(16.0, 16.0));
                 if (on || resp.hovered()) && icon_button(ui, cr, Id::unique(("bottom-close", which.map(|i| i as i64 + 1).unwrap_or(-5))), Icon::Close, lk, false, true).clicked() {
                     match which {
@@ -2632,6 +2646,7 @@ impl App {
         let mut lang: Option<String> = None;
         let mut problems = (0usize, 0usize);
         let mut ai_at: Option<f32> = None;
+        let mut fault = None;
         // A la izquierda, sus botones en el orden elegido.
         let side = bar.height() * 1.25;
         let mut bx = bar.left() + 4.0;
@@ -2750,6 +2765,19 @@ impl App {
             let state: &str = &state;
             p.text(pos2(x, y), Align2::LEFT_CENTER, state, ui_bold(s), t.fg);
             x += text_w(&p, state, ui_bold(s)) + 18.0;
+            // Lo que no se pudo guardar o subir se queda a la vista: al
+            // pulsarlo dice qué pasó, qué se conserva y cómo seguir.
+            if let Some(f) = &doc.fault {
+                let name = tr(f.title());
+                let w = text_w(&p, &name, ui_bold(s * 0.9)) + 14.0;
+                let r = Rect::from_min_size(pos2(x - 4.0, bar.top() + 4.0), vec2(w, bar.height() - 7.0));
+                let resp = ui.interact(r, Id::unique("status-fault"), Sense::click());
+                p.rect_filled(r, 4.0, alpha(t.red, if resp.hovered() { 0.36 } else { 0.22 }));
+                p.text(r.center(), Align2::CENTER_CENTER, &name, ui_bold(s * 0.9), t.red);
+                fault = resp.clicked().then_some(doc.id);
+                resp.on_hover_text(tr("Ver qué ha pasado y qué se puede hacer"));
+                x = r.right() + 14.0;
+            }
             // Las sugerencias de la IA (solo con código): el botón va aquí.
             if self.is_ai_code() {
                 ai_at = Some(x - 4.0);
@@ -2814,6 +2842,9 @@ impl App {
                 lang = Some(self.syntax_name(doc));
                 problems = crate::code::count(self.diags_of(doc));
             }
+        }
+        if let Some(id) = fault {
+            self.actions.push(Action::ShowFault(id));
         }
         if let Some(px) = pdf_at {
             if let Some(pdf) = self.docs.get_mut(self.active).and_then(|d| d.pdf.as_mut()) {

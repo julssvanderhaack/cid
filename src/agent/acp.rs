@@ -1,12 +1,13 @@
-//! GitHub Copilot y OpenCode en la barra del agente, igual que Claude: su
-//! CLI (`copilot --acp`, `opencode acp`) se queda abierta y se le habla por
-//! el Agent Client Protocol (JSON-RPC, una línea por mensaje). Lo que
+//! GitHub Copilot, OpenCode y Gemini (Antigravity y Gemini CLI) en la barra
+//! del agente, igual que Claude: su CLI (`copilot --acp`, `opencode acp`,
+//! `agy acp`, `gemini --acp`) se queda abierta y se le habla por el Agent
+//! Client Protocol (JSON-RPC, una línea por mensaje). Lo que
 //! cuenta (el texto y lo que razona trozo a trozo, las herramientas, la
 //! lista de tareas, el contexto usado) va a la misma conversación que la de
 //! Claude, y lo que pide (permiso para una orden o para cambiar un fichero)
 //! se contesta con los mismos botones.
 //!
-//! El protocolo, tal como lo hablan las dos:
+//! El protocolo, tal como lo hablan:
 //! - `initialize` y, después, `session/new` o `session/load` (retomar una
 //!   conversación: la vuelven a contar entera).
 //! - `session/prompt` con el mensaje; mientras trabaja manda
@@ -22,6 +23,13 @@
 //! pide permiso según su propia configuración (`permission` en su
 //! `opencode.json`; por defecto no pregunta), y de una herramienta cuenta
 //! primero solo el nombre y después lo que hace.
+//!
+//! Antigravity va como OpenCode (el modelo, el razonamiento y el modo son
+//! opciones de la sesión). Gemini CLI los cambia con `session/set_model` y
+//! `session/set_mode`, no manda `rawInput` (la orden es el título) ni sabe
+//! listar sus conversaciones: se leen de `~/.gemini`. A los dos se les dice
+//! solo si están en «plan»: lo que se permite sin preguntar lo contesta Cid,
+//! que así sabe siempre qué han cambiado.
 
 use super::*;
 use std::collections::VecDeque;
@@ -29,7 +37,76 @@ use std::collections::VecDeque;
 /// Los modos de Copilot, con este prefijo.
 const MODE_URL: &str = "https://agentclientprotocol.com/protocol/session-modes#";
 
-/// Cómo va la conversación con la CLI de Copilot.
+/// Con quién se habla.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Who {
+    #[default]
+    Copilot,
+    OpenCode,
+    Antigravity,
+    Gemini,
+}
+
+impl Who {
+    fn of(id: &str) -> Self {
+        match id {
+            OPENCODE_ID => Who::OpenCode,
+            ANTIGRAVITY_ID => Who::Antigravity,
+            GEMINI_ID => Who::Gemini,
+            _ => Who::Copilot,
+        }
+    }
+
+    /// Google: Antigravity o Gemini CLI.
+    fn google(self) -> bool {
+        matches!(self, Who::Antigravity | Who::Gemini)
+    }
+
+    /// El modelo y el esfuerzo son opciones de la sesión (a Copilot se le
+    /// dicen al lanzarlo; Gemini CLI tiene su propia petición).
+    fn by_options(self) -> bool {
+        matches!(self, Who::OpenCode | Who::Antigravity)
+    }
+
+    /// Cómo llama a la opción del esfuerzo.
+    fn effort_id(self) -> &'static str {
+        if self == Who::Antigravity { "thought_level" } else { "effort" }
+    }
+
+    /// Su modo para un modo de Cid, si no tiene «permitir todo» (Copilot sí).
+    fn mode(self, mode: &str) -> &'static str {
+        match (self, mode) {
+            (_, "plan") => "plan",
+            (Who::OpenCode, _) => "build",
+            _ => "default",
+        }
+    }
+
+    /// Qué hacer si no hay sesión iniciada.
+    fn login_hint(self) -> &'static str {
+        match self {
+            Who::Copilot => "Inicia sesión en Copilot: ejecuta «copilot login» en la terminal.",
+            Who::OpenCode => "Inicia sesión en OpenCode: ejecuta «opencode auth login» en la terminal.",
+            Who::Antigravity => "Inicia sesión en Antigravity: ejecuta «agy login» en la terminal.",
+            Who::Gemini => "Inicia sesión en Gemini CLI: ejecuta «gemini» en la terminal. Es para cuentas de empresa y claves de API: con una cuenta personal de Google, elige Antigravity.",
+        }
+    }
+}
+
+/// El mensaje de un error que llega envuelto en JSON, a veces dos veces (así
+/// manda Gemini CLI los de Google).
+fn plain_error(e: &str) -> String {
+    let mut out = e.trim().to_string();
+    for _ in 0..4 {
+        let Ok(v) = serde_json::from_str::<Value>(&out) else { break };
+        let v = v.get(0).unwrap_or(&v);
+        let Some(m) = v["error"]["message"].as_str().or(v["message"].as_str()) else { break };
+        out = m.trim().to_string();
+    }
+    out
+}
+
+/// Cómo va la conversación con la CLI.
 #[derive(Default)]
 pub(crate) struct Acp {
     /// El número de la próxima petición nuestra.
@@ -60,8 +137,7 @@ pub(crate) struct Acp {
     /// Lo que se le ha pedido (modo, permitir todo): hasta que lo confirme,
     /// lo que diga de antes no cambia los ajustes.
     expect: Option<(String, String)>,
-    /// Es OpenCode (si no, Copilot).
-    opencode: bool,
+    who: Who,
     /// El modelo y el esfuerzo de Ajustes (OpenCode: se le dicen al abrir).
     model: String,
     effort: String,
@@ -77,8 +153,8 @@ impl Acp {
     /// Para una CLI nueva (los modelos de la misma se recuerdan).
     pub(crate) fn reset(&mut self) {
         let models = std::mem::take(&mut self.models);
-        let opencode = self.opencode;
-        *self = Acp { models, opencode, ..Default::default() };
+        let who = self.who;
+        *self = Acp { models, who, ..Default::default() };
     }
 }
 
@@ -87,11 +163,6 @@ fn copilot_mode(mode: &str) -> (String, String) {
     let m = if mode == "plan" { "plan" } else { "agent" };
     let all = if mode == "bypassPermissions" { "on" } else { "off" };
     (format!("{MODE_URL}{m}"), all.to_string())
-}
-
-/// El modo de OpenCode para un modo de Cid.
-fn opencode_mode(mode: &str) -> String {
-    if mode == "plan" { "plan" } else { "build" }.to_string()
 }
 
 /// De los esfuerzos que ofrece, el que más se parece al de Cid.
@@ -179,11 +250,53 @@ fn block_text(c: &Value) -> &str {
     c["text"].as_str().unwrap_or("")
 }
 
+/// Cómo empieza el título con que Gemini CLI pide permiso para salir del
+/// modo plan; sigue el fichero en el que lo ha escrito.
+const GEMINI_PLAN: &str = "Requesting plan approval for: ";
+
+/// Lo que cuenta Gemini CLI, como lo cuentan los demás: la orden (que es el
+/// título) en `rawInput`, las herramientas de Cid por su nombre y el plan
+/// como un cambio de modo.
+fn from_gemini(tc: &Value) -> Value {
+    let mut tc = tc.clone();
+    let title = tc["title"].as_str().unwrap_or("").to_string();
+    let mcp = &tc["_meta"]["gemini-cli"]["mcp"];
+    if mcp["server_name"] == "cid-editor" {
+        tc["title"] = json!(format!("cid-editor_{}", mcp["tool_name"].as_str().unwrap_or("")));
+    } else if let Some(t) = title.strip_suffix(" (cid-editor MCP Server)") {
+        tc["title"] = json!(format!("cid-editor_{t}"));
+    } else if let Some(p) = title.strip_prefix(GEMINI_PLAN) {
+        tc["kind"] = json!("switch_mode");
+        let plan = std::fs::read_to_string(p).unwrap_or_default();
+        tc["content"] = json!([{"type": "content", "content": {"type": "text", "text": plan}}]);
+    } else if tc["kind"] == "execute" && tc["rawInput"].is_null() && !title.is_empty() {
+        tc["rawInput"] = json!({"command": title});
+    }
+    tc
+}
+
+/// Las líneas que cambian entre dos textos (de la primera a la última).
+fn changed_lines(old: &str, new: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let post = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let minus = a[pre..a.len() - post].iter().map(|l| format!("-{l}"));
+    minus.chain(b[pre..b.len() - post].iter().map(|l| format!("+{l}"))).collect::<Vec<_>>().join("\n")
+}
+
+/// El nombre de una herramienta de las de Cid: es lo primero del título.
+fn own_name(tc: &Value) -> &str {
+    tc["title"].as_str().unwrap_or("").split([' ', ':', '(']).next().unwrap_or("")
+}
+
 /// Lo que se ve de una herramienta: su clase y lo que toca (la orden, el
 /// fichero) o, si no, su título.
 fn tool_line(tc: &Value) -> String {
     let kind = tc["kind"].as_str().unwrap_or("");
     let raw = &tc["rawInput"];
+    if let Some(line) = own_line(own_name(tc), raw) {
+        return line;
+    }
     let arg = if kind == "execute" {
         raw["command"].as_str().map(str::to_string)
     } else {
@@ -204,6 +317,9 @@ fn tool_line(tc: &Value) -> String {
 /// Lo que se va a hacer, para decidir: la orden, el cambio o lo que pide.
 fn ask_detail(tc: &Value) -> String {
     let raw = &tc["rawInput"];
+    if crate::edmcp::own(own_name(tc)).is_some() {
+        return super::ask_detail(own_name(tc), raw);
+    }
     if let Some(c) = raw["command"].as_str() {
         return cut(c);
     }
@@ -214,6 +330,11 @@ fn ask_detail(tc: &Value) -> String {
             .filter(|l| !(l.starts_with("diff --git") || l.starts_with("index ") || l.starts_with("--- ") || l.starts_with("+++ ") || l.starts_with("create file") || l.starts_with("copilot:") || l.is_empty()))
             .collect();
         return cut(&body.join("\n"));
+    }
+    // Sin más datos: el cambio que enseña.
+    if raw.is_null() {
+        let diffs = tc["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "diff");
+        return cut(&diffs.map(|c| changed_lines(c["oldText"].as_str().unwrap_or(""), c["newText"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n"));
     }
     match raw {
         Value::String(s) => cut(s),
@@ -294,7 +415,7 @@ pub(crate) fn list_history(root: &Path) -> Vec<Conv> {
         let title: String = name.lines().next().unwrap_or("").chars().take(120).collect();
         out.push(Conv { id, title, when });
     }
-    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.sort_by_key(|c| std::cmp::Reverse(c.when));
     out
 }
 
@@ -336,10 +457,50 @@ pub(super) fn oneshot(mut cmd: std::process::Command, first: Vec<Value>, mut nex
     let _ = child.wait();
 }
 
-/// Las conversaciones de OpenCode en esta carpeta: se le preguntan a él
-/// (`session/list`), sin las que aún no tienen título.
-pub(crate) fn list_opencode_history(cli: &str, root: &Path) -> Vec<Conv> {
-    let Some(cli) = find_agent_cli(OPENCODE_ID, cli) else { return vec![] };
+/// Las conversaciones de Gemini CLI en esta carpeta. En `~/.gemini` hay una
+/// carpeta por proyecto (`projects.json` dice cuál es la de cada uno), con un
+/// fichero por conversación y una línea por mensaje.
+pub(crate) fn list_gemini_history(root: &Path) -> Vec<Conv> {
+    let Some(home) = std::env::var_os("GEMINI_CLI_HOME").map(PathBuf::from).or_else(crate::sys::home) else { return vec![] };
+    gemini_history_in(&home.join(".gemini"), root)
+}
+
+fn gemini_history_in(base: &Path, root: &Path) -> Vec<Conv> {
+    let Some(projects) = std::fs::read_to_string(base.join("projects.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return vec![] };
+    let root_c = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let same = |p: &str| Path::new(p) == root || std::fs::canonicalize(p).is_ok_and(|c| c == root_c);
+    let Some(dir) = projects["projects"].as_object().into_iter().flatten().find(|(p, _)| same(p)).and_then(|(_, d)| d.as_str()) else { return vec![] };
+    let mut out: Vec<Conv> = Vec::new();
+    for e in std::fs::read_dir(base.join("tmp").join(dir).join("chats")).into_iter().flatten().flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "jsonl") {
+            continue;
+        }
+        let Ok(f) = std::fs::File::open(&path) else { continue };
+        let mut lines = BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok());
+        let Some(head) = lines.next() else { continue };
+        let Some(id) = head["sessionId"].as_str().filter(|_| head["kind"].as_str().is_none_or(|k| k == "main")) else { continue };
+        // El título, lo primero que se le pidió (sin lo que añaden Gemini y Cid).
+        let title = lines.filter(|v| v["type"] == "user").find_map(|v| {
+            let parts: Vec<&str> = match &v["content"] {
+                Value::String(s) => vec![s],
+                c => c.as_array().into_iter().flatten().map(block_text).collect(),
+            };
+            let t = parts.into_iter().map(str::trim).find(|t| !t.is_empty() && !t.starts_with("<session_context>") && !t.starts_with("[Cid] "))?;
+            Some(t.lines().next()?.chars().take(120).collect::<String>())
+        });
+        let Some(title) = title else { continue };
+        let when = e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+        out.push(Conv { id: id.to_string(), title, when });
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.when));
+    out
+}
+
+/// Las conversaciones de OpenCode o de Antigravity en esta carpeta: se le
+/// preguntan a él (`session/list`), sin las que aún no tienen título.
+pub(crate) fn list_acp_history(agent: &str, cli: &str, root: &Path) -> Vec<Conv> {
+    let Some(cli) = find_agent_cli(agent, cli) else { return vec![] };
     let mut cmd = crate::sys::command(&cli);
     cmd.arg("acp").current_dir(root);
     let cwd = root.to_string_lossy().into_owned();
@@ -374,7 +535,7 @@ pub(crate) fn list_opencode_history(cli: &str, root: &Path) -> Vec<Conv> {
             None
         }
     });
-    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.sort_by_key(|c| std::cmp::Reverse(c.when));
     out
 }
 
@@ -406,10 +567,11 @@ impl AgentState {
     pub(crate) fn acp_begin(&mut self, cwd: PathBuf, key: &Key) {
         let show = self.acp.show_replay;
         // Los modelos que se recuerdan son los del mismo agente.
-        if self.acp.opencode != self.is_opencode() {
+        let who = Who::of(&self.cur);
+        if self.acp.who != who {
             self.acp.models.clear();
         }
-        self.acp.opencode = self.is_opencode();
+        self.acp.who = who;
         self.acp.reset();
         self.acp.show_replay = show;
         self.acp.cwd = cwd;
@@ -492,9 +654,14 @@ impl AgentState {
     pub(crate) fn acp_set_mode(&mut self, mode: &str) {
         self.acp.mode = mode.to_string();
         let Some(s) = self.session.clone().filter(|_| self.acp.ready) else { return };
-        if self.acp.opencode {
-            let m = opencode_mode(mode);
-            self.acp.expect = Some((m.clone(), "off".into()));
+        if self.acp.who == Who::Gemini {
+            // No contesta con cómo ha quedado: no hay nada que esperar.
+            self.acp_send("session/set_mode", json!({"sessionId": s, "modeId": self.acp.who.mode(mode)}));
+            return;
+        }
+        if self.acp.who != Who::Copilot {
+            let m = self.acp.who.mode(mode);
+            self.acp.expect = Some((m.into(), "off".into()));
             self.acp_send("session/set_config_option", json!({"sessionId": s, "configId": "mode", "value": m}));
             return;
         }
@@ -527,6 +694,11 @@ impl AgentState {
             None => json!({"outcome": "cancelled"}),
         };
         self.acp_result(&id, json!({"outcome": outcome}));
+        // Aprobado el plan, Gemini CLI se pone a trabajar sin decir que ha
+        // cambiado de modo.
+        if self.acp.who == Who::Gemini && ask.tool == "ExitPlanMode" && want != "reject_once" {
+            self.acp_mode_seen("default".into(), "off".into());
+        }
         if want == "reject_once" {
             self.msgs.push(Msg { role: Role::Info, text: format!("{} {}", tr("No permitido:"), ask.title), streaming: false });
         }
@@ -552,7 +724,7 @@ impl AgentState {
             return;
         }
         let Some(id) = v["id"].as_u64() else { return };
-        let err = v.get("error").filter(|e| !e.is_null()).map(|e| e["message"].as_str().unwrap_or("error").to_string());
+        let err = v.get("error").filter(|e| !e.is_null()).map(|e| plain_error(e["message"].as_str().unwrap_or("error")));
         let r = &v["result"];
         if Some(id) == self.acp.init_id {
             self.acp.init_id = None;
@@ -603,11 +775,12 @@ impl AgentState {
 
     /// OpenCode: el esfuerzo de Ajustes, si el modelo tiene uno parecido.
     fn acp_effort(&mut self, opts: &[Value]) {
-        let efforts: Vec<String> = option_values(opts, "effort").into_iter().map(|x| x.0).collect();
-        let cur = opts.iter().find(|o| o["id"] == "effort").and_then(|o| o["currentValue"].as_str());
+        let key = self.acp.who.effort_id();
+        let efforts: Vec<String> = option_values(opts, key).into_iter().map(|x| x.0).collect();
+        let cur = opts.iter().find(|o| o["id"] == key).and_then(|o| o["currentValue"].as_str());
         if let Some(e) = pick_effort(&self.acp.effort, &efforts).filter(|e| Some(e.as_str()) != cur) {
             let s = self.session.clone().unwrap_or_default();
-            self.acp_send("session/set_config_option", json!({"sessionId": s, "configId": "effort", "value": e}));
+            self.acp_send("session/set_config_option", json!({"sessionId": s, "configId": key, "value": e}));
         }
     }
 
@@ -665,9 +838,13 @@ impl AgentState {
         if let Some(m) = current("model") {
             self.model_seen = m;
         }
-        if self.acp.opencode {
+        let model = self.acp.model.clone();
+        if self.acp.who == Who::Gemini && !model.is_empty() && self.model_seen != model {
             let s = self.session.clone().unwrap_or_default();
-            let model = self.acp.model.clone();
+            self.acp_send("session/set_model", json!({"sessionId": s, "modelId": model}));
+            self.model_seen = model;
+        } else if self.acp.who.by_options() {
+            let s = self.session.clone().unwrap_or_default();
             if !model.is_empty() && current("model").as_deref() != Some(model.as_str()) {
                 self.acp.model_id = self.acp_send("session/set_config_option", json!({"sessionId": s, "configId": "model", "value": model}));
                 self.model_seen = model;
@@ -676,7 +853,14 @@ impl AgentState {
             }
         }
         let mode = self.acp.mode.clone();
-        if mode != "default" && mode != "acceptEdits" && !(self.acp.opencode && mode == "bypassPermissions") {
+        let change = if self.acp.who.google() {
+            // El suyo de ahora puede ser otro (el de sus ajustes, o el de la
+            // conversación que se retoma).
+            r["modes"]["currentModeId"].as_str().is_none_or(|m| m != self.acp.who.mode(&mode))
+        } else {
+            mode != "default" && mode != "acceptEdits" && !(self.acp.who == Who::OpenCode && mode == "bypassPermissions")
+        };
+        if change {
             self.acp_set_mode(&mode);
         }
         match self.acp.first.take() {
@@ -693,9 +877,8 @@ impl AgentState {
     /// No arranca (sin sesión iniciada, sin red…): se dice y se para.
     fn acp_failed(&mut self, e: String) {
         let low = e.to_lowercase();
-        let text = if low.contains("auth") || low.contains("login") || low.contains("sign in") || low.contains("token") {
-            let hint = if self.acp.opencode { "Inicia sesión en OpenCode: ejecuta «opencode auth login» en la terminal." } else { "Inicia sesión en Copilot: ejecuta «copilot login» en la terminal." };
-            format!("{e}\n{}", tr(hint))
+        let text = if low.contains("auth") || low.contains("login") || low.contains("sign in") || low.contains("token") || low.contains("api key") {
+            format!("{e}\n{}", tr(self.acp.who.login_hint()))
         } else {
             e
         };
@@ -760,7 +943,8 @@ impl AgentState {
             return;
         }
         let p = &v["params"];
-        let tc = &p["toolCall"];
+        let fixed = (self.acp.who == Who::Gemini).then(|| from_gemini(&p["toolCall"]));
+        let tc = fixed.as_ref().unwrap_or(&p["toolCall"]);
         let kind = tc["kind"].as_str().unwrap_or("");
         let tid = tc["toolCallId"].as_str().unwrap_or("").to_string();
         if matches!(kind, "edit" | "delete" | "move") {
@@ -784,6 +968,8 @@ impl AgentState {
             // Salir del modo plan: el plan, para aprobarlo.
             let plan = tc["content"].as_array().into_iter().flatten().map(|c| block_text(&c["content"])).collect::<Vec<_>>().join("\n");
             ("ExitPlanMode".to_string(), json!({"options": options, "plan": plan}))
+        } else if crate::edmcp::own(own_name(tc)).is_some() {
+            (own_name(tc).to_string(), json!({"options": options}))
         } else {
             (kind_label(kind), json!({"options": options}))
         };
@@ -816,6 +1002,8 @@ impl AgentState {
         // repite ya está en pantalla.
         let quiet = self.acp.loading && !self.acp.replay_shown;
         let replay = self.acp.loading && self.acp.replay_shown;
+        let fixed = (self.acp.who == Who::Gemini && u["sessionUpdate"] == "tool_call").then(|| from_gemini(u));
+        let u = fixed.as_ref().unwrap_or(u);
         match u["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" if !quiet => {
                 let t = block_text(&u["content"]);
@@ -868,6 +1056,7 @@ impl AgentState {
                     self.acp.tool_msgs.insert(tid, (self.msgs.len() - 1, u.clone()));
                 }
                 self.activity = line;
+                self.acp_touch(u, u["status"] == "pending");
                 if matches!(u["status"].as_str(), Some("completed" | "failed")) {
                     self.acp_tool_done(u, replay);
                 }
@@ -910,6 +1099,11 @@ impl AgentState {
                     self.acp_mode_seen(m, val("allow_all").unwrap_or_else(|| "off".into()));
                 }
             }
+            "current_mode_update" => {
+                if let Some(m) = u["currentModeId"].as_str() {
+                    self.acp_mode_seen(m.to_string(), "off".into());
+                }
+            }
             _ => {}
         }
     }
@@ -932,7 +1126,7 @@ impl AgentState {
             "bypassPermissions"
         } else if mode.ends_with("#plan") || mode == "plan" {
             "plan"
-        } else if cur == "plan" || (cur == "bypassPermissions" && !self.acp.opencode) {
+        } else if cur == "plan" || (cur == "bypassPermissions" && self.acp.who == Who::Copilot) {
             "default"
         } else {
             cur
@@ -940,6 +1134,17 @@ impl AgentState {
         if live != cur {
             self.acp.mode = live.to_string();
             self.mode_live = Some(live.to_string());
+        }
+    }
+
+    /// Apunta si puede cambiar ficheros. `soon`: aún puede faltar qué orden es.
+    fn acp_touch(&mut self, tc: &Value, soon: bool) {
+        match (tc["kind"].as_str().unwrap_or(""), tc["rawInput"]["command"].as_str()) {
+            ("read" | "search" | "fetch" | "think", _) => {}
+            _ if crate::edmcp::own(own_name(tc)).is_some_and(|t| crate::edmcp::READ_ONLY.contains(&t)) => {}
+            ("execute", Some(c)) => self.ran.push(c.to_string()),
+            ("execute", None) if soon => {}
+            _ => self.acted = true,
         }
     }
 
@@ -968,6 +1173,7 @@ impl AgentState {
         let running = !matches!(u["status"].as_str(), Some("completed" | "failed"));
         if running {
             self.activity = line;
+            self.acp_touch(&tc, false);
         }
         if running && !replay && matches!(tc["kind"].as_str(), Some("edit" | "delete" | "move")) {
             self.acp_snapshot(tid, &tc);
@@ -1057,6 +1263,26 @@ mod tests {
         assert_eq!(a.ctx_pct.round() as u64, 50);
     }
 
+    /// Las herramientas de Cid salen por lo que hacen, y mirar no es tocar.
+    #[test]
+    fn las_de_cid() {
+        let mut a = state();
+        let mut call = |id: &str, title: &str, kind: &str, input: Value| {
+            let u = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": kind, "status": "in_progress", "rawInput": input});
+            a.handle_acp(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}}));
+            (a.msgs.last().unwrap().text.clone(), a.acted, a.ran.len())
+        };
+        assert_eq!(call("1", "cid-editor-diagnostics", "other", json!({"path": "a.c"})), ("Ver los errores  a.c".into(), false, 0));
+        assert_eq!(call("2", "ls", "execute", json!({"command": "ls"})).2, 1);
+        assert!(!call("3", "a.c", "read", json!({"path": "a.c"})).1);
+        assert_eq!(call("4", "cid-editor_debug", "other", json!({"action": "next"})), ("Depurar: línea siguiente".into(), true, 1));
+        // El permiso, igual: sin su nombre interno ni el JSON.
+        a.handle_acp(&json!({"jsonrpc": "2.0", "id": 1, "method": "session/request_permission", "params": {"sessionId": "s", "options": [], "toolCall": {"toolCallId": "5", "kind": "other", "title": "cid-editor-click", "rawInput": {"x": 1, "y": 2}}}}));
+        let ask = a.ask.take().unwrap();
+        assert_eq!((ask.title.as_str(), ask.detail.as_str()), ("Pulsar en el programa  1, 2", ""));
+        assert!(crate::edmcp::own(&ask.tool).is_some());
+    }
+
     #[test]
     fn preguntas_acp_con_permisos_automaticos() {
         let mut a = state();
@@ -1142,7 +1368,7 @@ mod tests {
     fn opencode_cuenta_las_herramientas_en_dos_veces() {
         let mut a = state();
         a.cur = OPENCODE_ID.into();
-        a.acp.opencode = true;
+        a.acp.who = Who::OpenCode;
         let up = |u: Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": u}});
         a.handle_acp(&up(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "execute", "title": "shell", "status": "pending", "rawInput": {}})));
         assert!(a.msgs[0].text.ends_with("shell"));
@@ -1155,7 +1381,7 @@ mod tests {
     fn opencode_modelos_modo_y_esfuerzo() {
         let mut a = state();
         a.cur = OPENCODE_ID.into();
-        a.acp.opencode = true;
+        a.acp.who = Who::OpenCode;
         a.acp.ready = false;
         a.acp.open_id = Some(2);
         a.acp.mode = "bypassPermissions".into();
@@ -1182,6 +1408,112 @@ mod tests {
         assert_eq!(pick_effort("medium", &["low".into(), "default".into()]).as_deref(), Some("default"));
         assert_eq!(pick_effort("xhigh", &["low".into(), "max".into()]).as_deref(), Some("max"));
         assert_eq!(pick_effort("", &["low".into()]), None);
+    }
+
+    /// Lo que se le escribe a la CLI, sin CLI: el orden de las peticiones.
+    fn abierta(who: &str, mode: &str, opened: Value) -> AgentState {
+        let mut a = state();
+        a.cur = who.into();
+        a.acp.who = Who::of(who);
+        a.acp.ready = false;
+        a.acp.open_id = Some(2);
+        a.acp.mode = mode.into();
+        a.acp.effort = "high".into();
+        a.handle_acp(&json!({"jsonrpc": "2.0", "id": 2, "result": opened}));
+        a
+    }
+
+    #[test]
+    fn antigravity_modelos_modo_y_permisos() {
+        let mut a = abierta(ANTIGRAVITY_ID, "plan", json!({"sessionId": "s2",
+            "models": {"currentModelId": "gemini-4-neon-high", "availableModels": [{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}]},
+            "modes": {"currentModeId": "default"},
+            "configOptions": [
+                {"id": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}, {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"}]},
+                {"id": "thought_level", "currentValue": "low", "options": [{"value": "low"}, {"value": "high"}]},
+                {"id": "mode", "currentValue": "default", "options": [{"value": "default"}, {"value": "plan"}]}]}));
+        // Los modelos, sin repetirlos con cada nivel de razonamiento.
+        assert_eq!(a.acp.models.len(), 2);
+        assert_eq!(a.model_seen, "gemini-4-neon");
+        // El plan se le pide, y hasta que lo confirme no se toca el ajuste.
+        assert_eq!(a.acp.expect, Some(("plan".into(), "off".into())));
+        let up = |m: &str| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s2", "update": {"sessionUpdate": "current_mode_update", "currentModeId": m}}});
+        a.handle_acp(&up("plan"));
+        assert_eq!(a.mode_live, None);
+        a.handle_acp(&up("default"));
+        assert_eq!(a.mode_live.as_deref(), Some("default"));
+        // Si ya está en el que toca, no se le dice nada.
+        let a = abierta(ANTIGRAVITY_ID, "acceptEdits", json!({"sessionId": "s2", "modes": {"currentModeId": "default"}}));
+        assert_eq!(a.acp.expect, None);
+    }
+
+    #[test]
+    fn gemini_ordenes_planes_y_herramientas() {
+        let mut a = abierta(GEMINI_ID, "default", json!({"sessionId": "s2", "models": {"currentModelId": "auto", "availableModels": [{"modelId": "auto", "name": "Auto"}]}, "modes": {"currentModeId": "default"}}));
+        assert_eq!((a.acp.models.len(), a.model_seen.as_str()), (1, "auto"));
+        let opts = json!([{"optionId": "proceed_always", "kind": "allow_always"}, {"optionId": "proceed_once", "kind": "allow_once"}, {"optionId": "cancel", "kind": "reject_once"}]);
+        let req = |tc: Value| json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {"sessionId": "s2", "toolCall": tc, "options": opts}});
+        // La orden es el título.
+        a.handle_acp(&req(json!({"toolCallId": "1", "kind": "execute", "title": "rm -r build", "content": []})));
+        let ask = a.ask.take().unwrap();
+        assert_eq!((ask.cmd.as_deref(), ask.detail.as_str(), ask.plain), (Some("rm -r build"), "rm -r build", true));
+        // El cambio llega con el fichero entero: se ve solo lo que cambia.
+        a.handle_acp(&req(json!({"toolCallId": "2", "kind": "edit", "title": "a.c", "locations": [{"path": "/x/a.c"}], "content": [{"type": "diff", "path": "/x/a.c", "oldText": "uno\ndos\ntres\n", "newText": "uno\n2\ntres\n"}]})));
+        assert_eq!(a.ask.take().unwrap().detail, "-dos\n+2");
+        // Las herramientas de Cid, por su nombre.
+        a.handle_acp(&req(json!({"toolCallId": "3", "kind": "other", "title": "lo que sea", "_meta": {"gemini-cli": {"mcp": {"server_name": "cid-editor", "tool_name": "run_tests"}}}})));
+        assert_eq!(a.ask.take().unwrap().title, "Pasar las pruebas");
+        // El plan, para aprobarlo; al hacerlo, deja de estar en ese modo.
+        let f = std::env::temp_dir().join(format!("cid-plan-{}.md", std::process::id()));
+        std::fs::write(&f, "# El plan\n").unwrap();
+        a.acp.mode = "plan".into();
+        a.handle_acp(&req(json!({"toolCallId": "4", "kind": "other", "title": format!("{GEMINI_PLAN}{}", f.display()), "content": []})));
+        let _ = std::fs::remove_file(&f);
+        let ask = a.ask.take().unwrap();
+        assert_eq!((ask.tool.as_str(), ask.input["plan"].as_str()), ("ExitPlanMode", Some("# El plan\n")));
+        a.acp_answer(ask, AskAct::Allow);
+        assert_eq!(a.mode_live.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn sin_sesion_dice_como_entrar() {
+        for (who, err, hint) in [(ANTIGRAVITY_ID, "Authentication required", "agy login"), (GEMINI_ID, "Gemini API key is missing or not configured.", "«gemini»")] {
+            let mut a = state();
+            a.acp.who = Who::of(who);
+            a.acp.open_id = Some(2);
+            a.handle_acp(&json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": err}}));
+            let m = a.msgs.last().unwrap();
+            assert!(m.role == Role::Error && m.text.contains(hint), "{}", m.text);
+        }
+    }
+
+    #[test]
+    fn el_error_sin_su_json() {
+        let google = json!({"error": {"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT"}}).to_string();
+        assert_eq!(plain_error(&json!({"error": {"message": google, "code": 400}}).to_string()), "API key not valid.");
+        assert_eq!(plain_error("Authentication required"), "Authentication required");
+        assert_eq!(plain_error("{\"otra\": 1}"), "{\"otra\": 1}");
+        assert_eq!(plain_error("429"), "429");
+    }
+
+    #[test]
+    fn historial_de_gemini() {
+        let base = std::env::temp_dir().join(format!("cid-gemini-{}", std::process::id()));
+        let root = base.join("proyecto");
+        let chats = base.join("tmp").join("p").join("chats");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(base.join("projects.json"), json!({"projects": {root.to_string_lossy(): "p", "/otro": "q"}}).to_string()).unwrap();
+        let user = |t: &str| json!({"type": "user", "content": [{"text": t}]}).to_string();
+        let head = |id: &str| json!({"sessionId": id, "kind": "main"}).to_string();
+        std::fs::write(chats.join("a.jsonl"), [head("uno"), user("<session_context>\nx"), user("Arregla el fallo\ny más")].join("\n")).unwrap();
+        // Sin nada pedido no sale.
+        std::fs::write(chats.join("b.jsonl"), [head("dos"), user("<session_context>\nx")].join("\n")).unwrap();
+        let l = gemini_history_in(&base, &root);
+        let otra = gemini_history_in(&base, &base);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(l.iter().map(|c| (c.id.as_str(), c.title.as_str())).collect::<Vec<_>>(), [("uno", "Arregla el fallo")]);
+        assert!(otra.is_empty());
     }
 
     #[test]

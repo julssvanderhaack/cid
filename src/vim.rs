@@ -280,7 +280,6 @@ impl Vim {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn feed(&mut self, doc: &mut Doc, ev: &Event, c: char, ctx: &egui::Context, page: usize, idx: usize, out: &mut Out) {
         self.msg = None;
         let _ = ev;
@@ -809,7 +808,7 @@ impl Vim {
                         _ => word_end(doc, p, big),
                     };
                 }
-                go(p.min(n), if c.to_ascii_lowercase() == 'e' { Kind::Incl } else { Kind::Excl })
+                go(p.min(n), if c.eq_ignore_ascii_case(&'e') { Kind::Incl } else { Kind::Excl })
             }
             '}' | '{' => {
                 let mut l = line;
@@ -839,8 +838,8 @@ impl Vim {
             },
             'f' | 'F' | 't' | 'T' => {
                 let Some(&ch) = cs.get(i + 1) else { return Step::More };
-                self.find = Some((ch, c.is_lowercase(), c.to_ascii_lowercase() == 't'));
-                match find_in_line(doc, pos, ch, c.is_lowercase(), c.to_ascii_lowercase() == 't', cnt, false) {
+                self.find = Some((ch, c.is_lowercase(), c.eq_ignore_ascii_case(&'t')));
+                match find_in_line(doc, pos, ch, c.is_lowercase(), c.eq_ignore_ascii_case(&'t'), cnt, false) {
                     Some(p) => Step::Go(p, if c.is_lowercase() { Kind::Incl } else { Kind::Excl }),
                     None => Step::Bad,
                 }

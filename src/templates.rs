@@ -34,7 +34,8 @@ pub(crate) fn builtin(ext: &str) -> Option<&'static str> {
 /// Cómo se comenta una línea en ese lenguaje (para la cabecera).
 fn comment(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "rs" | "go" | "java" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "kt" | "swift" | "zig" | "cs" | "dart" | "scala" => ("// ", ""),
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "rs" | "go" | "java" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "kt" | "swift" | "zig"
+        | "cs" | "dart" | "scala" => ("// ", ""),
         "py" | "sh" | "bash" | "zsh" | "rb" | "pl" | "r" | "toml" | "yaml" | "yml" | "cmake" | "nix" | "jl" | "ex" | "exs" => ("# ", ""),
         "lua" | "sql" | "hs" | "adb" | "ads" | "gpr" | "vhd" => ("-- ", ""),
         "tex" | "sty" | "cls" | "bib" => ("% ", ""),
@@ -96,7 +97,9 @@ pub fn for_new_with(path: &Path, license: &str, given: Option<String>) -> Option
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let user = match &given {
         Some(_) => None,
-        None => user_dir().and_then(|d| std::fs::read_to_string(d.join(&name)).ok().or_else(|| std::fs::read_to_string(d.join(format!("plantilla.{ext}"))).ok())),
+        None => {
+            user_dir().and_then(|d| std::fs::read_to_string(d.join(&name)).ok().or_else(|| std::fs::read_to_string(d.join(format!("plantilla.{ext}"))).ok()))
+        }
     };
     let body = given.or_else(|| user.clone()).or_else(|| builtin(&ext).map(String::from));
     let license = license.trim();
@@ -128,7 +131,9 @@ pub fn for_new_with(path: &Path, license: &str, given: Option<String>) -> Option
     let guard: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
     let (date, year) = today();
     let dir = path.parent().unwrap_or(Path::new("."));
-    for (k, v) in [("${nombre}", stem.as_str()), ("${fichero}", name.as_str()), ("${fecha}", &date), ("${año}", &year), ("${licencia}", license), ("${GUARDA}", &guard)] {
+    for (k, v) in
+        [("${nombre}", stem.as_str()), ("${fichero}", name.as_str()), ("${fecha}", &date), ("${año}", &year), ("${licencia}", license), ("${GUARDA}", &guard)]
+    {
         text = text.replace(k, v);
     }
     if text.contains("${autor}") {

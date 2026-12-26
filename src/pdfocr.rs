@@ -46,17 +46,14 @@ pub struct Review {
     /// Marcando una zona para volver a leerla.
     zone: bool,
     drag: Option<(usize, Pos2, Pos2)>,
-    rx: Option<Receiver<Result<(usize, Option<[f64; 4]>, Vec<OcrWord>), String>>>,
+    /// Volviendo a leer una página, o una zona suya.
+    job: Option<Job<Result<Vec<OcrWord>, String>, (usize, Option<[f64; 4]>)>>,
     dict: HashSet<String>,
     prep: Prep,
 }
 
 /// Lo que se está reconociendo en otro hilo, para revisarlo luego.
-pub struct OcrJob {
-    rx: Receiver<Result<Pages, String>>,
-    progress: Arc<Progress>,
-    prep: Prep,
-}
+pub type OcrJob = Job<Result<Pages, String>, (Arc<Progress>, Prep)>;
 
 /// Lo bastante seguro para no preguntar.
 const SURE: f32 = 80.0;
@@ -254,38 +251,34 @@ impl PdfView {
         self.bake()?;
         let src = self.path.clone();
         let n = self.pages;
-        let (tx, rx) = channel();
         let progress = Arc::new(Progress::default());
         let pr = progress.clone();
-        std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Pages, String> {
-                let todo = which_pages(&src, &pages, n);
-                if todo.is_empty() {
-                    return Err(tr("Todas las páginas tienen ya texto (para reconocerlas igual, elige «todas las páginas»)").into_owned());
+        self.ocr_job = Some(Job::with("PDF: OCR", (progress, prep), self.wake.clone(), move |stop| {
+            let todo = which_pages(&src, &pages, n);
+            if todo.is_empty() {
+                return Err(tr("Todas las páginas tienen ya texto (para reconocerlas igual, elige «todas las páginas»)").into_owned());
+            }
+            pr.total.store(todo.len(), Ordering::Relaxed);
+            let mut out = Vec::new();
+            for (k, &page) in todo.iter().enumerate() {
+                // Se ha cerrado el PDF: no se siguen leyendo las que faltan.
+                if stop.asked() {
+                    return Err(String::new());
                 }
-                pr.total.store(todo.len(), Ordering::Relaxed);
-                let mut out = Vec::new();
-                for (k, &page) in todo.iter().enumerate() {
-                    pr.done.store(k, Ordering::Relaxed);
-                    out.push((page, ocr_page(&src, page, prep, &langs, &work)?));
-                }
-                Ok(out)
-            }))
-            .unwrap_or_else(|_| Err(tr("No se pudo reconocer el texto").into_owned()));
-            let _ = tx.send(r);
-        });
-        self.ocr_job = Some(OcrJob { rx, progress, prep });
+                pr.done.store(k, Ordering::Relaxed);
+                out.push((page, ocr_page(&src, page, prep, &langs, &work)?));
+            }
+            Ok(out)
+        }));
         Ok(())
     }
 
     /// Lo que va pasando: el reconocimiento que acaba y las zonas releídas.
     pub(super) fn tick_ocr(&mut self, ctx: &egui::Context) {
-        if let Some(j) = &self.ocr_job {
-            match j.rx.try_recv() {
+        if let Some(((_, prep), r)) = job::take(&mut self.ocr_job) {
+            match r {
                 Ok(Ok(pages)) => {
-                    let prep = j.prep;
-                    self.ocr_job = None;
-                    let mut r = Review { pages, sel: None, edit: String::new(), edit_new: false, zone: false, drag: None, rx: None, dict: load_dict(), prep };
+                    let mut r = Review { pages, sel: None, edit: String::new(), edit_new: false, zone: false, drag: None, job: None, dict: load_dict(), prep };
                     r.sel = r.next_doubtful(false);
                     if let Some((pi, _)) = r.sel {
                         self.go = Some((r.pages[pi].0, None));
@@ -299,19 +292,17 @@ impl PdfView {
                     self.mode = Mode::Select;
                     self.review = Some(r);
                 }
-                Ok(Err(e)) => {
-                    self.ocr_job = None;
-                    self.notice = Some((e, true));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
-                Err(_) => self.ocr_job = None,
+                Ok(Err(e)) => self.notice = Some((e, true)),
+                Err(_) => self.notice = Some((tr("No se pudo reconocer el texto").into_owned(), true)),
             }
+        } else if self.ocr_job.is_some() {
+            // Para que se vea por qué página va.
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
         if let Some(r) = self.review.as_mut() {
-            if let Some(Ok(res)) = r.rx.as_ref().map(|rx| rx.try_recv()) {
-                r.rx = None;
-                match res {
-                    Ok((page, zone, words)) => {
+            if let Some(((page, zone), res)) = job::take(&mut r.job) {
+                match job::flat(res) {
+                    Ok(words) => {
                         if let Some((_, list)) = r.pages.iter_mut().find(|(p, _)| *p == page) {
                             match zone {
                                 // Lo de esa zona se cambia por lo nuevo.
@@ -330,7 +321,7 @@ impl PdfView {
                     }
                     Err(e) => self.notice = Some((e, true)),
                 }
-            } else if r.rx.is_some() {
+            } else if r.job.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
@@ -339,7 +330,7 @@ impl PdfView {
     /// Lo que se dice abajo mientras se reconoce para revisar.
     pub fn ocr_busy(&self) -> Option<String> {
         let j = self.ocr_job.as_ref()?;
-        let (d, t) = (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed));
+        let (d, t) = (j.key.0.done.load(Ordering::Relaxed), j.key.0.total.load(Ordering::Relaxed));
         Some(if t > 1 { format!("{} {d}/{t}", tr("Reconociendo el texto…")) } else { tr("Reconociendo el texto…").into_owned() })
     }
 
@@ -522,16 +513,10 @@ impl PdfView {
         let Some(langs) = ocr_langs() else { return };
         let Some(r) = self.review.as_mut() else { return };
         let (src, work, prep) = (self.path.clone(), self.work.clone(), r.prep);
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let res = std::panic::catch_unwind(|| match zone {
-                Some(z) => ocr_zone(&src, page, z, prep, &langs, &work),
-                None => ocr_page(&src, page, prep, &langs, &work),
-            })
-            .unwrap_or_else(|_| Err(tr("No se pudo reconocer el texto").into_owned()));
-            let _ = tx.send(res.map(|w| (page, zone, w)));
-        });
-        r.rx = Some(rx);
+        r.job = Some(Job::with("PDF: OCR", (page, zone), self.wake.clone(), move |_| match zone {
+            Some(z) => ocr_zone(&src, page, z, prep, &langs, &work),
+            None => ocr_page(&src, page, prep, &langs, &work),
+        }));
     }
 
     /// La barra de abajo al revisar: cuántas hay, y lo que se puede hacer.
@@ -539,7 +524,7 @@ impl PdfView {
         let Some(r) = self.review.as_ref() else { return };
         let t = &lk.t;
         let (words, doubt) = r.counts();
-        let text = if r.rx.is_some() {
+        let text = if r.job.is_some() {
             tr("Volviendo a leer…").into_owned()
         } else if r.zone {
             tr("Arrastra un recuadro sobre la zona que volver a leer").into_owned()
@@ -580,7 +565,7 @@ impl PdfView {
                 if let Some(word) = sel_word {
                     let k = key(&word);
                     if !k.is_empty() {
-                        add_to_dict(&word.trim_matches(|c: char| !c.is_alphanumeric()).to_string());
+                        add_to_dict(word.trim_matches(|c: char| !c.is_alphanumeric()));
                         if let Some(r) = self.review.as_mut() {
                             r.dict.insert(k);
                         }
@@ -613,7 +598,7 @@ mod tests {
 
     #[test]
     fn dudosas_y_diccionario() {
-        let mut r = Review { pages: vec![(1, vec![w("Hola", 95.0), w("rnundo", 40.0), w("—", 10.0)]), (2, vec![w("Cid", 50.0)])], sel: None, edit: String::new(), edit_new: false, zone: false, drag: None, rx: None, dict: HashSet::new(), prep: Prep::default() };
+        let mut r = Review { pages: vec![(1, vec![w("Hola", 95.0), w("rnundo", 40.0), w("—", 10.0)]), (2, vec![w("Cid", 50.0)])], sel: None, edit: String::new(), edit_new: false, zone: false, drag: None, job: None, dict: HashSet::new(), prep: Prep::default() };
         assert_eq!(r.counts(), (4, 2));
         assert_eq!(r.next_doubtful(false), Some((0, 1)));
         r.sel = Some((0, 1));

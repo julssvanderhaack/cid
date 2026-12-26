@@ -10,6 +10,9 @@ mod fuzz;
 mod agenda;
 mod ada;
 mod agent;
+mod sidechat;
+mod agentcover;
+mod agentdebug;
 mod agentdiff;
 mod momentum;
 mod unimark;
@@ -26,6 +29,7 @@ mod agentbox;
 mod agentmap;
 mod agents;
 mod agentsafe;
+mod apart;
 mod ai;
 mod aiact;
 mod aiedit;
@@ -36,6 +40,7 @@ mod checkpoint;
 mod turn;
 mod turngit;
 mod shot;
+mod snaps;
 mod idea;
 mod memo;
 mod aisuggest;
@@ -50,19 +55,19 @@ mod dialogs;
 mod coverage;
 mod debug;
 mod decor;
+mod diag;
+mod fault;
 mod crumbs;
 mod diff;
 mod doc;
 mod editor;
+mod drive;
 mod edmcp;
 mod encoding;
 mod explorer;
 mod emmet;
 mod filedialog;
 #[cfg(all(unix, not(target_os = "macos"), feature = "wayland"))]
-mod filedrop;
-#[cfg(not(all(unix, not(target_os = "macos"), feature = "wayland")))]
-#[path = "nowayland.rs"]
 mod filedrop;
 mod files;
 mod fileicons;
@@ -73,11 +78,14 @@ mod fonts;
 mod fsutil;
 #[cfg(all(unix, not(target_os = "macos"), feature = "wayland"))]
 mod gestures;
+// Sin Wayland, uno que no hace nada en el sitio de los dos.
 #[cfg(not(all(unix, not(target_os = "macos"), feature = "wayland")))]
-#[path = "nowayland.rs"]
-mod gestures;
+mod nowayland;
+#[cfg(not(all(unix, not(target_os = "macos"), feature = "wayland")))]
+use nowayland::{self as filedrop, self as gestures};
 mod procs;
 mod keys;
+mod kit;
 mod pdf;
 mod pdfdoc;
 mod pdfexport;
@@ -90,12 +98,14 @@ mod pdfredact;
 mod pdfsign;
 mod pdftools;
 mod pdfview;
+mod plan;
 mod latex;
 mod launch;
 mod links;
 mod prof;
 mod tags;
 mod actions;
+mod guide;
 mod history;
 mod winbtn;
 mod git;
@@ -104,6 +114,7 @@ mod i18n;
 mod icon;
 mod instance;
 mod index;
+mod job;
 mod logo;
 mod lsp;
 mod notes;
@@ -114,10 +125,13 @@ mod preview;
 mod print;
 mod printdlg;
 mod psearch;
+mod pyenv;
 mod remote;
 mod review;
+mod ready;
 mod rich;
 mod search;
+mod screen;
 mod session;
 mod show;
 mod settings;
@@ -127,6 +141,7 @@ mod spell;
 mod split;
 mod syntax;
 mod sys;
+mod target;
 mod tasks;
 mod templates;
 mod testrun;
@@ -134,6 +149,7 @@ mod testpanel;
 mod terminal;
 mod theme;
 mod tools;
+mod trial;
 mod viewsel;
 mod vim;
 mod widgets;
@@ -223,6 +239,10 @@ fn after_frame(app: &mut app::App, ctx: &egui::Context) {
     app.checkpoint_tick();
     app.turn_tick(ctx);
     app.shot_ui(ctx);
+    app.snaps_tick(ctx);
+    app.snaps_ui(ctx);
+    app.ready_tick(ctx);
+    app.ready_ui(ctx);
     app.marks_tick();
     app.marks_ui(ctx);
     app.ai_review_ui(ctx);
@@ -506,6 +526,7 @@ impl Host {
 impl eframe::App for Host {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let began = Instant::now();
         // Lo que piden los Cid lanzados después. Se coge al pintar, no antes:
         // las ventanas nuevas solo nacen aquí, y una que no se ve (en otro
         // escritorio, minimizada) no pinta. Si no se coge a tiempo, el otro
@@ -542,6 +563,7 @@ impl eframe::App for Host {
             });
         }
         self.after(&ctx);
+        diag::frame(began.elapsed());
     }
 
     /// Con el teclado en el editor o en la terminal, Tab es suyo: egui no
@@ -552,9 +574,9 @@ impl eframe::App for Host {
             return;
         }
         let Some(first) = self.wins.first_mut() else { return };
-        // La inercia al soltar los dedos del touchpad (salvo en el PDF, que lleva la suya).
-        let skip = first.momentum_skip;
-        if self.momentum.hook(raw, |p| skip.is_some_and(|r| r.contains(p))) {
+        // La inercia al soltar los dedos del touchpad (salvo en un PDF o una vista previa, que llevan la suya).
+        let skip = &first.momentum_skip;
+        if self.momentum.hook(raw, |p| skip.iter().any(|r| r.contains(p))) {
             ctx.request_repaint();
         }
         if !first.own_keys {
@@ -663,6 +685,10 @@ fn main() -> eframe::Result {
     }
     // La primera carpeta es la de esta ventana; cada una de las demás, otra.
     let more: Vec<_> = args.iter().map(|p| cwd.join(p)).filter(|p| p.is_dir()).skip(1).collect();
+    // Que un cierre de golpe quede apuntado (para el informe de la próxima vez).
+    diag::watch_crashes();
+    // Que quedarse sin memoria compilando algo no cierre Cid entero.
+    apart::check();
     let icon = std::sync::Arc::new(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 });
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(app::APP_NAME)
@@ -693,6 +719,10 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             if let Some(slot) = &ctx_slot {
                 let _ = slot.set(cc.egui_ctx.clone());
+            }
+            if let Some(gl) = &cc.gl {
+                use eframe::glow::HasContext;
+                diag::gpu(&unsafe { gl.get_parameter_string(eframe::glow::RENDERER) });
             }
             let first = app::App::new(cc, args);
             let inbox = if single { instance::listen(cc.egui_ctx.clone()) } else { None };

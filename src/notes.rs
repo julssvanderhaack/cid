@@ -552,14 +552,15 @@ impl App {
 
     /// Guarda una nota abierta (si tiene cambios).
     pub fn save_note_doc(&mut self, i: usize) -> bool {
-        if let Some(nv) = self.docs.get_mut(i).and_then(|d| d.note.as_mut()) {
-            if nv.dirty {
-                if let Err(e) = nv.save() {
-                    self.say(format!("{} {e}", tr("No se pudo guardar la nota:")), true);
-                    return false;
-                }
-                self.notes.last_scan = None;
+        let Some(d) = self.docs.get_mut(i) else { return true };
+        if let Some(nv) = d.note.as_mut().filter(|n| n.dirty) {
+            if let Err(e) = nv.save() {
+                let id = d.id;
+                self.failed(id, crate::fault::Fault::Save(e), !self.quiet_save);
+                return false;
             }
+            d.fault = None;
+            self.notes.last_scan = None;
         }
         true
     }
@@ -750,7 +751,7 @@ impl App {
                     }
                 }
             }
-            list.sort_by(|a, b| b.modified.cmp(&a.modified));
+            list.sort_by_key(|n| std::cmp::Reverse(n.modified));
             self.notes.list = list;
             self.notes.folders = folders;
             // Las abiertas que cambió otra ventana se vuelven a leer.

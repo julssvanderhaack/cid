@@ -83,6 +83,22 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - Claude: se instala desde el panel con su instalador oficial (PowerShell);
   no hace falta VS Code.
 - No hay pellizco del touchpad (`Ctrl+rueda` sí).
+- La biblioteca de C va dentro del `.exe` (`.cargo/config.toml`): no hace
+  falta el Visual C++ Redistributable.
+
+El instalador lo hace el CI con Inno Setup (`packaging/windows/cid.iss`), y lo
+prueba: lo instala, mira que Cid conteste y lo desinstala. Los programas y los
+agentes que se marcan los instala `dependencias.ps1`, cada uno por su vía
+oficial (winget, npm o el instalador del agente); si uno falla, sigue con los
+demás y lo dice. Queda en la carpeta de Cid, para añadir otro más tarde:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Cid\dependencias.ps1" -Que gemini
+```
+
+Sin preguntas: `cid-X-windows-x86_64-setup.exe /VERYSILENT /TASKS="git,claude"`.
+Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
+-f probar_agentes=true`.
 
 ## Qué tiene
 
@@ -184,7 +200,7 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
     (Copilot no lee la entrada), recortado a 60 KB (6 KB en Windows). Se lanza
     en una carpeta temporal y su sesión se borra al acabar, para que no llene
     su historial.
-  - Con OpenCode, Codex o un agente de `agentes.json` quedan en pausa (sin tocar el ajuste).
+  - Con OpenCode, Codex, Gemini o un agente de `agentes.json` quedan en pausa (sin tocar el ajuste).
 
   Lo que contesta se dibuja en gris detrás del cursor, tapando los cierres que
   ya había (el `)` que pone el editor). Tab lo pone y, si ya traía esos
@@ -391,13 +407,17 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   rama o etiqueta desde ahí. También el historial y el *blame* de un fichero.
   La rama se ve en la línea de estado.
 - **Inercia al desplazar** con dos dedos en el touchpad, en todo Cid: al
-  levantarlos, lo que se mueve sigue deslizándose y frena poco a poco.
+  levantarlos, lo que se mueve sigue deslizándose y frena poco a poco. En la
+  vista previa de Markdown y HTML, los bordes ceden y vuelven como en un PDF.
 - **Sesión, como Notepad++**: al salir no pregunta; al volver a abrir la
   carpeta están las mismas pestañas, incluso las que no se habían guardado
   (y las «sin título»). Se guarda cada pocos segundos en
   `~/.local/state/cid/sessions/`. Se puede quitar en Ajustes. Sin decirle
   carpeta, Cid se abre en la de la última vez; lanzado desde la terminal, en
-  la carpeta donde se esté.
+  la carpeta donde se esté. Si un fichero con cambios sin guardar ha cambiado
+  en el disco mientras tanto, se pregunta. Una copia que no se puede poner en
+  su sitio, o de una sesión que no se puede leer, no se borra: se queda en esa
+  carpeta como `recuperado-…`.
 - **Código** (con el servidor LSP del lenguaje): errores y avisos subrayados y
   contados en la línea de estado; `F12` / `Ctrl+clic` ir a la definición,
   `Ctrl+F12` a la declaración, también a la implementación, `Alt+F12` **ver la
@@ -571,7 +591,8 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
 - **Pruebas**: cada prueba del fichero lleva un ▶ al final de su línea
   (Rust `#[test]`, pytest `def test_…`, Go `func TestX`, y `test(…)` /
   `it(…)` de JavaScript y TypeScript con vitest, jest o `node --test`, y en
-  Ada las de AUnit: `Register_Routine` y `Test_Caller.Create`). Al
+  Ada las de AUnit: `Register_Routine` y `Test_Caller.Create`; en CMake,
+  los `add_test`). Al
   pulsarlo se ejecuta esa sola en «Salida» y se queda con ✓ o ✗. En el menú
   del botón derecho, «Ejecutar esta prueba» y «Ejecutar las pruebas del
   fichero» (también en Ajustes → Atajos, sin atajo de fábrica).
@@ -600,6 +621,9 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
     el runtime de gnatcov (`gnatcov setup`); con Alire, va con `alr exec`.
     Sin gnatcov, con **gcov** (viene con GNAT): se compila aparte con
     `--coverage`, se ejecutan los programas y Cid lee lo que sale.
+  - **C y C++ con CMake**: se compila aparte en la caché con `--coverage`, se
+    pasa `ctest` y se lee con el gcov del compilador que haya usado CMake (o
+    `llvm-cov gcov`, con clang).
   - **Sin instalar nada más**: lo que hace falta después de las pruebas
     (juntar las trazas, convertirlas) lo hace el propio Cid.
     - **Rust**: `cargo test` con `-C instrument-coverage` (viene con
@@ -649,8 +673,10 @@ herramientas de C++ de Visual Studio: `cargo build --release` deja
   Zig, Pascal) se compilan en «Salida», con los errores pulsables, y luego se
   ejecutan en la terminal (`Ctrl+F5`) o se depuran (`Ctrl+Shift+F5`); con un
   `Makefile`, también `make`. Dentro de un proyecto de Cargo, `cargo build`.
-- **Depurador** (DAP): gdb (`gdb -i dap`) o lldb (`lldb-dap`, si no hay gdb
-  o con `debug_adapter` en los ajustes) para los compilados, debugpy para
+- **Depurador** (DAP): gdb (`gdb -i dap`; de los que haya en el `PATH`, el
+  primero que lleve Python) o lldb (`lldb-dap`, si no hay gdb
+  o con `debug_adapter` en los ajustes) para los compilados (en Rust, con los
+  tipos de `rust-gdb`), debugpy para
   Python (`pip install debugpy`; sin él, pdb en la terminal) y js-debug para
   Node (sin él, `node inspect` en la terminal); bash con bashdb o `bash -x`
   y Perl con `perl -d`, en la terminal.
@@ -811,7 +837,7 @@ adjuntos, lo de después queda atenuado y, al mandarlo, la conversación
 **sigue desde antes de él**: con Claude, en una conversación nueva sacada de
 la de antes (`--resume … --resume-session-at … --fork-session`; la original
 queda como estaba); si es el primero, se empieza de cero (así también con
-Copilot, OpenCode y Codex, que no saben volver atrás). Si desde ese mensaje
+Copilot, OpenCode, Codex y Gemini, que no saben volver atrás). Si desde ese mensaje
 cambió ficheros, «Deshacer sus cambios» (marcado) los devuelve a como
 estaban; «Cancelar» lo deja todo igual.
 
@@ -831,10 +857,16 @@ sus botones: **editar** (vuelve a la caja con sus adjuntos), **quitar** y,
 con Claude, **mandárselo ya** (lo lee en cuanto puede, dentro del mismo
 turno; desde ahí ya no se puede editar). Cuando lo coge pasa a la
 conversación en su sitio. Si se para, lo que estaba en
-cola vuelve a la caja. **`/btw pregunta`** hace una pregunta aparte: la
-contesta una copia de la conversación (sin herramientas, sin cambiar nada y
-sin guardarse), en una tarjeta que se cierra con su aspa, sin parar ni
-ensuciar lo que Claude esté haciendo.
+cola vuelve a la caja.
+
+Con Claude hay además un **chat paralelo**, en una columna junto al principal:
+se abre con **`/btw pregunta`** (o `/btw` a secas, o su botón de la cabecera) y
+tiene su propia caja para seguir preguntando. Cada pregunta la contesta una
+copia de la conversación tal como esté en ese momento (sin herramientas, sin
+cambiar nada y sin guardarse), sin parar ni ensuciar lo que Claude esté
+haciendo. El aspa lo cierra sin borrarlo; el **+** y una conversación principal
+nueva lo vacían. Si la ventana es estrecha, va en la mitad de abajo de la barra
+del agente.
 
 **Como en Claude Code**: al escribir **`/`** sale el menú de órdenes
 (`/clear`, `/compact`, `/context`, `/model`, `/effort`, `/plan`, `/export`,
@@ -864,7 +896,7 @@ el agente empieza a tocar cosas antes de acabar la foto, no se ofrece.
 acabar, otro hilo compara la foto del mensaje con la de ahora (sin git, lo que
 el agente ha escrito con sus herramientas) y sale la tarjeta. Lo de cada
 carpeta va en `[projects]` de los ajustes: `check` (sin contestar, no se
-ejecuta nada solo), `check_cmd`, `run_cmd` y `commits`. La orden la deduce
+ejecuta nada solo), `check_cmd`, `run_cmd`, `shots` y `commits`. La orden la deduce
 `check.rs` (Cargo, GNAT, CMake, Meson, Go, Make, npm, pytest o, si no, los
 ficheros cambiados) y corre aparte, sin tocar la Salida. Un fallo vuelve al
 agente como un mensaje a la vista, tres veces como mucho; si no cambia nada
@@ -880,10 +912,47 @@ o `screencapture`. El agente tiene `run_app`, `screenshot` y `stop_app` en las
 herramientas del editor: solo ven la ventana del programa que han lanzado, y
 piden permiso.
 
+**Usar el programa** (`drive.rs` y `screen.rs`, ajuste `agent_drive`): `click`
+y `type_text` pulsan y escriben en esa ventana, en los puntos de la última
+imagen que ha visto el agente; `send_input` le escribe a uno de terminal. En
+Wayland, con los protocolos de ratón y teclado virtuales (`drive/wl.rs`); en
+X11, con `xdotool`. Con `hidden`, `run_app` lo pone en una pantalla aparte: un
+sway sin monitor de 1280×800, que se cierra con el programa. Sin ella, el
+teclado y el ratón vuelven a donde los tenía el usuario al acabar. No se pulsa
+donde tape otra ventana ni se mandan teclas del escritorio.
+
+**Antes y después** (`snaps.rs`): de cada vez que se ejecuta el programa queda
+una captura (o lo que escribe), en memoria. La primera antes de que el agente
+cambie nada es «Antes»; se sabe comparando el árbol de git de ese momento con
+el del punto de control. Con `shots`, lo lanza Cid (`trial.rs`) en la pantalla
+aparte al acabar cada turno que cambia algo, y al empezarlo si no hay con qué
+comparar o el proyecto ya no está como entonces.
+
+**El plan** (`plan.rs`, ajuste `agent_plan`): al aprobarlo va a
+`.cid/plan.md` (el de antes, a `.cid/planes/`, y lo que le quedaba pasa al
+nuevo). Un objetivo es una casilla con `· prueba:` y el nombre de una prueba o
+una orden. Detrás de la comprobación del turno se pasan las suyas y se ponen y
+quitan las marcas por el texto de cada uno; lo que cambia el agente en el plan
+sale en la tarjeta. Lo que queda va en el contexto del primer mensaje.
+
+**¿Está listo para Cid?** (`ready.rs`): lanza la comprobación, ejecuta el
+programa tres segundos, lo para con gdb en su primera línea, mira si hay
+servidor de lenguaje y si `git status` enseña algo de lo compilado. `target.rs`
+saca de la orden de ejecutar cuál es el programa.
+
 **Desde una idea** (`idea.rs`) y **la memoria** (`memo.rs`, ajuste
 `agent_memory`): en una carpeta vacía el primer mensaje va en modo plan con
 unas instrucciones. Las reglas se reconocen por cómo están escritas, sin
 preguntar a ninguna IA, y van al apartado «## Preferencias» del fichero.
+
+**La guía del proyecto** (`guide.rs`, textos en `assets/guia/`): `AGENTS.md`,
+con `CLAUDE.md` apuntando a él. La crean «desde una idea» y «Preparar el
+proyecto para el agente», sin quitar lo que hubiera. Va en el contexto del
+primer mensaje de cada conversación (entera hasta 16 000 bytes; si es más
+larga, se le dice que la lea); a los de `agentes.json`, solo con el contexto
+del editor encendido. `.cid/proyecto.toml` (`comprobar` y `ejecutar`) manda
+sobre lo que deduce `check.rs`, y los Ajustes sobre él; `run_tests` usa esa
+orden cuando se piden todas las pruebas, o la deducida si no reconoce ninguna.
 
 **Lo que pide el agente** (`agentsafe.rs`): `read_only` dice si una orden solo
 mira cosas del proyecto. Es muy estricto: lo que no entiende del todo
@@ -895,10 +964,24 @@ de lo delicado.
 `agent_editor_tools`): `cid --mcp-editor <fichero>` es un servidor MCP que le
 pasa cada petición a la ventana por 127.0.0.1. El puerto y la clave van en ese
 fichero de la carpeta de estado, que solo lee el usuario y se borra al cerrar.
-Son `diagnostics`, `references`, `definition`, `symbols`, `rename`, `run_tests`
-y `open_file`, solo dentro del proyecto. Antes de preguntar se pone al día al
-servidor de lenguaje con lo que hay en el disco, y renombrar comprueba que cada
-cambio cae sobre el símbolo: o se aplica entero o no se toca nada.
+Son `diagnostics`, `references`, `definition`, `symbols`, `rename`,
+`open_file`, `run_tests`, `coverage`, `check_goals`, `project_ready`, `debug` y
+las de ejecutar el programa, solo dentro del proyecto. Antes de preguntar se
+pone al día al servidor de lenguaje con lo que hay en el disco, y renombrar
+comprueba que cada cambio cae sobre el símbolo: o se aplica entero o no se toca
+nada.
+
+`debug` (`agentdebug.rs`) usa el mismo depurador que el usuario, a la vista en
+su panel: compila, para donde se le diga o donde se rompe, y contesta con el
+código de alrededor, las variables, la pila y lo que ha escrito el programa.
+Las expresiones solo pueden ser órdenes de gdb que miran. `coverage`
+(`agentcover.rs`) cruza lo que recorren las pruebas con las líneas que el
+agente ha cambiado en el turno.
+
+**Con qué cuenta** (`kit.rs`): con el primer mensaje se le dice qué
+compiladores, depuradores, servidores de lenguaje, bibliotecas y módulos de
+Python hay en el equipo para los lenguajes del proyecto, y qué falta. No va en
+`AGENTS.md`, que se guarda en git y lo leen otros equipos.
 
 **Herramientas de PDF para el agente**: Claude, Codex y los agentes por ACP
 (Copilot, OpenCode…) reciben las de Cid como servidor MCP (`cid --mcp-pdf`):
@@ -1006,9 +1089,31 @@ campo `jsonrpc`; `src/agent/codex.rs`):
   `codex app-server` aparte que se cierra al acabar.
 - Ajustes: `codex_cli` (vacío: `codex` del `PATH`) y `codex_model`.
 
-Con OpenCode y Codex no hay sugerencias al escribir (quedan en pausa, como
-con los de `agentes.json`): `opencode run` y `codex exec` arrancan un agente
-entero para cada una.
+### Gemini: Antigravity y Gemini CLI
+
+Google tiene dos programas, y Cid habla con los dos por el **Agent Client
+Protocol**, con el mismo código que OpenCode: **Antigravity** (`agy acp`), el
+de las cuentas personales, y **Gemini CLI** (`gemini --acp`), que desde junio
+de 2026 es para las de empresa y las claves de API de pago. La sesión se
+inicia en cada uno (`agy login`; `gemini`, o la clave en `GEMINI_API_KEY`):
+Cid no toca sus credenciales. Lo que cambia:
+
+- Antigravity da el modelo (`model`), el razonamiento (`thought_level`) y el
+  modo (`mode`) como opciones de la sesión. Gemini CLI los cambia con
+  `session/set_model` y `session/set_mode`, y no tiene esfuerzo.
+- De los modos solo se les dice `plan` o `default`: con «Editar solo» y
+  «Todo, sin preguntar» contesta Cid a lo que piden.
+- Gemini CLI no manda `rawInput`: la orden es el título del permiso, y el
+  cambio, el fichero entero antes y después (se enseña lo que cambia). Para
+  salir del modo plan pide permiso con el fichero del plan, que Cid lee.
+- El historial de Antigravity se le pide a él (`session/list`); el de Gemini
+  CLI, que no sabe listarlo, se lee de `~/.gemini/tmp/<proyecto>/chats`.
+- Ajustes: `antigravity_cli` (vacío: `agy` del `PATH`), `antigravity_model`,
+  `gemini_cli` y `gemini_model`.
+
+Con OpenCode, Codex y Gemini no hay sugerencias al escribir (quedan en pausa,
+como con los de `agentes.json`): `opencode run` y `codex exec` arrancan un
+agente entero para cada una.
 
 ### Otros agentes (`agentes.json`)
 
@@ -1118,8 +1223,10 @@ español o en inglés: un clic lleva a ella y la ilumina.
 - **Modelos de IA**: mostrar el botón de Claude, el modelo, los permisos (solo
   mirar, puede editar, todo sin preguntar), el contexto, qué se guarda y se
   avisa, las marcas de sus cambios, los puntos de control, las herramientas del
-  editor, el resumen del turno, la memoria, lo de este proyecto (comprobar,
-  guardar los turnos y sus órdenes), las sugerencias, el modelo de las preguntas sueltas y el programa.
+  editor y si puede usar el programa, el resumen del turno, el plan, la
+  memoria, lo de este proyecto (comprobar, enseñar el antes y el después,
+  guardar los turnos y sus órdenes), las sugerencias, el modelo de las
+  preguntas sueltas y el programa.
 - **Sesiones remotas**: las conexiones SSH.
 - **Atajos de teclado**: cada orden con su atajo; un clic y la combinación
   nueva lo cambia (Retroceso lo quita, «De fábrica» lo devuelve) y avisa si
@@ -1150,7 +1257,18 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/usage.rs` | La ventanita del uso: límites, tokens por día y por modelo |
 | `src/turngit.rs` | Los commits de cada turno en la rama `cid/…` |
 | `src/shot.rs` | La captura de la ventana del programa, para señalar en ella |
+| `src/screen.rs` | Las ventanas del escritorio (Hyprland, Sway, X11) y la pantalla aparte |
+| `src/drive.rs`, `src/drive/wl.rs` | Pulsar y escribir en el programa: lo común y lo de Wayland |
+| `src/trial.rs` | Lanzar un momento el programa sin que se vea |
+| `src/snaps.rs` | El antes y el después de cada turno |
+| `src/plan.rs` | El plan del proyecto y sus objetivos (`.cid/plan.md`) |
+| `src/ready.rs`, `src/target.rs` | «¿Está listo para Cid?», y qué programa es el del proyecto |
+| `src/agentdebug.rs` | El depurador, para el agente |
+| `src/agentcover.rs` | Lo que no recorre ninguna prueba, para el agente |
+| `src/kit.rs`, `src/pyenv.rs` | Qué hay instalado en el equipo, y el Python del proyecto (`.venv`) |
+| `src/sidechat.rs` | El chat paralelo de Claude |
 | `src/idea.rs` | Empezar un proyecto desde una idea |
+| `src/guide.rs` | La guía del proyecto para el agente (`AGENTS.md`) y `.cid/proyecto.toml` |
 | `src/links.rs` | Los enlaces de la conversación con el agente (web y ficheros con su línea) y abrir una dirección fuera |
 | `src/memo.rs` | Apuntar en `CLAUDE.md` o `AGENTS.md` lo que se le corrige al agente |
 | `src/agentsafe.rs` | Si una orden del agente solo mira, y de qué cuidarse en las demás |
@@ -1207,7 +1325,12 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/filedrop.rs` | Soltar ficheros en la ventana en Wayland |
 | `src/gestures.rs` | El pellizco del touchpad en Wayland |
 | `src/theme.rs` | Los temas |
-| `src/app.rs` | El estado de la aplicación y lo que hace cada orden |
+| `src/app.rs` | El estado de la aplicación |
+| `src/app/` | Lo que hace cada orden, por áreas: `files.rs`, `windows.rs`, `view.rs`, `edit.rs`, `code.rs`, `launch.rs`, `pdf.rs`, `agent.rs`, `notes.rs` y `remote.rs`; `action.rs` dice de quién es cada una |
+| `src/job.rs` | Los trabajos en segundo plano: cancelarlos, descartar los que llegan tarde, y qué pasa si uno se cae |
+| `src/fault.rs` | Los fallos al guardar y al subir: qué falló, qué se conserva y cómo seguir |
+| `src/diag.rs` | El registro y el informe de diagnóstico, sin nada del contenido del usuario |
+| `src/apart.rs` | Cada cosa que lanza Cid, en su unidad de systemd: si falta memoria, el sistema no cierra Cid con ella |
 | `src/chrome.rs` | El dibujo de la ventana |
 | `src/dialogs.rs` | Menús y diálogos |
 | `src/widgets.rs` | Botones, cajas de texto e iconos |
@@ -1232,9 +1355,9 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |
 | `src/remote.rs` | Las sesiones SSH |
 | `src/pdfexport.rs` | Exportar un PDF a Word, PowerPoint, texto, HTML e imágenes |
-| `src/agent.rs` | El panel del agente (Claude y, con `acp.rs` y `codex.rs`, GitHub Copilot, OpenCode y Codex) |
+| `src/agent.rs` | El panel del agente (Claude y, con `acp.rs` y `codex.rs`, GitHub Copilot, OpenCode, Codex y Gemini) |
 | `src/agent/claude.rs` | El programa de Claude Code: encontrarlo, su versión, la sesión, instalarlo y entrar |
-| `src/agent/acp.rs` | GitHub Copilot y OpenCode por el Agent Client Protocol (`copilot --acp`, `opencode acp`): sesión, mensajes, permisos, modos e historial |
+| `src/agent/acp.rs` | GitHub Copilot, OpenCode y Gemini por el Agent Client Protocol (`copilot --acp`, `opencode acp`, `agy acp`, `gemini --acp`): sesión, mensajes, permisos, modos e historial |
 | `src/agent/codex.rs` | Codex por su `codex app-server`: conversación, mensajes, permisos, modos e historial |
 | `src/agentbox.rs` | La caja de escribir del panel: «/», «@», «!», tareas, modo y esfuerzo |
 | `src/agents.rs` | Los otros agentes del panel: `agentes.json` y las consultas por MCP |

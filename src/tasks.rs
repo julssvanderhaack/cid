@@ -3,7 +3,9 @@
 //! dar formato al guardar con la herramienta de cada lenguaje.
 
 use crate::app::{Action, App};
+use crate::fault::{Fault, SaveError, SaveWhy};
 use crate::i18n::tr;
+use crate::job::{self, Job, Stop};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -226,7 +228,9 @@ pub fn detect(root: &Path) -> Vec<(String, String)> {
         out.push(("go test".into(), "go test ./...".into()));
     }
     if root.join("pyproject.toml").exists() || root.join("setup.py").exists() {
-        out.push(("pytest".into(), "python -m pytest".into()));
+        let py = crate::pyenv::of(root, root);
+        let name = if py.has("pytest") { "pytest" } else { "unittest" };
+        out.push((name.into(), format!("{} {}", py.cmd, py.tests(root))));
     }
     out
 }
@@ -290,7 +294,7 @@ fn formatter(path: &Path) -> Option<(String, Vec<String>)> {
 type FormatResult = Result<String, String>;
 
 /// La petición pertenece a la pestaña. Reemplazarla o cerrar el documento
-/// cancela el proceso e invalida su canal de respuesta.
+/// para el proceso, y lo que conteste después se pierde.
 pub struct FormatJob {
     id: u64,
     version: u64,
@@ -303,14 +307,8 @@ pub struct FormatJob {
     pub save: bool,
     save_as: bool,
     pub close: bool,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: Option<Receiver<FormatResult>>,
-}
-
-impl Drop for FormatJob {
-    fn drop(&mut self) {
-        self.cancel.store(true, std::sync::atomic::Ordering::Release);
-    }
+    /// Nada mientras espera su turno.
+    run: Option<Job<FormatResult>>,
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
@@ -322,19 +320,13 @@ impl FormatJob {
         self.id == d.id && self.version == d.buf.version() && self.source == d.path && self.root == root
     }
 
-    fn launch(&mut self, text: String, ctx: egui::Context) {
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        let (tool, args, path, cancel) = (self.tool.clone(), self.args.clone(), self.target.clone(), self.cancel.clone());
-        std::thread::spawn(move || {
-            let result = format_text(&path, text, tool, args, &cancel);
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+    fn launch(&mut self, text: String, ctx: &egui::Context) {
+        let (tool, args, path) = (self.tool.clone(), self.args.clone(), self.target.clone());
+        self.run = Some(Job::start("dar formato", ctx, move |stop| format_text(&path, text, tool, args, stop)));
     }
 }
 
-fn format_text(path: &Path, input: String, tool: String, args: Vec<String>, cancel: &std::sync::atomic::AtomicBool) -> FormatResult {
+fn format_text(path: &Path, input: String, tool: String, args: Vec<String>, stop: &Stop) -> FormatResult {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut child = crate::procs::own_group(&mut crate::sys::command(&tool))
         .args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -353,7 +345,7 @@ fn format_text(path: &Path, input: String, tool: String, args: Vec<String>, canc
     let stderr = read_all(child.stderr.take().unwrap());
     let start = Instant::now();
     loop {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) || start.elapsed() > Duration::from_secs(8) {
+        if stop.asked() || start.elapsed() > Duration::from_secs(8) {
             crate::procs::kill_tree(&mut child);
             let _ = child.wait();
             return Err(format!("{tool}: {}", tr("tardaba demasiado")));
@@ -445,7 +437,7 @@ impl App {
     fn launch_task(&mut self, title: String, cmd: String, ctx: &egui::Context) {
         let root = self.root.clone();
         let (tx, rx) = channel();
-        let child = crate::procs::own_group(&mut crate::fsutil::shell(&cmd))
+        let child = crate::procs::own_group(&mut crate::apart::with(crate::fsutil::shell(&cmd)))
             .current_dir(&root)
             .env("CARGO_TERM_COLOR", "never")
             .env("TERM", "dumb")
@@ -621,7 +613,7 @@ impl App {
         d.format = Some(FormatJob {
             id: d.id, version: d.buf.version(), source: d.path.clone(), root: self.root.clone(),
             target: target.to_owned(), disk: modified(target), tool, args,
-            save, save_as, close, cancel: Default::default(), rx: None,
+            save, save_as, close, run: None,
         });
         self.say("Dando formato… (Esc para cancelar)", false);
         self.ctx.request_repaint();
@@ -630,7 +622,7 @@ impl App {
 
     pub fn format_tick(&mut self) {
         // Limitar los procesos simultáneos también con «Guardar todo».
-        let mut running = self.docs.iter().filter(|d| d.format.as_ref().is_some_and(|j| j.rx.is_some())).count();
+        let mut running = self.docs.iter().filter(|d| d.format.as_ref().is_some_and(|j| j.run.is_some())).count();
         for i in (0..self.docs.len()).rev() {
             let d = &mut self.docs[i];
             let Some(mut job) = d.format.take() else { continue };
@@ -646,23 +638,20 @@ impl App {
                 self.say(if job.save { "El documento cambió. Vuelve a guardar para incluir los cambios." } else { "Formato descartado al cambiar el documento" }, true);
                 continue;
             }
-            if job.rx.is_none() && running < 2 {
-                job.launch(d.buf.text(), self.ctx.clone());
+            if job.run.is_none() && running < 2 {
+                job.launch(d.buf.text(), &self.ctx);
                 running += 1;
             }
-            let result = match job.rx.as_ref().map(|rx| rx.try_recv()) {
-                None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {
-                    d.format = Some(job);
-                    continue;
-                }
-                Some(Ok(r)) => r,
-                Some(Err(_)) => Err("El formateador se interrumpió".into()),
+            let Some(result) = job::take_result(&mut job.run) else {
+                d.format = Some(job);
+                continue;
             };
             running -= 1;
             if job.save && modified(&job.target) != job.disk {
+                let id = d.id;
                 self.pending_run = None;
                 self.pending_exit = None;
-                self.say("El destino cambió en el disco. No se ha guardado.", true);
+                self.failed(id, Fault::Save(SaveError::before(SaveWhy::Changed)), true);
                 continue;
             }
             if let Ok(ref text) = result {
@@ -780,7 +769,7 @@ mod tests {
         app.run(Action::Activate(1), &ctx);
         app.run(Action::SaveAll, &ctx);
         app.format_tick();
-        assert_eq!(app.docs.iter().filter(|d| d.format.as_ref().is_some_and(|j| j.rx.is_some())).count(), 2);
+        assert_eq!(app.docs.iter().filter(|d| d.format.as_ref().is_some_and(|j| j.run.is_some())).count(), 2);
         drain(&mut app);
         assert_eq!(app.active, 1);
         assert_eq!(app.docs[0].path.as_ref(), Some(&copy));

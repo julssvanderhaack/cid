@@ -29,16 +29,19 @@ impl Default for Idea {
 
 /// Sin nada dentro (lo de git y los apuntes para el agente no cuentan).
 fn is_empty(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut r| r.all(|e| e.is_ok_and(|e| matches!(e.file_name().to_str(), Some(".git" | ".gitignore" | "CLAUDE.md" | "AGENTS.md" | ".claude")))))
+    std::fs::read_dir(dir)
+        .is_ok_and(|mut r| r.all(|e| e.is_ok_and(|e| matches!(e.file_name().to_str(), Some(".git" | ".gitignore" | "CLAUDE.md" | "AGENTS.md" | ".claude")))))
 }
 
-fn context(lang: &str) -> String {
+fn context(lang: &str, plan: bool) -> String {
+    let goals = if plan { "Acábalo con sus objetivos, de 3 a 8 y en el orden en que se harán, como dice la guía en «El plan». " } else { "" };
     let lang = if lang.is_empty() { "El lenguaje, el que mejor le vaya: dilo en el plan y por qué.".to_string() } else { format!("El lenguaje: {lang}.") };
     format!(
         "La carpeta del proyecto está vacía y el usuario quiere empezar un programa desde la idea que escribe en este mensaje. {lang}\n\
-         Antes de crear nada, propón un plan corto: qué hará la primera versión (la más pequeña que ya sirva), qué ficheros tendrá y qué dejas para después. Si falta algo importante que solo él puede decidir, pregúntaselo.\n\
-         Cuando lo apruebe, créalo con la herramienta de construcción habitual de ese lenguaje, un .gitignore, un README breve con cómo se compila y se ejecuta, y al menos una prueba automática de lo principal. \
-         Usa solo lo que ya esté instalado (compruébalo) y no instales nada sin preguntar. Acaba solo cuando compile, pasen las pruebas y lo hayas ejecutado una vez."
+         Antes de crear nada, propón un plan corto: qué hará la primera versión (la más pequeña que ya sirva), qué ficheros tendrá y qué dejas para después. {goals}Si falta algo importante que solo él puede decidir, pregúntaselo.\n\
+         Al empezar, Cid ha dejado en la carpeta AGENTS.md (y CLAUDE.md, que apunta a él): es la guía de cómo se trabaja aquí, y manda. \
+         Cuando apruebe el plan, créalo con la herramienta de construcción habitual de ese lenguaje, un .gitignore, un README breve con cómo se compila y se ejecuta, y al menos una prueba automática de lo principal. \
+         Usa solo lo que ya esté instalado (compruébalo) y no instales nada sin preguntar. Configúralo como dice la guía para que Cid sepa comprobarlo y ejecutarlo, y rellena en ella «Este proyecto» quitando los lenguajes que no use. Acaba solo cuando compile, pasen las pruebas y lo hayas ejecutado una vez, con las herramientas de Cid si las tienes."
     )
 }
 
@@ -82,13 +85,16 @@ impl App {
             self.set_project(|p| {
                 p.check = Some(true);
                 p.commits = true;
+                p.shots = crate::screen::can_hide();
             });
         }
+        // Después de git (si lo hay): entra en el primer punto de control.
+        self.guide_create();
         if self.settings.agent_permission != "plan" {
             self.idea.mode = Some(self.settings.agent_permission.clone());
             self.set_agent_mode("plan");
         }
-        Some(context(LANGS[self.idea.lang.min(LANGS.len() - 1)]))
+        Some(context(LANGS[self.idea.lang.min(LANGS.len() - 1)], self.settings.agent_plan))
     }
 
     /// Se ha aprobado el plan (o ya no hace falta): los permisos de antes.
@@ -107,7 +113,14 @@ impl App {
         let (t, s) = (&lk.t, lk.size);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
         ui.label(RichText::new(tr("Empieza desde una idea")).font(crate::widgets::ui_bold(s * 1.1)).color(t.fg));
-        ui.add(egui::Label::new(RichText::new(tr("La carpeta está vacía. Escribe abajo qué programa quieres: te propondrá un plan y, cuando lo apruebes, lo creará.")).font(crate::widgets::ui_font(s * 0.9)).color(t.muted)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr("La carpeta está vacía. Escribe abajo qué programa quieres: te propondrá un plan y, cuando lo apruebes, lo creará."))
+                    .font(crate::widgets::ui_font(s * 0.9))
+                    .color(t.muted),
+            )
+            .wrap(),
+        );
         ui.add_space(8.0);
         // Una fila que se parte sola, centrada a ojo por la izquierda.
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
@@ -121,8 +134,13 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        let auto = if crate::screen::can_hide() {
+            "Comprobar cada turno, enseñar cómo queda el programa y guardar cada avance en git"
+        } else {
+            "Comprobar cada turno y guardar cada avance en git"
+        };
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-            ui.checkbox(&mut self.idea.auto, RichText::new(tr("Comprobar cada turno y guardar cada avance en git")).font(crate::widgets::ui_font(s * 0.9)).color(t.fg));
+            ui.checkbox(&mut self.idea.auto, RichText::new(tr(auto)).font(crate::widgets::ui_font(s * 0.9)).color(t.fg));
         });
     }
 
@@ -168,7 +186,9 @@ mod tests {
         assert!(is_empty(&d));
         std::fs::write(d.join("a.c"), "").unwrap();
         assert!(!is_empty(&d) && !is_empty(&d.join("no")));
-        assert!(context("Ada").contains("El lenguaje: Ada."));
+        assert!(
+            context("Ada", true).contains("El lenguaje: Ada.") && context("Ada", true).contains("objetivos") && !context("Ada", false).contains("objetivos")
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -190,6 +210,8 @@ mod tests {
         if crate::fsutil::have("git") {
             assert!(d.join(".git").exists() && app.git.repo.as_ref() == Some(&app.root));
         }
+        // La guía ya está, y con ella la carpeta sigue contando como vacía.
+        assert!(crate::guide::context(&d).is_some() && d.join("CLAUDE.md").exists() && is_empty(&d));
         app.idea_planned();
         assert_eq!(app.settings.agent_permission, "acceptEdits");
         // Con algo dentro ya no es una idea.

@@ -1,6 +1,6 @@
 # Cid · Plan de estabilización y rendimiento hasta la versión 1.0
 
-**Actualizado el 23 de diciembre de 2026** · Versión de partida **0.9.5**
+**Actualizado el 26 de diciembre de 2026** · Versión de partida **0.9.5**
 
 El objetivo es proteger el trabajo del usuario, mantener la interfaz fluida y facilitar el mantenimiento de Cid. Las versiones son hitos propuestos. Las casillas marcadas indican trabajo realizado en el código local. La publicación se comprueba por separado.
 
@@ -10,7 +10,7 @@ El objetivo es proteger el trabajo del usuario, mantener la interfaz fluida y fa
 | [0.9.7](#097-rendimiento-al-guardar) | Alta | Índice incremental y formateo asíncrono | Implementado en local |
 | [0.9.8](#098-archivos-grandes) | Alta | Memoria y archivos grandes | Implementado |
 | 0.9.9 | Alta | Dirigir al agente: comprobar, resumir y deshacer ([cambios](CHANGELOG.md)) | Implementado |
-| [0.9.10](#0910-mantenimiento-y-diagnóstico) | Media | Arquitectura, diagnóstico y pruebas | Pendiente |
+| [0.9.10](#0910-mantenimiento-y-diagnóstico) | Media | Arquitectura, diagnóstico y pruebas | Implementado en local, CI por ejecutar |
 | [1.0](#10-validación-y-publicación) | Alta | Validación en Linux y Windows | Pendiente |
 
 ## 0.9.6 Guardado y recuperación
@@ -89,12 +89,18 @@ Archivos principales: [index.rs](src/index.rs), [code.rs](src/code.rs), [tasks.r
 
 ## 0.9.10 Mantenimiento y diagnóstico
 
-- [ ] Separar el despacho de acciones de [app.rs](src/app.rs) por áreas, empezando por archivos y ciclo de vida de ventanas.
-- [ ] Compartir el manejo de cancelación, versiones, errores y repintado entre trabajos en segundo plano.
-- [ ] Introducir errores tipados en guardado y sincronización. Traducir los mensajes al mostrarlos.
-- [ ] Ofrecer un registro de diagnóstico que excluya contenido de documentos y credenciales, con revisión previa a la exportación.
-- [ ] Añadir pruebas de edición aleatoria, deshacer y rehacer, posiciones de cursor, codificaciones y recuperación.
-- [ ] Incorporar gradualmente formato, Clippy y variantes de características a [CI](.github/workflows/ci.yml).
+- [x] Separar el despacho de acciones de [app.rs](src/app.rs) por áreas, empezando por archivos y ciclo de vida de ventanas.
+- [x] Compartir el manejo de cancelación, versiones, errores y repintado entre trabajos en segundo plano.
+- [x] Introducir errores tipados en guardado y sincronización. Traducir los mensajes al mostrarlos.
+- [x] Ofrecer un registro de diagnóstico que excluya contenido de documentos y credenciales, con revisión previa a la exportación.
+- [x] Añadir pruebas de edición aleatoria, deshacer y rehacer, posiciones de cursor, codificaciones y recuperación.
+- [x] Incorporar gradualmente formato, Clippy y variantes de características a [CI](.github/workflows/ci.yml).
+
+**Resultados** · Cada acción se declara con su área en [action.rs](src/app/action.rs) y se hace en el fichero de esa área, en `src/app/`. Los trabajos en segundo plano pasan por [job.rs](src/job.rs), los fallos de guardado y subida por [fault.rs](src/fault.rs) y el informe por [diag.rs](src/diag.rs). Las pruebas al azar están en [fuzz.rs](src/fuzz.rs), con semillas fijas (`CID_FUZZ=N` prueba más). [revisar.sh](pruebas/revisar.sh) mira en local lo mismo que la CI. Quedan 71 ficheros antiguos sin formato en [una lista](pruebas/sin-formato.txt) que solo puede menguar.
+
+**Verificación en Linux** · Pasan 409 pruebas y ninguna falla. Hay 15 ignoradas: miden tiempos, piden una cuenta de IA o una ventana, o se lanzan a mano. `pruebas/revisar.sh` pasa entero: formato, Clippy sin avisos y cada combinación de características. Quedan 71 ficheros por pasar al formato, en [sin-formato.txt](pruebas/sin-formato.txt).
+
+**Pendiente de validar** · Ejecutar la CI nueva en GitHub, probar los fallos de subida contra un servidor SSH real (las pruebas usan respuestas simuladas) y repetirlo todo en Windows.
 
 **Criterio de cierre** · Cada extracción conserva las pruebas de comportamiento. Los fallos de guardado y sincronización indican qué operación falló, qué datos se conservaron y cómo recuperarlos.
 

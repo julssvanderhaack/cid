@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -119,6 +119,15 @@ fn exact(dir: &Path, index: &Index, tree: &str) -> Result<HashSet<PathBuf>, Stri
         std::fs::symlink_metadata(dir.join(&path)).is_ok_and(|m| m.len() == size).then_some(path)
     };
     Ok(list.split(|b| *b == 0).filter_map(same).collect())
+}
+
+/// El árbol de una foto con ese fichero (desde `dir`) como está ahora en el
+/// disco, y lo demás igual.
+pub fn with_file(dir: &Path, tree: &str, file: &str) -> Result<String, String> {
+    let index = Index::new();
+    git(dir, &index, &["read-tree", tree], b"")?;
+    git(dir, &index, &["add", "--", file], b"")?;
+    Ok(String::from_utf8_lossy(&git(dir, &index, &["write-tree"], b"")?).trim().to_string())
 }
 
 /// La foto de lo que hay en `dir` (la raíz del proyecto, dentro de un
@@ -261,62 +270,77 @@ pub fn restore(dir: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
 pub struct Point {
     pub turn: usize,
     pub photo: Option<Photo>,
-    rx: Option<Receiver<(Result<Photo, String>, Instant)>>,
+    taking: Option<Job<(Result<Photo, String>, Instant)>>,
 }
 
 #[derive(Default)]
 pub struct Points {
     pub list: Vec<Point>,
-    /// Cuándo empezó el agente a usar herramientas en este turno.
+    /// Cuándo empezó el agente a hacer algo más que mirar en este turno.
     tool_at: Option<Instant>,
     /// Lo que se va a restaurar, pendiente de confirmar: (mensaje, el plan).
     /// Con `usize::MAX`, volver a como estaba antes de restaurar.
     pub ask: Option<(usize, Option<Result<Plan, String>>)>,
-    ask_rx: Option<Receiver<Result<Plan, String>>>,
+    asking: Option<Job<Result<Plan, String>>>,
     /// Cómo estaba todo antes de la última restauración.
     pub back: Option<Photo>,
 }
 
+impl Points {
+    /// Aún se está mirando cómo estaba el proyecto en ese mensaje.
+    pub fn taking(&self, turn: usize) -> bool {
+        self.list.iter().any(|p| p.turn == turn && p.taking.is_some())
+    }
+
+    /// El árbol de git de cómo estaba, si se sabe.
+    pub fn tree(&self, turn: usize) -> Option<&str> {
+        self.list.iter().find(|p| p.turn == turn)?.photo.as_ref().map(|p| p.tree.as_str())
+    }
+}
+
 impl App {
+    /// Si en este proyecto se hacen.
+    pub fn checkpoint_on(&self) -> bool {
+        self.settings.agent_checkpoints && self.git.repo.as_ref().is_some_and(|r| self.root.starts_with(r))
+    }
+
     /// Al mandar un mensaje que empieza un turno.
     pub fn checkpoint_take(&mut self, ctx: &egui::Context) {
         self.points.tool_at = None;
         self.points.back = None;
-        if !self.settings.agent_checkpoints || self.git.repo.as_ref().is_none_or(|r| !self.root.starts_with(r)) || self.agent.msgs.is_empty() {
+        self.agent.acted = false;
+        self.agent.ran.clear();
+        if !self.checkpoint_on() || self.agent.msgs.is_empty() {
             return;
         }
         let turn = self.agent.msgs.len() - 1;
-        let (tx, rx) = channel();
-        let (dir, ctx) = (self.root.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send((take(&dir), Instant::now()));
-            ctx.request_repaint();
-        });
+        let dir = self.root.clone();
+        let taking = Job::start("punto de control", ctx, move |_| (take(&dir), Instant::now()));
         self.points.list.retain(|p| p.turn < turn);
-        self.points.list.push(Point { turn, photo: None, rx: Some(rx) });
+        self.points.list.push(Point { turn, photo: None, taking: Some(taking) });
     }
 
     pub fn checkpoint_tick(&mut self) {
-        if self.agent.running && self.points.tool_at.is_none() && !self.agent.activity.is_empty() {
+        let ran = std::mem::take(&mut self.agent.ran);
+        self.agent.acted |= ran.iter().any(|c| !crate::agentsafe::read_only(c, &self.root));
+        if self.agent.running && self.points.tool_at.is_none() && self.agent.acted {
             self.points.tool_at = Some(Instant::now());
         }
         let late = self.points.tool_at;
         for p in &mut self.points.list {
-            if let Some((r, at)) = p.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                p.rx = None;
+            if let Some((_, r)) = job::take(&mut p.taking) {
                 // Si el agente ya había empezado a tocar cosas, la foto no vale.
-                p.photo = r.ok().filter(|_| late.is_none_or(|t| at < t));
+                p.photo = r.ok().and_then(|(photo, at)| photo.ok().filter(|_| late.is_none_or(|t| at < t)));
             }
         }
         // Otra conversación, o un mensaje que ya no está.
         let msgs = &self.agent.msgs;
-        self.points.list.retain(|p| (p.rx.is_some() || p.photo.is_some()) && msgs.get(p.turn).is_some_and(|m| m.role == crate::agent::Role::User));
+        self.points.list.retain(|p| (p.taking.is_some() || p.photo.is_some()) && msgs.get(p.turn).is_some_and(|m| m.role == crate::agent::Role::User));
         if msgs.is_empty() {
             self.points.ask = None;
             self.points.back = None;
         }
-        if let Some(r) = self.points.ask_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.points.ask_rx = None;
+        if let Some(r) = job::take_result(&mut self.points.asking) {
             if let Some(a) = &mut self.points.ask {
                 a.1 = Some(r);
             }
@@ -337,14 +361,9 @@ impl App {
                 return;
             }
         }
-        let (tx, rx) = channel();
-        let (dir, ctx) = (self.root.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(plan(&dir, &photo));
-            ctx.request_repaint();
-        });
+        let dir = self.root.clone();
         self.points.ask = Some((turn, None));
-        self.points.ask_rx = Some(rx);
+        self.points.asking = Some(Job::start("punto de control: qué cambia", ctx, move |_| plan(&dir, &photo)));
     }
 
     pub fn checkpoint_restore(&mut self) {
@@ -363,6 +382,7 @@ impl App {
                 }
                 self.agent.msgs.push(info(Role::Info, text));
                 self.turn = None;
+                self.snaps.forget();
                 self.points.back = (turn != usize::MAX).then(|| plan.now.clone());
                 self.agent.note_next = Some("El usuario ha devuelto los ficheros del proyecto a como estaban antes (un punto de control): lo que hayas cambiado o leído desde entonces puede no estar. Vuelve a leer lo que vayas a tocar.".into());
                 if turn != usize::MAX {
@@ -447,6 +467,44 @@ pub enum PointAct {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La foto vale si el agente, hasta tenerla, solo ha mirado.
+    #[test]
+    fn si_el_agente_se_adelanta() {
+        use crate::agent::{Msg, Role};
+        let dir = std::env::temp_dir().join(format!("cid-foto-a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        if crate::git::git(&dir, &["init", "-q"]).is_err() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, dir.clone(), 1);
+        app.git.repo = Some(dir.clone());
+        app.settings.agent_checkpoints = true;
+        let mut turn = |uses: serde_json::Value| {
+            app.agent.msgs.push(Msg { role: Role::User, text: "x".into(), streaming: false });
+            app.checkpoint_take(&ctx);
+            app.agent.running = true;
+            let n = app.agent.msgs.len() - 1;
+            // Antes de recoger la foto, el agente ya ha pedido esto.
+            app.agent.handle(&serde_json::json!({"type": "assistant", "message": {"content": [uses]}}));
+            app.checkpoint_tick();
+            while app.points.taking(n) {
+                app.checkpoint_tick();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            app.points.tree(n).is_some()
+        };
+        let bash = |c: &str| serde_json::json!({"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": c}});
+        assert!(turn(serde_json::json!({"type": "tool_use", "id": "1", "name": "Read", "input": {"file_path": "a"}})));
+        #[cfg(unix)]
+        assert!(turn(bash("ls && git status")));
+        assert!(!turn(bash("make")));
+        assert!(!turn(serde_json::json!({"type": "tool_use", "id": "1", "name": "Agent", "input": {"description": "x"}})));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Cambiar un fichero en el mismo segundo en que se preparó, sin que
     /// cambie de tamaño: la foto lleva lo último.

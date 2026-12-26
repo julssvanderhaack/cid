@@ -369,7 +369,7 @@ fn build_cms(signer: &mut dyn Signer, hash: &[u8]) -> Result<Vec<u8>, String> {
     attrs_ctx[0] = 0xa0;
     let signer_info = seq(&[&int(1), &seq(&[&me.issuer_raw, &me.serial_raw]), &sha, &attrs_ctx, &seq(&[&oid(OID_RSA), &[0x05, 0x00]]), &tlv(0x04, &sig)]);
     let certs: Vec<u8> = chain.iter().flat_map(|c| c.der.clone()).collect();
-    let signed_data = seq(&[&int(1), &set(&[sha.clone()]), &seq(&[&oid(OID_DATA)]), &tlv(0xa0, &certs), &set(&[signer_info])]);
+    let signed_data = seq(&[&int(1), &set(std::slice::from_ref(&sha)), &seq(&[&oid(OID_DATA)]), &tlv(0xa0, &certs), &set(&[signer_info])]);
     Ok(seq(&[&oid(OID_SIGNED_DATA), &tlv(0xa0, &signed_data)]))
 }
 
@@ -790,11 +790,7 @@ pub fn verify(path: &Path) -> Result<Vec<SigInfo>, String> {
         let (status, cert, when) = check_cms(&contents[..cms_len], &data, sub == "adbe.pkcs7.sha1");
         info.status = status;
         if let Some(c) = cert {
-            if info.signer.is_empty() {
-                info.signer = c.subject.clone();
-            } else if c.subject != info.signer {
-                info.signer = c.subject.clone();
-            }
+            info.signer = c.subject.clone();
             info.issuer = c.issuer.clone();
             info.expired = !c.not_after.is_empty() && c.not_after < today;
         }

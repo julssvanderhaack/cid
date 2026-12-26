@@ -173,7 +173,14 @@ impl App {
         }
         items.push((tr("Tareas").into_owned() + "\tF5", Action::Tasks));
         if !self.doc_tests().is_empty() {
-            flatten(&[MenuItem::new("Ejecutar esta prueba", "", Action::RunTest(None)), MenuItem::new("Ejecutar las pruebas del fichero", "", Action::RunFileTests)], "", &mut items);
+            flatten(
+                &[
+                    MenuItem::new("Ejecutar esta prueba", "", Action::RunTest(None)),
+                    MenuItem::new("Ejecutar las pruebas del fichero", "", Action::RunFileTests),
+                ],
+                "",
+                &mut items,
+            );
         }
         // Y cualquier orden con atajo que aún no esté.
         let label = |s: &str| s.split('\t').next().unwrap_or("").rsplit(" › ").next().unwrap_or("").to_string();

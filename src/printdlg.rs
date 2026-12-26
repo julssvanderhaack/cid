@@ -4,17 +4,17 @@
 
 use crate::app::App;
 use crate::i18n::tr;
+use crate::job::{self, Job as Task};
 use crate::print::{Built, Content, Job, PendingPdf, PAPERS};
 use crate::theme::{alpha, mix};
 use crate::widgets::{button, draw_icon, elide, field, outline_button, text_w, ui_bold, ui_font, Icon, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-/// Una página hecha imagen: (vez, página, ancho, imagen).
-type PageImg = (u64, usize, u32, Result<egui::ColorImage, String>);
+/// Una página que se está haciendo imagen: (vez, página, ancho).
+type PageJob = Task<Result<egui::ColorImage, String>, (u64, usize, u32)>;
 
 pub struct PrintDlg {
     /// Exportar a PDF (con el texto), no imprimir.
@@ -34,17 +34,15 @@ pub struct PrintDlg {
     /// Las impresoras; `dest == printers.len()` es «Guardar como PDF».
     printers: Vec<String>,
     dest: usize,
-    printers_rx: Option<Receiver<(Vec<String>, Option<String>)>>,
+    looking: Option<Task<(Vec<String>, Option<String>)>>,
     want_printer: String,
     /// La vez que se está haciendo el PDF (cambia con cada opción que lo cambia).
     gen: u64,
-    rx: Option<Receiver<(u64, Result<Built, String>)>>,
+    building: Option<Task<Result<Built, String>, u64>>,
     built: Option<(u64, Built)>,
     error: Option<String>,
     tex: HashMap<usize, (u32, TextureHandle)>,
-    pending: HashSet<usize>,
-    ptx: Sender<PageImg>,
-    prx: Receiver<PageImg>,
+    pages_on: Vec<PageJob>,
     /// El gris de las imágenes ya hechas (si cambia, se rehacen).
     tex_gray: bool,
     scroll: f32,
@@ -83,18 +81,11 @@ impl PrintDlg {
         // Las hojas de antes se siguen viendo hasta que llegan las nuevas.
         self.gen += 1;
         self.error = None;
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
         let gen = self.gen;
         let content = self.content.clone();
         let title = self.title.clone();
         let st = app.print_style(PAPERS[self.paper].name.to_string(), self.landscape, self.color || self.export, &self.theme);
-        let ctx = app.ctx.clone();
-        std::thread::spawn(move || {
-            let r = crate::print::build(&content, &title, &st, gen);
-            let _ = tx.send((gen, r));
-            ctx.request_repaint();
-        });
+        self.building = Some(Task::keyed("PDF para imprimir", gen, &app.ctx, move |_| crate::print::build(&content, &title, &st, gen)));
     }
 
     fn sheet(&self) -> (f32, f32) {
@@ -117,7 +108,13 @@ fn drop_button(ui: &mut Ui, lk: &Look, r: Rect, id: Id, text: &str, open: bool) 
     ui.painter().rect_stroke(r, rad, Stroke::new(if open { 1.5 } else { 1.0 }, if open { t.accent } else { t.border }), StrokeKind::Inside);
     let text = elide(ui.painter(), text, ui_font(lk.size), r.width() - 40.0);
     ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, text, ui_font(lk.size), t.fg);
-    draw_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 16.0, r.center().y + 1.0), vec2(lk.size * 0.7, lk.size * 0.7)), Icon::ChevronDown, t.muted, t.muted);
+    draw_icon(
+        ui.painter(),
+        Rect::from_center_size(pos2(r.right() - 16.0, r.center().y + 1.0), vec2(lk.size * 0.7, lk.size * 0.7)),
+        Icon::ChevronDown,
+        t.muted,
+        t.muted,
+    );
     resp.clicked()
 }
 
@@ -192,18 +189,7 @@ impl App {
         let mut themes: Vec<String> = crate::theme::all().iter().map(|t| t.name.to_string()).collect();
         themes.dedup();
         let theme = if themes.contains(&self.settings.print_theme) { self.settings.print_theme.clone() } else { "White".into() };
-        let printers_rx = if export {
-            None
-        } else {
-            let (tx, rx) = channel();
-            let ctx = self.ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::print::printers());
-                ctx.request_repaint();
-            });
-            Some(rx)
-        };
-        let (ptx, prx) = channel();
+        let looking = (!export).then(|| Task::start("impresoras", &self.ctx, |_| crate::print::printers()));
         let mut files = Vec::new();
         if let Content::Fixed(p) = &content {
             // La copia con lo rellenado de un PDF es de paso.
@@ -227,16 +213,14 @@ impl App {
             range: String::new(),
             printers: vec![],
             dest: 0,
-            printers_rx,
+            looking,
             want_printer: self.settings.printer.clone(),
             gen: 0,
-            rx: None,
+            building: None,
             built: None,
             error: None,
             tex: HashMap::new(),
-            pending: HashSet::new(),
-            ptx,
-            prx,
+            pages_on: Vec::new(),
             tex_gray: false,
             scroll: 0.0,
             open: None,
@@ -264,53 +248,47 @@ impl App {
     }
 
     /// La ventana. Devuelve si hay que cerrarla.
-    #[allow(clippy::too_many_arguments)]
     pub fn print_ui(&mut self, ui: &mut Ui, full: Rect, d: &mut PrintDlg, lk: &Look, id: Id, enter: bool, bh: f32) -> bool {
         let t = lk.t.clone();
         let s = lk.size;
         let fixed = d.content.fixed();
         // Lo que llega de los hilos: las impresoras, el PDF y las páginas.
-        if let Some((list, def)) = d.printers_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            d.printers_rx = None;
+        if let Some((_, Ok((list, def)))) = job::take(&mut d.looking) {
             d.dest = list.iter().position(|p| *p == d.want_printer).or_else(|| def.and_then(|n| list.iter().position(|p| *p == n))).unwrap_or(0);
             d.printers = list;
             if d.printers.is_empty() {
                 d.dest = 0;
             }
         }
-        if let Some((gen, r)) = d.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            if gen == d.gen {
-                d.rx = None;
-                match r {
-                    Ok(b) => {
-                        if b.pdf.starts_with(crate::print::work_dir()) && !d.files.contains(&b.pdf) {
-                            d.files.push(b.pdf.clone());
-                        }
-                        // Los de antes ya no sirven.
-                        if let Some((_, old)) = &d.built {
-                            if old.pdf != b.pdf && old.pdf.starts_with(crate::print::work_dir()) && !matches!(&*d.content, Content::Fixed(p) if *p == old.pdf) {
-                                let _ = std::fs::remove_file(&old.pdf);
-                                d.files.retain(|f| *f != old.pdf);
-                            }
-                        }
-                        d.built = Some((gen, b));
-                        d.tex.clear();
-                        d.pending.clear();
-                    }
-                    Err(e) => {
-                        d.error = Some(e);
-                        d.built = None;
+        let gen = d.gen;
+        match job::take_for(&mut d.building, &gen).map(job::flat) {
+            Some(Ok(b)) => {
+                if b.pdf.starts_with(crate::print::work_dir()) && !d.files.contains(&b.pdf) {
+                    d.files.push(b.pdf.clone());
+                }
+                // Los de antes ya no sirven.
+                if let Some((_, old)) = &d.built {
+                    if old.pdf != b.pdf && old.pdf.starts_with(crate::print::work_dir()) && !matches!(&*d.content, Content::Fixed(p) if *p == old.pdf) {
+                        let _ = std::fs::remove_file(&old.pdf);
+                        d.files.retain(|f| *f != old.pdf);
                     }
                 }
+                d.built = Some((gen, b));
+                d.tex.clear();
+                d.pages_on.clear();
             }
+            Some(Err(e)) => {
+                d.error = Some(e);
+                d.built = None;
+            }
+            None => {}
         }
         let shown = d.built.as_ref().map(|(g, _)| *g);
-        while let Ok((gen, n, w, img)) = d.prx.try_recv() {
+        for ((gen, n, w), img) in job::drain(&mut d.pages_on) {
             if Some(gen) != shown {
                 continue;
             }
-            d.pending.remove(&n);
-            if let Ok(img) = img {
+            if let Ok(img) = job::flat(img) {
                 let tex = ui.ctx().load_texture(format!("cid-print-{gen}-{n}"), img, egui::TextureOptions::LINEAR);
                 d.tex.insert(n, (w, tex));
             }
@@ -319,7 +297,7 @@ impl App {
         if gray != d.tex_gray {
             d.tex_gray = gray;
             d.tex.clear();
-            d.pending.clear();
+            d.pages_on.clear();
         }
 
         let title = if d.export { "Exportar a PDF" } else { "Imprimir" };
@@ -340,7 +318,7 @@ impl App {
             label(ui, y, "Impresora");
             y += lh;
             let r = Rect::from_min_size(pos2(x0, y), vec2(lw, fh));
-            let name = if d.printers_rx.is_some() {
+            let name = if d.looking.is_some() {
                 tr("Buscando impresoras…").into_owned()
             } else {
                 d.printers.get(d.dest).cloned().unwrap_or_else(|| tr("Guardar como PDF").into_owned())
@@ -385,7 +363,9 @@ impl App {
             y += fh + 14.0;
             label(ui, y, "Orientación");
             y += lh;
-            if let Some(k) = segments(ui, lk, Rect::from_min_size(pos2(x0, y), vec2(lw, fh)), id.with("pr-orient"), &["Vertical", "Horizontal"], d.landscape as usize) {
+            if let Some(k) =
+                segments(ui, lk, Rect::from_min_size(pos2(x0, y), vec2(lw, fh)), id.with("pr-orient"), &["Vertical", "Horizontal"], d.landscape as usize)
+            {
                 d.landscape = k == 1;
                 changed = !fixed;
             }
@@ -405,7 +385,9 @@ impl App {
             y += fh + 14.0;
             label(ui, y, "Color");
             y += lh;
-            if let Some(k) = segments(ui, lk, Rect::from_min_size(pos2(x0, y), vec2(lw, fh)), id.with("pr-color"), &["Color", "Blanco y negro"], (!d.color) as usize) {
+            if let Some(k) =
+                segments(ui, lk, Rect::from_min_size(pos2(x0, y), vec2(lw, fh)), id.with("pr-color"), &["Color", "Blanco y negro"], (!d.color) as usize)
+            {
                 d.color = k == 0;
                 changed = !fixed;
             }
@@ -440,13 +422,14 @@ impl App {
         ui.painter().galley(pos2(x0, y), g, t.muted);
         #[cfg(windows)]
         if !d.export && !d.is_pdf() {
-            let g = ui.painter().layout(tr("En Windows, el papel, la doble cara y el color los pone la impresora.").into_owned(), ui_font(s * 0.85), t.muted, lw);
+            let g =
+                ui.painter().layout(tr("En Windows, el papel, la doble cara y el color los pone la impresora.").into_owned(), ui_font(s * 0.85), t.muted, lw);
             ui.painter().galley(pos2(x0, y + s * 4.2), g, t.muted);
         }
 
         // Los botones.
         let pages = d.pages();
-        let ready = d.built.is_some() && d.rx.is_none() && pages.is_ok();
+        let ready = d.built.is_some() && d.building.is_none() && pages.is_ok();
         let yb = rect.bottom() - 24.0 - bh;
         let main_label = if d.export {
             "Exportar…"
@@ -487,7 +470,10 @@ impl App {
                 }
                 1 => (PAPERS.iter().map(|p| format!("{} · {} × {} mm", tr(p.name), p.w.round(), p.h.round())).collect(), d.paper),
                 2 => (duplex_names(), d.duplex as usize),
-                _ => (d.themes.iter().map(|n| if n == "White" { format!("White ({})", tr("fondo blanco")) } else { n.clone() }).collect(), d.themes.iter().position(|n| *n == d.theme).unwrap_or(0)),
+                _ => (
+                    d.themes.iter().map(|n| if n == "White" { format!("White ({})", tr("fondo blanco")) } else { n.clone() }).collect(),
+                    d.themes.iter().position(|n| *n == d.theme).unwrap_or(0),
+                ),
             };
             match drop_list(ui, lk, anchors[which as usize], full, id.with(("pr-list", which)), &items, sel, &mut d.list_scroll) {
                 Some(Some(i)) => {
@@ -627,7 +613,7 @@ impl App {
             };
             p.text(pos2(r.center().x, top + sh + 6.0), Align2::CENTER_TOP, caption, ui_font(s * 0.85), t.muted);
         }
-        if d.rx.is_some() {
+        if d.building.is_some() {
             let w = text_w(&p, &tr("Actualizando…"), ui_font(s * 0.9)) + 20.0;
             let r = Rect::from_min_size(pos2(area.right() - w - 10.0, area.top() + 10.0), vec2(w, s * 1.8));
             p.rect_filled(r, lk.radius, t.surface);
@@ -637,12 +623,12 @@ impl App {
         // Las que faltan, en otro hilo (unas pocas a la vez).
         let gray = d.tex_gray;
         for (n, w) in want {
-            if d.pending.len() >= 4 || !d.pending.insert(n) {
+            if d.pages_on.len() >= 4 || d.pages_on.iter().any(|j| j.key.1 == n) {
                 continue;
             }
-            let (tx, pdf, ctx) = (d.ptx.clone(), b.pdf.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let img = crate::pdf::render_page(&pdf, n, w.clamp(64, 2400)).map(|mut img| {
+            let pdf = b.pdf.clone();
+            d.pages_on.push(Task::keyed("hoja para imprimir", (gen, n, w), ui.ctx(), move |_| {
+                crate::pdf::render_page(&pdf, n, w.clamp(64, 2400)).map(|mut img| {
                     if gray {
                         for px in img.pixels_mut() {
                             let l = crate::print::gray_of(*px);
@@ -650,13 +636,8 @@ impl App {
                         }
                     }
                     img
-                });
-                let _ = tx.send((gen, n, w, img));
-                ctx.request_repaint();
-            });
-        }
-        if !d.pending.is_empty() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+                })
+            }));
         }
         // La barra para desplazarse, si no caben.
         if total > area.height() {

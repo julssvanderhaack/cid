@@ -15,7 +15,12 @@ pub fn is_web(url: &str) -> bool {
 }
 
 fn has_scheme(url: &str) -> bool {
-    url.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-')) && !s.contains('.') && (url.contains("://") || matches!(s, "javascript" | "data" | "vscode")))
+    url.split_once(':').is_some_and(|(s, _)| {
+        s.len() > 1
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'))
+            && !s.contains('.')
+            && (url.contains("://") || matches!(s, "javascript" | "data" | "vscode"))
+    })
 }
 
 /// Lo de `%20`.
@@ -44,7 +49,8 @@ fn unescape(s: &str) -> String {
 /// `file:///ruta/a.rs`.
 pub fn parse(s: &str) -> (String, Option<(usize, usize)>) {
     use std::sync::LazyLock;
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^(.+?)(?::(\d+)(?::(\d+))?(?:-\d+(?::\d+)?)?|#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?)$").unwrap());
+    static RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^(.+?)(?::(\d+)(?::(\d+))?(?:-\d+(?::\d+)?)?|#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?)$").unwrap());
     let s = s.trim();
     let s = match s.strip_prefix("file://") {
         // En Windows, `file:///C:/x`.
@@ -183,7 +189,10 @@ mod tests {
     fn los_que_no_vienen_marcados() {
         let known = |p: &str| p == "src/a.rs" || p == "src/a.rs:4" || p == "mis notas.txt";
         let to = |t: &str, code| find(t, code, &known).into_iter().map(|r| r.2).collect::<Vec<_>>();
-        assert_eq!(to("mira src/a.rs:12 y https://es.wikipedia.org/wiki/C_(lenguaje), no v1.2:3", false), ["src/a.rs:12:1", "https://es.wikipedia.org/wiki/C_(lenguaje)"]);
+        assert_eq!(
+            to("mira src/a.rs:12 y https://es.wikipedia.org/wiki/C_(lenguaje), no v1.2:3", false),
+            ["src/a.rs:12:1", "https://es.wikipedia.org/wiki/C_(lenguaje)"]
+        );
         assert_eq!((to("src/a.rs:4", true), to("mis notas.txt", true)), (vec!["src/a.rs:4".to_string()], vec!["mis notas.txt".to_string()]));
         assert!(to("src/a.rs", false).is_empty() && to("let x = 1;", true).is_empty());
         assert_eq!(to("curl http://localhost:8080/x", true), ["http://localhost:8080/x"]);
@@ -228,7 +237,12 @@ mod tests {
             let b = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             for ev in [vec![], vec![Event::PointerMoved(at)], vec![b(true)], vec![b(false)]] {
                 t += 0.5;
-                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0))), time: Some(t), events: ev, ..Default::default() };
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0))),
+                    time: Some(t),
+                    events: ev,
+                    ..Default::default()
+                };
                 let mut out = ctx.run_ui(input, |ui| {
                     if plain {
                         let (job, found) = crate::preview::web_job(md, egui::FontId::proportional(14.0), lk.t.fg, lk.t.blue, 500.0);

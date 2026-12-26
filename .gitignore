@@ -1,5 +1,6 @@
 target
 dist
+.cid/cobertura.html
 
 # Los agentes de IA y sus códigos de acceso: van en la carpeta de los
 # ajustes, nunca en el repositorio (por si alguien copia uno aquí).

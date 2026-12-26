@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// Las líneas que se guardan de su salida (las últimas).
 const LINES: usize = 20_000;
+/// Compilar con CMake y pasar sus pruebas.
+pub const CTEST: &str = "cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure";
 
 fn read(p: PathBuf) -> String {
     std::fs::read_to_string(p).unwrap_or_default()
@@ -25,7 +27,15 @@ fn read(p: PathBuf) -> String {
 fn targets(root: &Path) -> Option<Vec<String>> {
     let f = ["GNUmakefile", "makefile", "Makefile"].iter().map(|f| root.join(f)).find(|f| f.is_file())?;
     let ok = |n: &str| !n.is_empty() && !n.starts_with(['.', '\t', ' ', '#']) && !n.contains(['$', '=', '%']);
-    Some(read(f).lines().filter(|l| !l.contains(":=")).filter_map(|l| l.split_once(':')).filter(|(n, _)| ok(n)).flat_map(|(n, _)| n.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect())
+    Some(
+        read(f)
+            .lines()
+            .filter(|l| !l.contains(":="))
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(n, _)| ok(n))
+            .flat_map(|(n, _)| n.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+            .collect(),
+    )
 }
 
 fn scripts(root: &Path) -> Option<(&'static str, serde_json::Map<String, serde_json::Value>)> {
@@ -50,6 +60,10 @@ fn has_pytest(root: &Path) -> bool {
 /// su carpeta; si no hay nada que lo diga, mira al menos que los ficheros
 /// cambiados estén bien escritos.
 pub fn command(root: &Path, changed: &[PathBuf]) -> Option<String> {
+    // Lo que diga el proyecto en `.cid/proyecto.toml`.
+    if let Some(c) = crate::guide::own_check(root) {
+        return Some(c);
+    }
     let has = |f: &str| root.join(f).is_file();
     if has("Cargo.toml") {
         return Some("cargo test".into());
@@ -58,7 +72,7 @@ pub fn command(root: &Path, changed: &[PathBuf]) -> Option<String> {
         return crate::ada::build_cmd(&g);
     }
     if has("CMakeLists.txt") {
-        return Some("cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure".into());
+        return Some(CTEST.into());
     }
     if has("meson.build") {
         let setup = if root.join("build").is_dir() { "" } else { "meson setup build && " };
@@ -79,7 +93,8 @@ pub fn command(root: &Path, changed: &[PathBuf]) -> Option<String> {
         }
     }
     if has_pytest(root) {
-        return Some(format!("{} -m pytest -v", crate::sys::python()));
+        let py = crate::pyenv::of(root, root);
+        return Some(format!("{} {}", py.cmd, py.tests(root)));
     }
     // Sin proyecto: lo cambiado, fichero a fichero.
     let mut out = Vec::new();
@@ -105,6 +120,9 @@ pub fn command(root: &Path, changed: &[PathBuf]) -> Option<String> {
 
 /// La orden que ejecuta el proyecto (compilándolo antes si hace falta).
 pub fn run_command(root: &Path) -> Option<String> {
+    if let Some(c) = crate::guide::own_run(root) {
+        return Some(c);
+    }
     let has = |f: &str| root.join(f).is_file();
     if has("Cargo.toml") && (has("src/main.rs") || root.join("src/bin").is_dir()) {
         return Some("cargo run".into());
@@ -132,13 +150,13 @@ pub fn run_command(root: &Path) -> Option<String> {
         return Some("go run .".into());
     }
     let py = ["main.py", "app.py", "__main__.py"].iter().find(|f| has(f))?;
-    Some(format!("{} {py}", crate::sys::python()))
+    Some(format!("{} {py}", crate::pyenv::of(root, root).cmd))
 }
 
 /// Cuántas pruebas han pasado y cuántas no, si la salida lo dice.
 pub fn count(lines: &[String]) -> Option<(usize, usize)> {
     use std::sync::LazyLock;
-    static CTEST: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"tests passed, (\d+) tests? failed out of (\d+)").unwrap());
+    static CTEST: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"tests passed(?:, (\d+) tests? failed)? out of (\d+)").unwrap());
     static SUM: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\b(\d+) (passed|failed)\b").unwrap());
     let found = crate::testrun::parse_results(lines);
     if !found.is_empty() {
@@ -146,14 +164,29 @@ pub fn count(lines: &[String]) -> Option<(usize, usize)> {
         return Some((ok, found.len() - ok));
     }
     let num = |s: &str| s.parse::<usize>().unwrap_or(0);
+    // unittest sin -v: «Ran 5 tests in 0.001s» y, dos líneas después, «FAILED (failures=1, errors=2)».
+    static RAN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^Ran (\d+) tests? in ").unwrap());
+    static BAD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\b(?:failures|errors)=(\d+)").unwrap());
+    let mut failed = 0;
     for l in lines.iter().rev().take(200) {
+        if l.starts_with("FAILED (") {
+            failed = BAD.captures_iter(l).map(|c| num(&c[1])).sum();
+        }
+        if let Some(c) = RAN.captures(l) {
+            let all = num(&c[1]);
+            return Some((all.saturating_sub(failed), failed.min(all))).filter(|r| r.0 + r.1 > 0);
+        }
         if let Some(c) = CTEST.captures(l) {
-            let bad = num(&c[1]);
+            let bad = c.get(1).map_or(0, |m| num(m.as_str()));
             return Some((num(&c[2]).saturating_sub(bad), bad)).filter(|r| r.0 + r.1 > 0);
         }
         let mut r = (0, 0);
         for c in SUM.captures_iter(l) {
-            if &c[2] == "passed" { r.0 = num(&c[1]) } else { r.1 = num(&c[1]) }
+            if &c[2] == "passed" {
+                r.0 = num(&c[1])
+            } else {
+                r.1 = num(&c[1])
+            }
         }
         if r != (0, 0) {
             return Some(r);
@@ -162,11 +195,35 @@ pub fn count(lines: &[String]) -> Option<(usize, usize)> {
     None
 }
 
+/// Si la salida es la de unas pruebas y no se ha ejecutado ninguna: con un
+/// nombre que no existe, cargo, ctest y otros acaban sin error.
+pub fn none_ran(lines: &[String]) -> bool {
+    let zero = |l: &str| {
+        let l = l.trim();
+        l == "running 0 tests"
+            || l.starts_with("No tests were found")
+            || l.starts_with("Ran 0 tests in ")
+            || l.contains("no tests to run")
+            || l.contains("[no test files]")
+            || l.starts_with("no tests ran")
+            || l.contains(" no tests ran in ")
+    };
+    lines.iter().any(|l| zero(l)) && count(lines).is_none()
+}
+
 /// Un programa que se ha roto (no uno que acaba diciendo que no).
 pub fn crashed(code: i32, lines: &[String]) -> bool {
     // Por una señal: 134 abort, 136 coma flotante, 139 memoria… Ctrl+C (130) y que lo paren (137, 143), no.
     matches!(code, 132 | 134 | 135 | 136 | 139)
-        || (code != 0 && lines.iter().rev().take(200).any(|l| l.contains("panicked at") || l.contains("core dumped)") || l.starts_with("Traceback (most recent call last)") || l.contains("AddressSanitizer") || l.contains("runtime error:") || l.starts_with("raised ")))
+        || (code != 0
+            && lines.iter().rev().take(200).any(|l| {
+                l.contains("panicked at")
+                    || l.contains("core dumped)")
+                    || l.starts_with("Traceback (most recent call last)")
+                    || l.contains("AddressSanitizer")
+                    || l.contains("runtime error:")
+                    || l.starts_with("raised ")
+            }))
 }
 
 /// Una orden en marcha. Al soltarla se para, con todo lo que haya lanzado.
@@ -185,7 +242,7 @@ impl Drop for Proc {
 
 impl Proc {
     pub fn spawn(cmd: &str, dir: &Path, ctx: &egui::Context) -> Result<Self, String> {
-        let mut child = crate::procs::own_group(&mut crate::fsutil::shell(cmd))
+        let mut child = crate::procs::own_group(&mut crate::apart::with(crate::fsutil::shell(cmd)))
             .current_dir(dir)
             .env("CARGO_TERM_COLOR", "never")
             .env("TERM", "dumb")
@@ -278,7 +335,8 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(command(&d, &["a.c".into(), "b.sh".into(), "c.txt".into(), "no.c".into()]).unwrap(), "gcc -fsyntax-only -Wall 'a.c' && bash -n 'b.sh'");
         w("test_a.py", "");
-        assert!(command(&d, &[]).unwrap().ends_with("-m pytest -v"));
+        let with = if crate::pyenv::of(&d, &d).has("pytest") { "-m pytest -v" } else { "-m unittest discover -v" };
+        assert!(command(&d, &[]).unwrap().ends_with(with));
         w("Makefile", "CC := gcc\nall: a\n\ttrue\ncheck: all\n\ttrue\nrun:\n\t./a\n");
         assert_eq!(command(&d, &[]).unwrap(), "make && make check");
         assert_eq!(run_command(&d).unwrap(), "make run");
@@ -295,7 +353,11 @@ mod tests {
         let l = |t: &str| t.lines().map(str::to_string).collect::<Vec<_>>();
         assert_eq!(count(&l("test a ... ok\ntest b ... FAILED\n")), Some((1, 1)));
         assert_eq!(count(&l("80% tests passed, 1 tests failed out of 5\n")), Some((4, 1)));
+        // El ctest de ahora no nombra los fallos si no hay ninguno.
+        assert_eq!(count(&l("100% tests passed out of 5\n")), Some((5, 0)));
         assert_eq!(count(&l("==== 1 failed, 12 passed in 0.1s ====\n")), Some((12, 1)));
+        assert_eq!(count(&l("Ran 5 tests in 0.001s\n\nFAILED (failures=1, errors=2, skipped=1)\n")), Some((2, 3)));
+        assert_eq!(count(&l("Ran 5 tests in 0.001s\n\nOK\n")), Some((5, 0)));
         assert_eq!(count(&l("todo bien\n")), None);
         assert!(crashed(139, &[]) && crashed(101, &l("thread 'main' panicked at src/main.rs:2:5:\n")));
         // Lanzado con make, el código es el de make.

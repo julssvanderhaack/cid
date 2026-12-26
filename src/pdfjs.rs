@@ -159,7 +159,9 @@ pub fn shown(f: &Field) -> String {
 /// Lo que se deja escribir en un campo (en uno de números, solo números).
 pub fn filter_keys(f: &Field, v: String) -> String {
     match f.keystroke.as_deref() {
-        Some(k) if k.contains("AFNumber_Keystroke") || k.contains("AFPercent_Keystroke") => v.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | ' ')).collect(),
+        Some(k) if k.contains("AFNumber_Keystroke") || k.contains("AFPercent_Keystroke") => {
+            v.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | ' ')).collect()
+        }
         _ => v,
     }
 }
@@ -212,7 +214,10 @@ enum T {
     Op(&'static str),
 }
 
-const OPS: &[&str] = &["===", "!==", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "%", "(", ")", "[", "]", "{", "}", ",", ";", "=", ".", "?", ":", "<", ">", "!"];
+const OPS: &[&str] = &[
+    "===", "!==", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "%", "(", ")", "[", "]", "{", "}", ",", ";", "=", ".", "?",
+    ":", "<", ">", "!",
+];
 
 fn lex(s: &str) -> Option<Vec<T>> {
     let b: Vec<char> = s.chars().collect();
@@ -614,7 +619,8 @@ impl Interp<'_> {
                     "true" => Some(V::Bool(true)),
                     "false" => Some(V::Bool(false)),
                     "null" | "undefined" => Some(V::Undef),
-                    "this" | "event" | "Math" | "util" | "getField" | "AFMakeNumber" | "Number" | "parseFloat" | "parseInt" | "String" | "isNaN" | "AFSimple_Calculate" => Some(V::Obj(id)),
+                    "this" | "event" | "Math" | "util" | "getField" | "AFMakeNumber" | "Number" | "parseFloat" | "parseInt" | "String" | "isNaN"
+                    | "AFSimple_Calculate" => Some(V::Obj(id)),
                     _ => Some(self.vars.get(&id).cloned().unwrap_or(V::Undef)),
                 }
             }

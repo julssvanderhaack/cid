@@ -358,7 +358,11 @@ impl App {
                 let bp = lp.with_clip_rect(box_r.intersect(list));
                 for (r, l) in lines.iter().take(rows).enumerate() {
                     let more = r + 1 == rows && lines.len() > rows;
-                    let txt = if more { format!("… {} {}", lines.len() - rows + 1, tr("líneas más")) } else { l.trim_end_matches(['\n', '\r']).replace('\t', "    ") };
+                    let txt = if more {
+                        format!("… {} {}", lines.len() - rows + 1, tr("líneas más"))
+                    } else {
+                        l.trim_end_matches(['\n', '\r']).replace('\t', "    ")
+                    };
                     let txt = elide(&bp, &txt, font.clone(), box_r.width() - 14.0);
                     let color = if k == 1 && base.is_none() && own.is_none() { t.muted } else { t.fg };
                     bp.text(pos2(box_r.left() + 7.0, box_r.top() + 4.0 + r as f32 * lh + lh * 0.5), Align2::LEFT_CENTER, txt, font.clone(), color);

@@ -173,7 +173,6 @@ impl AiSuggest {
     /// Cada fotograma: pregunta cuando toca y recoge la respuesta.
     /// `copilot`: las pide a GitHub Copilot; si no, a Claude Code. `next`: con
     /// Claude, también la próxima edición (con los errores del analizador).
-    #[allow(clippy::too_many_arguments)]
     pub fn tick(&mut self, doc: Option<&Doc>, copilot: bool, cli: &str, model: &str, syntax: &str, next: Option<&str>, ctx: &egui::Context) {
         if let Some(r) = self.pending.as_ref().and_then(|p| p.job.poll()) {
             let p = self.pending.take().unwrap();

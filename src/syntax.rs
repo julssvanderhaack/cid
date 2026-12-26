@@ -13,8 +13,7 @@ use egui::Color32;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 use syntect::highlighting::{
-    Color, FontStyle, HighlightState, Highlighter, RangedHighlightIterator, ScopeSelectors, StyleModifier,
-    Theme as SynTheme, ThemeItem, ThemeSettings,
+    Color, FontStyle, HighlightState, Highlighter, RangedHighlightIterator, ScopeSelectors, StyleModifier, Theme as SynTheme, ThemeItem, ThemeSettings,
 };
 use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
@@ -119,16 +118,12 @@ const RULES: &[(&str, Class)] = &[
     ("keyword, storage", Class::Keyword),
     ("keyword.operator, punctuation", Class::Operator),
     ("keyword.operator.word, keyword.operator.logical.python", Class::Keyword),
-    (
-        "support.type, support.class, entity.other.inherited-class, storage.type.primitive, meta.generic storage.type",
-        Class::Type,
-    ),
+    ("support.type, support.class, entity.other.inherited-class, storage.type.primitive, meta.generic storage.type", Class::Type),
     ("support.function, variable.function, support.macro", Class::Function),
     ("variable.other.readwrite, variable.other.member, variable.parameter, punctuation.definition.variable", Class::Variable),
     ("entity.name.tag, meta.tag punctuation.definition.tag", Class::Tag),
     ("entity.other.attribute-name, meta.mapping.key string, meta.object-literal.key, support.type.property-name", Class::Attr),
     ("meta.preprocessor, keyword.control.import, keyword.control.directive, meta.annotation, variable.annotation, entity.name.label", Class::Preproc),
-    
     ("markup.inserted", Class::Added),
     ("markup.deleted", Class::Removed),
     ("markup.raw, markup.quote", Class::String),
@@ -185,11 +180,7 @@ impl Syntaxes {
             .chain(DEFS.iter().copied())
             .map(|(sel, cls, def)| ThemeItem {
                 scope: ScopeSelectors::from_str(sel).unwrap_or_default(),
-                style: StyleModifier {
-                    foreground: Some(Color { r: cls as u8, g: def, b: 0, a: 255 }),
-                    background: None,
-                    font_style: Some(FontStyle::empty()),
-                },
+                style: StyleModifier { foreground: Some(Color { r: cls as u8, g: def, b: 0, a: 255 }), background: None, font_style: Some(FontStyle::empty()) },
             })
             .collect();
         let theme = SynTheme {
@@ -199,8 +190,7 @@ impl Syntaxes {
             scopes,
         };
         let plain = set.syntaxes().iter().position(|s| s.name == "Plain Text").unwrap_or(0);
-        let mut names: Vec<(String, usize)> =
-            set.syntaxes().iter().enumerate().filter(|(_, s)| !s.hidden).map(|(i, s)| (s.name.clone(), i)).collect();
+        let mut names: Vec<(String, usize)> = set.syntaxes().iter().enumerate().filter(|(_, s)| !s.hidden).map(|(i, s)| (s.name.clone(), i)).collect();
         names.sort_by_key(|(n, _)| n.to_lowercase());
         Self { set, theme, names, plain }
     }

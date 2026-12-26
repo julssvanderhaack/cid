@@ -31,7 +31,7 @@ pub struct Autosave {
     last: Option<f64>,
     /// La versión que se guardó, para no repetirla.
     saved: Option<(usize, usize, usize, usize)>,
-    rx: Option<Receiver<Result<(), String>>>,
+    job: Option<Job<Result<(), String>>>,
     /// Hay una copia de la otra vez: se pregunta si recuperarla.
     pub offer: Option<PathBuf>,
 }
@@ -46,11 +46,8 @@ impl PdfView {
     /// Cada minuto, si hay algo sin guardar, se deja una copia aparte (en
     /// otro hilo); al guardar o al cerrarlo sin guardar, se borra.
     pub(super) fn tick_autosave(&mut self, now: f64, ctx: &egui::Context) {
-        if let Some(rx) = &self.autosave.rx {
-            match rx.try_recv() {
-                Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.autosave.rx = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            }
+        if job::take(&mut self.autosave.job).is_none() && self.autosave.job.is_some() {
+            return;
         }
         if !self.editable || !self.dirty() {
             self.autosave.last = None;
@@ -78,31 +75,26 @@ impl PdfView {
         let Some((pdf, info)) = recover_paths(&self.file) else { return };
         let (from, fields, widgets, changed, stamps) = (self.path.clone(), self.fields.clone(), self.widgets.clone(), self.changed.clone(), self.stamp_list());
         let (enc, file) = (self.enc.clone(), self.file.clone());
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let r = (|| -> Result<(), String> {
-                std::fs::create_dir_all(pdf.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-                let tmp = pdf.with_extension("tmp.pdf");
-                crate::pdfdoc::save(&from, &tmp, &fields, &widgets, &changed, &stamps)?;
-                // Si el fichero estaba cifrado, la copia también.
-                if let Some(state) = enc {
-                    let mut d = crate::pdfops::load(&tmp, None)?;
-                    d.encryption_state = None;
-                    d.encrypt(&state).map_err(|e| e.to_string())?;
-                    crate::pdfops::write(&mut d, &tmp)?;
-                }
-                std::fs::rename(&tmp, &pdf).map_err(|e| e.to_string())?;
-                crate::fsutil::write_atomic(&info, file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())
-            })();
-            let _ = tx.send(r);
-        });
-        self.autosave.rx = Some(rx);
+        self.autosave.job = Some(Job::quiet("PDF: copia de lo no guardado", (), move |_| {
+            std::fs::create_dir_all(pdf.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+            let tmp = pdf.with_extension("tmp.pdf");
+            crate::pdfdoc::save(&from, &tmp, &fields, &widgets, &changed, &stamps)?;
+            // Si el fichero estaba cifrado, la copia también.
+            if let Some(state) = enc {
+                let mut d = crate::pdfops::load(&tmp, None)?;
+                d.encryption_state = None;
+                d.encrypt(&state).map_err(|e| e.to_string())?;
+                crate::pdfops::write(&mut d, &tmp)?;
+            }
+            std::fs::rename(&tmp, &pdf).map_err(|e| e.to_string())?;
+            crate::fsutil::write_atomic(&info, file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())
+        }));
     }
 
     /// Borra la copia para recuperar (guardado, o cerrado sin guardar).
     pub(super) fn drop_recovery(&mut self) {
-        if let Some(rx) = self.autosave.rx.take() {
-            let _ = rx.recv();
+        if let Some(j) = self.autosave.job.take() {
+            let _ = j.wait();
         }
         self.autosave.saved = None;
         self.autosave.last = None;
@@ -250,7 +242,7 @@ impl PdfView {
     /// El ancho en píxeles al que se dibujan las miniaturas (nunca múltiplo de 64).
     pub(super) fn thumb_w(&self) -> u32 {
         let w = (THUMB_W as f32 * self.thumb_zoom.max(1.0)).round() as u32;
-        if w % 64 == 0 {
+        if w.is_multiple_of(64) {
             w + 1
         } else {
             w
@@ -265,7 +257,7 @@ impl PdfView {
             // Más grandes: hacen falta con más detalle.
             if self.thumb_w() != { let old = self.thumb_zoom; self.thumb_zoom = z; let w = self.thumb_w(); self.thumb_zoom = old; w } {
                 self.thumbs.clear();
-                self.thumb_pending.clear();
+                self.thumb_jobs.clear();
             }
             self.thumb_zoom = z;
         }
@@ -331,24 +323,18 @@ impl PdfView {
     /// Vuelve a dibujar con las capas como estén (en otro hilo).
     pub(super) fn apply_layers(&mut self) {
         let (path, off, bare) = (self.path.clone(), self.layers_off.clone(), self.bare.clone());
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let r = (|| -> Result<(), String> {
-                let base = match bare {
-                    Some(b) => (*b).clone(),
-                    None => std::fs::read(&path).map_err(|e| e.to_string())?,
-                };
-                let bytes = if off.is_empty() { base } else { crate::pdfmeta::with_layers(&base, &off)? };
-                crate::pdf::set_bare(&path, bytes)
-            })();
-            let _ = tx.send(r);
-        });
-        self.layer_rx = Some(rx);
+        self.layer_job = Some(Job::with("PDF: capas", (), self.wake.clone(), move |_| {
+            let base = match bare {
+                Some(b) => (*b).clone(),
+                None => std::fs::read(&path).map_err(|e| e.to_string())?,
+            };
+            let bytes = if off.is_empty() { base } else { crate::pdfmeta::with_layers(&base, &off)? };
+            crate::pdf::set_bare(&path, bytes)
+        }));
     }
 
     pub(super) fn tick_layers(&mut self) {
-        if let Some(Ok(r)) = self.layer_rx.as_ref().map(|rx| rx.try_recv()) {
-            self.layer_rx = None;
+        if let Some(r) = job::take_result(&mut self.layer_job) {
             if let Err(e) = r {
                 self.notice = Some((e, true));
             }
@@ -559,17 +545,12 @@ impl PdfView {
         let need = uv_of(vis);
         let have = self.tiles.get(&page).map(|(uv, w, tex)| (*uv, *w, tex.id()));
         let good = have.is_some_and(|(uv, w, _)| w == full_w && uv.contains_rect(need));
-        if !good && settled && !self.tile_pending.contains(&page) {
+        if !good && settled && !self.tile_jobs.iter().any(|j| j.key.0 == page) {
             // Un poco más de lo que se ve, para poder moverse sin volver a pedirlo.
             let m = vec2(need.width() * 0.15, need.height() * 0.15);
             let want = Rect::from_min_max((need.min - m).max(pos2(0.0, 0.0)), (need.max + m).min(pos2(1.0, 1.0)));
-            self.tile_pending.insert(page);
-            let (tx, path, c, rot) = (self.tile_tx.clone(), self.path.clone(), ctx.clone(), self.view_rot);
-            std::thread::spawn(move || {
-                let res = std::panic::catch_unwind(|| crate::pdf::render_view(&path, page, full_w, rot, Some([want.left(), want.top(), want.right(), want.bottom()]))).unwrap_or_else(|_| Err("no se pudo dibujar".into()));
-                let _ = tx.send((page, full_w, want, res));
-                c.request_repaint();
-            });
+            let (path, rot) = (self.path.clone(), self.view_rot);
+            self.tile_jobs.push(Job::keyed("PDF: trozo", (page, full_w, want), ctx, move |_| crate::pdf::render_view(&path, page, full_w, rot, Some([want.left(), want.top(), want.right(), want.bottom()]))));
         }
         // Lo que haya (aunque sea de otro tamaño: está en su sitio).
         let (uv, _, id) = have?;
@@ -578,9 +559,8 @@ impl PdfView {
     }
 
     pub(super) fn tick_tiles(&mut self, ctx: &egui::Context) {
-        while let Ok((page, w, uv, res)) = self.tile_rx.try_recv() {
-            self.tile_pending.remove(&page);
-            if let Ok(img) = res {
+        for ((page, w, uv), res) in job::drain(&mut self.tile_jobs) {
+            if let Ok(img) = job::flat(res) {
                 let tex = ctx.load_texture(format!("{}#z{page}", self.path.display()), img, TextureOptions::LINEAR);
                 self.tiles.insert(page, (uv, w, tex));
             }
@@ -623,7 +603,7 @@ mod tests {
         v.apply_inside(inside);
         v.set_value(0, "Rescatado".into());
         v.write_recovery();
-        let _ = v.autosave.rx.take().unwrap().recv().unwrap();
+        v.autosave.job.take().unwrap().wait().unwrap().unwrap();
         // Como si se hubiera cerrado de golpe: no se borra la copia.
         v.editable = false;
         drop(v);
@@ -671,7 +651,7 @@ mod tests {
         assert_eq!(v.attachment_data(0).unwrap().1, b"hola");
         // Apagar la capa: se dibuja con ella apagada (el fichero no cambia).
         v.toggle_layer(l1);
-        let _ = v.layer_rx.as_ref().unwrap().recv().unwrap();
+        v.layer_job.take().unwrap().wait().unwrap().unwrap();
         assert!(!v.dirty());
         // Girar la vista: la página se ve apaisada; el PDF no cambia.
         let (w0, h0) = v.page_size(1);

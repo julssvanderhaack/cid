@@ -115,6 +115,11 @@ fn change_paths(item: &Value, cwd: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// «servidor/herramienta».
+fn mcp_name(item: &Value) -> String {
+    format!("{}/{}", item["server"].as_str().unwrap_or(""), item["tool"].as_str().unwrap_or(""))
+}
+
 /// Lo que se ve de lo que hace: «Orden  cargo build», «Editar  src/main.rs»…
 /// (None: no se enseña).
 fn item_line(item: &Value) -> Option<String> {
@@ -133,7 +138,7 @@ fn item_line(item: &Value) -> Option<String> {
             let names: Vec<String> = item["changes"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).map(crate::chrome::short_path).collect();
             with("edit", names.join(", "))
         }
-        "mcpToolCall" => with("", format!("{}/{}", item["server"].as_str().unwrap_or(""), item["tool"].as_str().unwrap_or(""))),
+        "mcpToolCall" => own_line(&mcp_name(item), &item["arguments"]).unwrap_or_else(|| with("", mcp_name(item))),
         "dynamicToolCall" => with("", item["tool"].as_str().unwrap_or("").to_string()),
         "webSearch" => with("fetch", item["query"].as_str().unwrap_or("").to_string()),
         "imageView" => with("read", item["path"].as_str().map(crate::chrome::short_path).unwrap_or_default()),
@@ -177,7 +182,7 @@ pub(crate) fn list_history(cli: &str, root: &Path) -> Vec<Conv> {
         }
         None
     });
-    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.sort_by_key(|c| std::cmp::Reverse(c.when));
     out
 }
 
@@ -706,6 +711,12 @@ impl AgentState {
         }
         self.msgs.push(Msg { role: Role::Tool, text: line.clone(), streaming: false });
         self.activity = line;
+        match (item["type"].as_str(), item["command"].as_str()) {
+            (Some("webSearch" | "imageView"), _) => {}
+            (Some("mcpToolCall"), _) if crate::agentsafe::looks(&mcp_name(item)) => {}
+            (Some("commandExecution"), Some(c)) => self.ran.push(crate::agentsafe::unwrap_shell(c).unwrap_or_else(|| c.to_string())),
+            _ => self.acted = true,
+        }
     }
 
     fn cx_item_completed(&mut self, item: &Value) {
@@ -762,6 +773,13 @@ impl AgentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_herramientas_de_otros() {
+        let line = |server: &str, tool: &str| item_line(&json!({"type": "mcpToolCall", "server": server, "tool": tool, "arguments": {"path": "a.c"}})).unwrap();
+        assert_eq!(line("cid-editor", "run_tests"), "Pasar las pruebas  a.c");
+        assert_eq!(line("otro", "cosa"), "Herramienta  otro/cosa");
+    }
 
     fn state() -> AgentState {
         let mut a = AgentState { cur: CODEX_ID.into(), ..Default::default() };

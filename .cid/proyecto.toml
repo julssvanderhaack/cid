@@ -1,0 +1,10 @@
+# Cómo comprueba y ejecuta Cid este proyecto. Las órdenes se lanzan desde la
+# raíz y son para Linux: en otro sistema, pon las tuyas en Ajustes.
+
+# Compila y pasa las pruebas, con tope de memoria.
+comprobar = "pruebas/con-tope.sh cargo test"
+
+# El Cid recién compilado, aparte del que esté abierto (sin `--new`, la carpeta
+# la abriría ese). Sus ajustes, su sesión y sus notas son de usar y tirar: van
+# en `target/cid-de-prueba`, para no tocar los de verdad.
+ejecutar = 'pruebas/con-tope.sh cargo build && XDG_CONFIG_HOME="$PWD/target/cid-de-prueba/config" XDG_STATE_HOME="$PWD/target/cid-de-prueba/state" XDG_DATA_HOME="$PWD/target/cid-de-prueba/data" target/debug/cid --new'

@@ -494,7 +494,13 @@ impl Page {
         };
         let keep_last = !matches!(self.blocks[b.b], Block::Text(_)) && b.c == 0 && b.cell.is_none();
         let first_text = matches!(self.blocks[a.b], Block::Text(_)) && a.cell.is_none();
-        let from = if first_text { a.b + 1 } else if a.c == 0 || a.cell.is_some() { a.b } else { a.b + 1 };
+        let from = if first_text {
+            a.b + 1
+        } else if a.c == 0 || a.cell.is_some() {
+            a.b
+        } else {
+            a.b + 1
+        };
         let to = if keep_last { b.b } else { b.b + 1 };
         if first_text {
             if let Block::Text(p) = &mut self.blocks[a.b] {
@@ -535,8 +541,8 @@ impl Page {
             return vec![self.blocks[a.b].clone()];
         }
         let mut out = Vec::new();
-        for i in a.b..=b.b {
-            match &self.blocks[i] {
+        for (i, block) in self.blocks.iter().enumerate().take(b.b + 1).skip(a.b) {
+            match block {
                 Block::Text(p) => {
                     let s = if i == a.b { a.c } else { 0 };
                     let e = if i == b.b { b.c } else { p.len() };

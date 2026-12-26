@@ -1,0 +1,4 @@
+# En Windows, la biblioteca de C va dentro del `.exe`: si no, en un equipo sin
+# el «Visual C++ Redistributable» (vcruntime140.dll) Cid no arranca.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

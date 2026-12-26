@@ -9,7 +9,7 @@ use crate::i18n::tr;
 use crate::widgets::{outline_button, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,7 +189,7 @@ pub struct TexPreview {
     pub main: PathBuf,
     program: Option<String>,
     pub pdf: Option<crate::media::PdfView>,
-    job: Option<Receiver<Outcome>>,
+    job: Option<Job<Outcome>>,
     /// La fecha del fichero de la última compilación.
     built: Option<SystemTime>,
     checked: Instant,
@@ -228,10 +228,10 @@ impl TexPreview {
 
     /// Compila si ha cambiado algo desde la última vez (y no se está ya).
     fn tick(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.job {
-            if let Ok(o) = rx.try_recv() {
-                self.job = None;
+        if self.job.is_some() {
+            if let Some((_, r)) = job::take(&mut self.job) {
                 self.started = None;
+                let o = r.unwrap_or_else(|e| Outcome { ok: false, pdf: PathBuf::new(), errors: Vec::new(), tail: e.to_string() });
                 self.errors = o.errors;
                 self.tail = o.tail;
                 self.failed = !o.ok;
@@ -275,15 +275,15 @@ impl TexPreview {
         let out = out_dir(&self.main);
         let _ = std::fs::create_dir_all(&out);
         let mut cmd = command(e, &self.main, &out, self.program.as_deref());
-        let (tx, rx) = channel();
-        let (main, ctx2) = (self.main.clone(), ctx.clone());
+        crate::procs::own_group(cmd.stdin(std::process::Stdio::null()));
+        let main = self.main.clone();
         self.started = Some(Instant::now());
-        self.job = Some(rx);
-        std::thread::spawn(move || {
+        self.job = Some(Job::start("LaTeX", ctx, move |stop| {
             let stem = main.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let res = cmd.output();
+            // Al cerrar la vista previa se para; y si no acaba nunca, también.
+            let res = crate::sys::output_until(&mut cmd, Duration::from_secs(600), 8 << 20, stop.flag());
             let (ok, text) = match res {
-                Ok(o) => (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+                Ok((o, _)) => (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
                 Err(e) => (false, e.to_string()),
             };
             let log = std::fs::read_to_string(out.join(format!("{stem}.log"))).unwrap_or_default();
@@ -293,9 +293,8 @@ impl TexPreview {
                 errors = parse_log(&text, &dir, &main);
             }
             let tail: String = text.lines().rev().filter(|l| !l.trim().is_empty()).take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-            let _ = tx.send(Outcome { ok, pdf: out.join(format!("{stem}.pdf")), errors, tail });
-            ctx2.request_repaint();
-        });
+            Outcome { ok, pdf: out.join(format!("{stem}.pdf")), errors, tail }
+        }));
         ctx.request_repaint_after(Duration::from_millis(200));
     }
 }
@@ -348,6 +347,9 @@ impl App {
             Some(pdf) => {
                 if steps != 0 {
                     pdf.step_zoom(steps);
+                }
+                if interactive {
+                    self.momentum_skip.push(view);
                 }
                 clicked = pdf.ui(ui, view, lk, interactive, false);
             }

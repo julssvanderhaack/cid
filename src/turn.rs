@@ -18,7 +18,6 @@ use crate::widgets::Icon;
 use egui::{Color32, FontId, RichText};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// Las veces que se le devuelve un fallo sin preguntar.
@@ -62,9 +61,9 @@ pub struct Turn {
     /// Las fotos de git del principio y del final (sin git, nada).
     from: Option<String>,
     now: Option<String>,
-    mark: String,
+    pub mark: String,
     pub files: Vec<Changed>,
-    look: Option<Receiver<Look>>,
+    look: Option<crate::job::Job<Look>>,
     /// Lo que se puede comprobar aquí, si hay algo.
     pub cmd: Option<String>,
     proc: Option<Proc>,
@@ -79,8 +78,12 @@ pub struct Turn {
     job: Option<Job>,
     pub summary: Option<Summary>,
     sum_err: Option<String>,
-    saving: Option<Receiver<Result<Option<String>, String>>>,
+    saving: Option<crate::job::Job<Result<Option<String>, String>>>,
     pub saved: Option<Result<(), String>>,
+    /// Pasando las pruebas de los objetivos del plan, y si Cid ha cambiado
+    /// alguna casilla después de la foto del final.
+    goals: Option<crate::plan::Checking>,
+    marked: bool,
 }
 
 /// El programa del usuario, en marcha en una pestaña de la terminal.
@@ -92,7 +95,15 @@ pub struct Runner {
     pub out: Vec<String>,
     polled: Option<Instant>,
     pub since: Option<Instant>,
+    /// Lo ha lanzado el agente: detrás no queda una shell.
+    pub mine: bool,
+    /// Dónde se ve su ventana (la del usuario o una aparte) y cómo se maneja.
+    pub stage: crate::drive::Stage,
+    ended: Option<Instant>,
 }
+
+/// La pantalla aparte se quita si no se usa en este rato.
+const IDLE: Duration = Duration::from_secs(300);
 
 pub enum TurnAct {
     Open(PathBuf, usize),
@@ -109,6 +120,9 @@ pub enum TurnAct {
     Keep,
     Clean,
     Point(crate::checkpoint::PointAct),
+    Plan(crate::plan::PlanAct),
+    /// El antes y el después, en grande.
+    Snaps,
 }
 
 /// Lo que contesta la IA al resumir.
@@ -162,6 +176,7 @@ impl Turn {
             State::Working if self.tries > 0 => tr(&format!("No pasaba la comprobación: lo está arreglando ({} de {TRIES})", self.tries)).into_owned(),
             State::Working | State::Looking => tr("Mirando qué ha cambiado…").into_owned(),
             State::Unchecked => tr("Cambios sin comprobar").into_owned(),
+            State::Checking if self.goals.is_some() => tr("Comprobando los objetivos del plan…").into_owned(),
             State::Checking => tr("Comprobando…").into_owned(),
             State::Passed => match self.tests {
                 Some((1, _)) => tr("Comprobado: pasa 1 prueba").into_owned(),
@@ -197,8 +212,14 @@ impl App {
         self.settings.save();
     }
 
+    /// No se ha dicho que no se confía en la carpeta (lo que se ejecute en ella
+    /// ya lo ha pedido él en ese proyecto).
+    pub fn turn_trust(&self) -> bool {
+        !self.settings.ask_trust || self.trust != Some(false)
+    }
+
     pub fn turn_checks(&self) -> bool {
-        self.settings.agent_turn_card && self.project().check == Some(true) && (!self.settings.ask_trust || self.trust != Some(false))
+        self.settings.agent_turn_card && self.project().check == Some(true) && self.turn_trust()
     }
 
     /// Lo que ocupa el lugar de lo escrito en la caja, sin tocarlo: un mensaje
@@ -234,6 +255,10 @@ impl App {
 
     /// Un mensaje que empieza un turno (el último de la conversación).
     pub fn turn_begin(&mut self) {
+        if !self.agent.auto {
+            self.plan_begin();
+            self.snaps.roll();
+        }
         if !self.settings.agent_turn_card || !self.agent.is_cli() {
             self.turn = None;
             return;
@@ -269,14 +294,12 @@ impl App {
             }
             v
         };
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        t.look = Some(crate::job::Job::start("turno: qué ha cambiado", &self.ctx, move |_| {
             let git = from.as_deref().and_then(|f| {
                 let now = crate::checkpoint::take(&root).ok()?.tree;
                 Some(Look { files: crate::turngit::changed(&root, f, &now).ok()?, mark: now.clone(), now: Some(now) })
             });
-            let look = git.unwrap_or_else(|| {
+            git.unwrap_or_else(|| {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 let files = mine
@@ -293,16 +316,17 @@ impl App {
                     })
                     .collect();
                 Look { now: None, mark: h.finish().to_string(), files }
-            });
-            let _ = tx.send(look);
-            ctx.request_repaint();
-        });
-        t.look = Some(rx);
+            })
+        }));
         t.state = State::Looking;
     }
 
     pub fn turn_tick(&mut self, ctx: &egui::Context) {
         self.runner_tick(ctx);
+        // El plan se enseña en el panel: que esté al día sin esperar a un turno.
+        if self.agent.open {
+            self.plan_look(false);
+        }
         // Otra conversación, o el mensaje ya no está.
         if self.turn.as_ref().is_some_and(|t| self.agent.msgs.get(t.start).is_none_or(|m| m.role != Role::User)) {
             self.turn = None;
@@ -315,18 +339,25 @@ impl App {
                 } else {
                     t.state = State::Failed;
                 }
+                self.plan_settle();
             }
         }
         let Some(t) = &mut self.turn else { return };
-        if t.look.is_some() || t.proc.is_some() || t.saving.is_some() {
+        if t.proc.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if let Some(l) = t.look.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.turn_seen(l, ctx);
+        match crate::job::take(&mut t.look) {
+            Some((_, Ok(l))) => self.turn_seen(l, ctx),
+            // Sin saber qué ha cambiado no hay tarjeta que enseñar.
+            Some((_, Err(_))) => self.turn = None,
+            None => {}
         }
         let done = self.turn.as_ref().and_then(|t| t.proc.as_ref()).and_then(|p| p.poll());
         if let Some(code) = done {
             self.turn_checked(code, ctx);
+        }
+        if let Some((_, r)) = self.turn.as_mut().and_then(|t| crate::job::take(&mut t.goals)) {
+            self.turn_goals_seen(r.unwrap_or_default(), ctx);
         }
         let Some(t) = &mut self.turn else { return };
         if let Some(r) = t.job.as_ref().and_then(|j| j.poll()) {
@@ -339,14 +370,14 @@ impl App {
             self.turn_save(ctx);
         }
         let Some(t) = &mut self.turn else { return };
-        if let Some(r) = t.saving.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            t.saving = None;
+        if let Some(r) = crate::job::take_result(&mut t.saving) {
             t.saved = r.map(|c| c.map(|_| ())).transpose();
             self.git_refresh();
         }
     }
 
     fn turn_seen(&mut self, l: Look, ctx: &egui::Context) {
+        self.plan_look(true);
         let checks = self.turn_checks();
         let failed = self.agent.msgs.iter().rev().take_while(|m| m.role != Role::User).any(|m| m.role == Role::Error);
         let own = self.project().check_cmd;
@@ -370,8 +401,11 @@ impl App {
             self.turn_final(ctx);
         } else if checks && !failed && t.cmd.is_some() {
             self.turn_check(ctx);
+        } else if checks && !failed && self.plan.testable() {
+            self.turn_goals(ctx);
         } else {
             t.state = State::Unchecked;
+            self.plan_settle();
             if checks {
                 self.agent_notices(true);
             }
@@ -404,7 +438,12 @@ impl App {
         t.took = p.started.elapsed();
         t.tests = crate::check::count(&t.out);
         match code {
-            Some(0) => t.state = State::Passed,
+            Some(0) => {
+                t.state = State::Passed;
+                if self.turn_goals(ctx) {
+                    return;
+                }
+            }
             // Falta el programa, o no acaba: no es cosa del agente.
             None | Some(126 | 127) => {
                 t.state = State::Unchecked;
@@ -414,11 +453,46 @@ impl App {
                 });
                 return;
             }
-            Some(_) => t.state = State::Failed,
+            Some(_) => {
+                t.state = State::Failed;
+                if checks && t.tries < TRIES && !self.agent.running && self.agent.ask.is_none() && self.agent.is_cli() {
+                    self.turn_give_back(true, ctx);
+                    return;
+                }
+            }
         }
-        if t.state == State::Failed && checks && t.tries < TRIES && !self.agent.running && self.agent.ask.is_none() && self.agent.is_cli() {
-            self.turn_give_back(true, ctx);
-            return;
+        self.turn_final(ctx);
+    }
+
+    /// Detrás de la comprobación, los objetivos del plan (si los hay).
+    fn turn_goals(&mut self, ctx: &egui::Context) -> bool {
+        self.plan_look(true);
+        if !self.plan.testable() {
+            return false;
+        }
+        let said = self.turn.as_ref().map(|t| crate::testrun::parse_results(&t.out)).unwrap_or_default();
+        let job = self.plan_check(self.plan.goals.clone(), said, ctx);
+        if let Some(t) = &mut self.turn {
+            (t.goals, t.state) = (Some(job), State::Checking);
+        }
+        true
+    }
+
+    /// Los que pasan quedan marcados. Uno que ya estaba y ha dejado de pasar es
+    /// un fallo como otro cualquiera; a los que faltan aún no les toca.
+    fn turn_goals_seen(&mut self, seen: Vec<(crate::plan::Goal, crate::plan::Seen)>, ctx: &egui::Context) {
+        let (broken, wrote) = self.plan_apply(&seen);
+        let checks = self.turn_checks();
+        let passed = seen.iter().any(|s| s.1 == crate::plan::Seen::Pass);
+        let Some(t) = &mut self.turn else { return };
+        t.marked |= wrote;
+        t.state = if t.cmd.is_some() || passed { State::Passed } else { State::Unchecked };
+        if let Some(out) = broken {
+            (t.state, t.out, t.tests) = (State::Failed, out, None);
+            if checks && t.tries < TRIES && !self.agent.running && self.agent.ask.is_none() && self.agent.is_cli() {
+                self.turn_give_back(true, ctx);
+                return;
+            }
         }
         self.turn_final(ctx);
     }
@@ -446,7 +520,9 @@ impl App {
 
     /// Ya no se va a hacer nada más solo: contarlo, guardarlo y avisar.
     fn turn_final(&mut self, ctx: &egui::Context) {
-        let Some(t) = &self.turn else { return };
+        let wrote = self.plan_settle();
+        let Some(t) = &mut self.turn else { return };
+        t.marked |= wrote;
         let head = t.headline();
         let title = format!("Cid · {}", if t.state == State::Passed { tr("Listo para probar") } else { tr("Hace falta que lo mires") });
         self.notify_away(&title, &head);
@@ -497,21 +573,19 @@ impl App {
         let msg = t.summary.as_ref().map(|s| s.commit.clone()).filter(|m| !m.is_empty()).unwrap_or(asked);
         let before = tr("Cambios de antes del turno del agente").into_owned();
         let from = t.from.clone();
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let marked = t.marked;
+        t.saving = Some(crate::job::Job::start("turno: guardar en git", ctx, move |_| {
+            // Con las casillas del plan tal como han quedado.
+            let now = if marked { crate::checkpoint::with_file(&root, &now, crate::plan::FILE).unwrap_or(now) } else { now };
             // De lo que dice git, lo que cabe en una línea.
-            let r = crate::turngit::save(&root, from.as_deref(), &now, &msg, &before).map_err(|e| {
+            crate::turngit::save(&root, from.as_deref(), &now, &msg, &before).map_err(|e| {
                 if e.contains("user.email") {
                     tr("git no sabe quién eres: pon tu nombre y tu correo (git config user.name y user.email)").into_owned()
                 } else {
                     e.trim().lines().last().unwrap_or("").to_string()
                 }
-            });
-            let _ = tx.send(r);
-            ctx.request_repaint();
-        });
-        t.saving = Some(rx);
+            })
+        }));
     }
 
     // ---- probar el programa ----
@@ -530,7 +604,12 @@ impl App {
         Some((p.build.map_or(run.clone(), |b| format!("{b} && {run}")), p.dir))
     }
 
+    /// Lo lanza el usuario, en su pantalla.
     pub fn runner_start(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        self.runner_launch(Default::default(), false, ctx)
+    }
+
+    pub fn runner_launch(&mut self, stage: crate::drive::Stage, mine: bool, ctx: &egui::Context) -> Result<(), String> {
         let (cmd, dir) = self.run_project_cmd().ok_or_else(|| tr("No sé cómo se ejecuta este proyecto: pon la orden en Ajustes → Modelos de IA → Este proyecto").into_owned())?;
         // La terminal de la vez anterior se cambia por esta.
         self.runner_stop();
@@ -538,11 +617,12 @@ impl App {
             self.terms.remove(i);
         }
         let n = self.terms.len();
-        self.run_in_terminal(&cmd, &dir, ctx);
+        self.run_in_terminal_then(&format!("{}{cmd}", stage.place.shell_env()), &dir, !mine, ctx);
         if self.terms.len() == n {
             return Err(tr("No se pudo abrir la terminal").into_owned());
         }
-        self.runner = Runner { pid: self.terms.last().and_then(|t| t.pid), since: Some(Instant::now()), ..Default::default() };
+        self.runner = Runner { pid: self.terms.last().and_then(|t| t.pid), since: Some(Instant::now()), mine, stage, ..Default::default() };
+        self.snaps_launched(ctx);
         Ok(())
     }
 
@@ -553,11 +633,30 @@ impl App {
         }
     }
 
-    fn runner_term(&self) -> Option<&crate::terminal::TermPane> {
+    /// Lo para por las malas: cierra su terminal y todo lo que ha salido de ella.
+    pub fn runner_kill(&mut self) {
+        if let Some(pid) = self.runner_term().and_then(|t| t.pid) {
+            crate::procs::kill_family(pid);
+        }
+        self.terms.retain(|t| t.pid.is_none() || t.pid != self.runner.pid);
+        self.term_cur = self.term_cur.min(self.terms.len().saturating_sub(1));
+        self.runner = Default::default();
+    }
+
+    /// Si está en marcha ahora mismo (mirándolo otra vez, no lo del último repaso).
+    pub fn runner_live(&self) -> bool {
+        let over = |t: &crate::terminal::TermPane| t.exited || ended(&t.recent(400), &tr("terminado, código")).is_some();
+        self.runner.code.is_none() && self.runner_term().is_some_and(|t| !over(t))
+    }
+
+    pub fn runner_term(&self) -> Option<&crate::terminal::TermPane> {
         self.terms.iter().find(|t| t.pid.is_some() && t.pid == self.runner.pid)
     }
 
     fn runner_tick(&mut self, ctx: &egui::Context) {
+        if self.runner.stage.place.is_hidden() && self.runner.ended.is_some_and(|t| t.elapsed() > IDLE) {
+            self.runner.stage = Default::default();
+        }
         if self.runner.since.is_none() || self.runner.code.is_some() {
             return;
         }
@@ -565,26 +664,38 @@ impl App {
         if self.runner.polled.is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
             return;
         }
-        let Some(lines) = self.runner_term().map(|t| t.recent(400)) else {
+        let pid = self.runner.pid;
+        let term = self.terms.iter_mut().find(|t| t.pid.is_some() && t.pid == pid);
+        let lines = term.map(|t| {
+            t.tick();
+            t.recent(400)
+        });
+        let Some(lines) = lines else {
             // Han cerrado la pestaña.
             self.runner = Default::default();
             return;
         };
         self.runner.polled = Some(Instant::now());
         match ended(&lines, &tr("terminado, código")) {
-            Some((at, code)) => {
-                self.runner.out = lines[..at].to_vec();
-                self.runner.code = Some(code);
-                let crashed = crate::check::crashed(code, &self.runner.out);
-                let mine = self.turn.as_ref().is_some_and(|t| t.tries < TRIES && !matches!(t.state, State::Working | State::Looking | State::Checking));
-                if crashed && mine && self.turn_checks() && !self.agent.running && self.agent.ask.is_none() {
-                    if let Some(t) = &mut self.turn {
-                        t.tries += 1;
-                    }
-                    self.runner_fix(true, ctx);
-                }
-            }
+            Some((at, code)) => self.runner_over(code, lines[..at].to_vec(), ctx),
             None => self.runner.out = lines,
+        }
+    }
+
+    /// El programa ha acabado, con este código y habiendo escrito esto. Si se
+    /// ha roto, se le devuelve al agente.
+    pub fn runner_over(&mut self, code: i32, out: Vec<String>, ctx: &egui::Context) {
+        self.runner.out = out;
+        self.runner.code = Some(code);
+        self.runner.ended = Some(Instant::now());
+        ctx.request_repaint_after(IDLE + Duration::from_secs(1));
+        let crashed = crate::check::crashed(code, &self.runner.out);
+        let mine = self.turn.as_ref().is_some_and(|t| t.tries < TRIES && !matches!(t.state, State::Working | State::Looking | State::Checking));
+        if crashed && mine && self.turn_checks() && !self.agent.running && self.agent.ask.is_none() {
+            if let Some(t) = &mut self.turn {
+                t.tries += 1;
+            }
+            self.runner_fix(true, ctx);
         }
     }
 
@@ -646,12 +757,14 @@ impl App {
                 self.turn = None;
             }
             TurnAct::Point(crate::checkpoint::PointAct::Cancel) => self.points.ask = None,
+            TurnAct::Plan(p) => self.plan_act(p, ctx),
+            TurnAct::Snaps => self.snaps_open(),
         }
     }
 }
 
 /// La raya que escribe `run_in_terminal` al acabar el programa: (su línea, el código).
-fn ended(lines: &[String], done: &str) -> Option<(usize, i32)> {
+pub fn ended(lines: &[String], done: &str) -> Option<(usize, i32)> {
     let head = format!("── {done} ");
     lines.iter().enumerate().find_map(|(i, l)| Some((i, l.trim().strip_prefix(&head)?.split_whitespace().next()?.parse().ok()?)))
 }
@@ -661,6 +774,8 @@ pub struct Around<'a> {
     pub runner: &'a Runner,
     pub points: &'a crate::checkpoint::Points,
     pub project: &'a crate::settings::Project,
+    pub plan: &'a crate::plan::Plan,
+    pub snaps: &'a crate::snaps::Snaps,
     /// Se sabe cómo ejecutarlo.
     pub can_run: bool,
     /// El agente está ocupado.
@@ -761,6 +876,12 @@ pub fn card(turn: &Turn, a: &Around, ui: &mut egui::Ui, t: &Theme, s: f32) -> Op
         if turn.busy() {
             return;
         }
+        if crate::snaps::turn_part(a.snaps, ui, t, s) {
+            act = Some(TurnAct::Snaps);
+        }
+        if let Some(p) = crate::plan::turn_part(a.plan, ui, t, s) {
+            act = Some(TurnAct::Plan(p));
+        }
         // La primera vez en este proyecto: si se quiere siempre.
         let ask = a.project.check.is_none() && turn.cmd.is_some() && turn.state == State::Unchecked;
         if ask {
@@ -814,6 +935,15 @@ pub fn card(turn: &Turn, a: &Around, ui: &mut egui::Ui, t: &Theme, s: f32) -> Op
             }
             if !ask && turn.cmd.is_some() && turn.state != State::Passed && btn(ui, "Comprobar", turn.state == State::Unchecked) {
                 act = Some(TurnAct::Check);
+            }
+            if !a.busy && a.plan.there() && turn.state != State::Failed {
+                if a.plan.goals.is_empty() {
+                    if btn(ui, "Que le ponga objetivos", false) {
+                        act = Some(TurnAct::Plan(crate::plan::PlanAct::Ask));
+                    }
+                } else if a.plan.next().is_some() && btn(ui, "Seguir con el siguiente", false) {
+                    act = Some(TurnAct::Plan(crate::plan::PlanAct::Next));
+                }
             }
             if turn.summary.is_none() && turn.job.is_none() && btn(ui, "Explícamelo", false) {
                 act = Some(TurnAct::Explain);
@@ -901,6 +1031,56 @@ mod tests {
         app.turn_begin();
         app.turn_ended();
         until(&mut app, &ctx, |a| a.turn.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Tras la comprobación, los objetivos del plan: los que pasan quedan
+    /// marcados (también en la rama), los que marcó el agente no valen y uno
+    /// que deja de pasar es un fallo.
+    #[cfg(unix)]
+    #[test]
+    fn marca_los_objetivos_al_acabar() {
+        let (mut app, ctx, d) = app("plan");
+        let git = |a: &[&str]| crate::git::git(&d, a).unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "x@x"], &["config", "user.name", "x"]] {
+            git(a);
+        }
+        app.git.repo = Some(d.clone());
+        app.settings.projects.insert(d.to_string_lossy().into_owned(), crate::settings::Project { check: Some(true), check_cmd: "echo 'test mod::tres ... ok'".into(), commits: true, ..Default::default() });
+        std::fs::create_dir_all(d.join(".cid")).unwrap();
+        let plan = d.join(crate::plan::FILE);
+        std::fs::write(&plan, "- [ ] Uno · prueba: `test -f uno`\n- [ ] Dos · prueba: `test -f dos`\n- [ ] Tres · prueba: `tres`\n").unwrap();
+        let start = |app: &mut App, text: &str| {
+            app.agent.msgs.push(Msg { role: Role::User, text: text.into(), streaming: false });
+            app.checkpoint_take(&ctx);
+            let t = Instant::now();
+            while !app.points.list.iter().any(|p| p.turn == app.agent.msgs.len() - 1 && p.photo.is_some()) {
+                assert!(t.elapsed() < Duration::from_secs(30), "no hay foto");
+                app.checkpoint_tick();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            app.turn_begin();
+        };
+        start(&mut app, "haz el uno");
+        std::fs::write(d.join("uno"), "").unwrap();
+        std::fs::write(&plan, std::fs::read_to_string(&plan).unwrap().replace("[ ] Dos", "[x] Dos")).unwrap();
+        app.turn_ended();
+        until(&mut app, &ctx, |a| a.turn.as_ref().is_some_and(|t| t.saved.is_some()));
+        assert_eq!(app.turn.as_ref().unwrap().state, State::Passed);
+        let want = "- [x] Uno · prueba: `test -f uno`\n- [ ] Dos · prueba: `test -f dos`\n- [x] Tres · prueba: `tres`\n";
+        assert_eq!(std::fs::read_to_string(&plan).unwrap(), want);
+        assert_eq!((app.plan.told.new.join(","), app.plan.told.fake.join(",")), ("Uno,Tres".into(), "Dos".into()));
+        assert_eq!(git(&["show", "cid/main:.cid/plan.md"]), want);
+        // El siguiente turno lo rompe: es un fallo (y aquí no hay agente que lo arregle).
+        app.turn_close();
+        start(&mut app, "haz el dos");
+        std::fs::remove_file(d.join("uno")).unwrap();
+        std::fs::write(d.join("dos"), "").unwrap();
+        app.turn_ended();
+        until(&mut app, &ctx, |a| a.turn.as_ref().is_some_and(|t| t.state == State::Failed));
+        let t = app.turn.as_ref().unwrap();
+        assert!(t.out[0].contains("ya no: Uno") && t.tries == 1, "{:?}", t.out);
+        assert_eq!(std::fs::read_to_string(&plan).unwrap(), want.replace("[x] Uno", "[ ] Uno").replace("[ ] Dos", "[x] Dos"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

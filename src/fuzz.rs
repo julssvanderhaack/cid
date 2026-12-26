@@ -95,13 +95,15 @@ pub fn doc(r: &mut Rng, syn: &crate::syntax::Syntaxes) -> Doc {
     d
 }
 
+/// Cuántas semillas se prueban (`CID_FUZZ=3000 cargo test` para insistir).
+#[cfg(test)]
+pub fn rounds() -> u64 {
+    std::env::var("CID_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(300)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rounds() -> u64 {
-        std::env::var("CID_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(300)
-    }
 
     /// Cambios al azar y luego deshacerlo todo: el texto del principio;
     /// rehacerlo todo: el del final.
@@ -149,6 +151,82 @@ mod tests {
                 b.check();
             }
             assert_eq!(b.text(), end, "semilla {seed}: rehacerlo todo");
+        }
+    }
+
+    /// Paso a paso: deshacer y rehacer un paso devuelven el mismo texto con su
+    /// mismo número, un número es siempre el mismo texto, lo que dice estar
+    /// guardado lo está, y el cursor queda donde estaba el cambio.
+    #[test]
+    fn cada_paso_de_deshacer_y_rehacer() {
+        // Lo que cambia de un texto a otro: el trozo del segundo.
+        fn changed(a: &str, b: &str) -> (usize, usize) {
+            let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+            let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let room = a.len().min(b.len()) - pre;
+            (pre, b.len() - a.iter().rev().zip(b.iter().rev()).take(room).take_while(|(x, y)| x == y).count())
+        }
+        for seed in 0..rounds() {
+            let mut r = Rng::new(seed);
+            // Sin repetir ninguna letra se sabe dónde está cada cambio; en la
+            // mitad, además, con saltos de línea (y ahí no se mira el sitio).
+            let lines = seed % 2 == 1;
+            let mut code = 0x4E00;
+            let mut letters = |r: &mut Rng, n: usize| -> String {
+                let mut s = String::new();
+                for _ in 0..1 + r.below(n) {
+                    code += 1;
+                    s.push(if lines && r.chance(20) { '\n' } else { char::from_u32(code).unwrap() });
+                }
+                s
+            };
+            let mut d = Doc::from_text(1, &letters(&mut r, 30), None, "t.txt".into(), syntaxes());
+            let mut texts = std::collections::HashMap::from([(d.buf.state(), d.buf.text())]);
+            let mut saved = d.buf.text();
+            for step in 0..r.below(80) {
+                let n = d.buf.len_chars();
+                match r.below(14) {
+                    0..=3 => d.type_text(&letters(&mut r, 1)),
+                    4 => d.backspace(r.chance(30)),
+                    5 => d.delete_forward(r.chance(30)),
+                    6 => d.insert_text(&letters(&mut r, 6)),
+                    7 => d.set_caret(r.below(n + 1), r.chance(60)),
+                    8 => d.add_cursor_at(r.below(n + 1)),
+                    9 if d.multi() => d.each(|d| d.type_text(&letters(&mut r, 1))),
+                    10 => d.undo(),
+                    11 => d.redo(),
+                    12 => {
+                        d.buf.mark_saved();
+                        d.buf.break_group();
+                        saved = d.buf.text();
+                    }
+                    _ => d.delete_selected(),
+                }
+                sane(&d);
+                let who = format!("semilla {seed}, paso {step}");
+                let now = d.buf.text();
+                let same = texts.entry(d.buf.state()).or_insert_with(|| now.clone());
+                assert_eq!(*same, now, "{who}: el número {} era otro texto", d.buf.state());
+                assert!(d.buf.dirty() || now == saved, "{who}: dice que está guardado y no lo está");
+                if !d.buf.can_undo() || !r.chance(40) {
+                    continue;
+                }
+                // Un paso atrás y otro adelante, cada uno con su cursor.
+                let state = d.buf.state();
+                d.undo();
+                sane(&d);
+                let back = d.buf.text();
+                assert_eq!(texts.get(&d.buf.state()), Some(&back), "{who}: deshacer lleva a un texto que no se ha visto");
+                let (undone, repeated) = (d.caret, d.multi() || lines);
+                d.redo();
+                sane(&d);
+                assert_eq!((d.buf.state(), d.buf.text()), (state, now.clone()), "{who}: deshacer y rehacer");
+                if back != now && !repeated {
+                    let near = |at: usize, (a, b): (usize, usize)| (a..=b).contains(&at);
+                    assert!(near(undone, changed(&now, &back)), "{who}: al deshacer, el cursor en {undone}: {now:?} → {back:?}");
+                    assert!(near(d.caret, changed(&back, &now)), "{who}: al rehacer, el cursor en {}: {back:?} → {now:?}", d.caret);
+                }
+            }
         }
     }
 
@@ -347,6 +425,61 @@ mod tests {
             while d.buf.undo().is_some() {}
             assert_eq!(d.buf.text(), start, "semilla {seed}: deshacer");
         }
+    }
+
+    /// Abrir, escribir y guardar una y otra vez, con cualquier codificación y a
+    /// veces con el disco lleno: «guardado» es que en el disco está lo que se
+    /// ve; si falla, sigue sin guardar y allí está lo de antes.
+    #[test]
+    fn abrir_escribir_y_guardar() {
+        use crate::textio::Shape;
+        let f = std::env::temp_dir().join(format!("cid-guardar-{}.txt", std::process::id()));
+        for seed in 0..rounds() {
+            let mut r = Rng::new(seed);
+            // (con un salto y una letra que no es ASCII se sabe cómo está escrito)
+            let mut disk = "año\n".to_string();
+            std::fs::write(&f, &disk).unwrap();
+            let mut d = Doc::open(1, &f, syntaxes()).unwrap();
+            for step in 0..r.below(30) {
+                let who = format!("semilla {seed}, paso {step}");
+                let end = d.buf.len_chars();
+                match r.below(8) {
+                    0..=2 => d.insert_text(&text(&mut r, 4)),
+                    3 => {
+                        d.set_caret(end, false);
+                        d.backspace(false);
+                    }
+                    4 => d.undo(),
+                    5 => {
+                        let kind = r.below(5);
+                        d.set_shape(Shape { crlf: r.chance(50), bom: kind == 1, latin1: kind == 2, utf16: [0, 0, 0, 1, 2][kind], cr_only: false });
+                    }
+                    _ => {
+                        let full = r.chance(25);
+                        crate::fsutil::WRITES_LEFT.set(if full { 0 } else { usize::MAX });
+                        let res = d.save_to(&f);
+                        crate::fsutil::WRITES_LEFT.set(usize::MAX);
+                        assert_eq!(res.is_err(), full, "{who}");
+                        if full {
+                            assert!(d.buf.dirty() || disk == d.buf.text(), "{who}: dice que está guardado y ha fallado");
+                        } else {
+                            assert!(!d.buf.dirty(), "{who}");
+                            disk = d.buf.text();
+                        }
+                        let back = Doc::open(2, &f, syntaxes()).unwrap();
+                        assert_eq!(back.buf.text(), disk, "{who}: en el disco, con {:?}", d.shape());
+                        if !full && disk.contains('\n') && disk.contains('ñ') {
+                            assert_eq!(back.shape(), d.shape(), "{who}");
+                        }
+                        if r.chance(20) {
+                            d = back;
+                        }
+                    }
+                }
+                sane(&d);
+            }
+        }
+        let _ = std::fs::remove_file(&f);
     }
 
     /// Lo que lee texto de fuera (Markdown, HTML, CSV, emmet, colores,

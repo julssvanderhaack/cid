@@ -1160,7 +1160,7 @@ impl App {
                     ui.painter().text(pos2(lx, ly), Align2::LEFT_CENTER, tr(label), ui_font(s), color);
                     ui.painter().hline(lx..=lx + w, ly + s * 0.65, Stroke::new(1.0, color));
                     if resp.clicked() {
-                        let _ = crate::sys::open_url(&url);
+                        let _ = crate::sys::open_url(url);
                     }
                     resp.on_hover_text(url);
                     lx += w + 30.0;
@@ -1248,12 +1248,12 @@ impl App {
                         match hit {
                             Some((sc, h)) => scored.push((sc, i, h)),
                             // Si no casa el nombre, la ruta (y vale menos).
-                            None if !rest.is_empty() && !symbols => {
-                                if crate::palette::fuzzy(n, &format!("{rest}/{name}")).is_some() {
+                            None => {
+                                let by_path = !rest.is_empty() && !symbols && crate::palette::fuzzy(n, &format!("{rest}/{name}")).is_some();
+                                if by_path {
                                     scored.push((-1000, i, vec![]));
                                 }
                             }
-                            None => {}
                         }
                     }
                     if !needle.is_empty() {
@@ -1508,6 +1508,8 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Agente", "GitHub Copilot"),
     (2, "Agente", "OpenCode"),
     (2, "Agente", "Codex"),
+    (2, "Agente", "Gemini"),
+    (2, "Agente", "Antigravity"),
     (2, "Modelo", "Modelo"),
     (2, "Permisos del agente", "Permisos del agente"),
     (2, "Contexto", "Contexto"),
@@ -1528,14 +1530,18 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (2, "Puntos de control", "Puntos de control"),
     (2, "Puntos de control", "Guardar cómo estaba todo el proyecto en cada mensaje (con git, sin tocar la rama)"),
     (2, "Herramientas del editor", "Herramientas del editor"),
-    (2, "Herramientas del editor", "Que el agente use lo que sabe Cid: errores, usos, renombrar y pruebas"),
+    (2, "Herramientas del editor", "Que el agente use lo que sabe Cid: errores, usos, renombrar, pruebas y depurar"),
+    (2, "Herramientas del editor", "Y que use el programa que está haciendo: pulsar y escribir en él (pide permiso)"),
     (2, "Resumen del turno", "Resumen del turno"),
     (2, "Resumen del turno", "Al acabar el agente, una tarjeta con lo que ha cambiado, para comprobarlo y probarlo"),
+    (2, "El plan del proyecto", "El plan del proyecto"),
+    (2, "El plan del proyecto", "Guardar el plan que apruebes en .cid/plan.md y marcar cada objetivo cuando pase su prueba"),
     (2, "Memoria del proyecto", "Memoria del proyecto"),
     (2, "Memoria del proyecto", "Cuando le corriges algo, ofrecer apuntarlo en CLAUDE.md o AGENTS.md"),
     (2, "Este proyecto", "Este proyecto"),
     (2, "Este proyecto", "Comprobar solo cada turno y, si falla, devolvérselo (3 veces como mucho)"),
     (2, "Este proyecto", "Guardar cada turno que pase en una rama aparte (cid/…), sin tocar la tuya"),
+    (2, "Este proyecto", "Al acabar cada turno, ejecutarlo sin que se vea y enseñar el antes y el después"),
     (2, "Este proyecto", "Cómo se comprueba"),
     (2, "Este proyecto", "Cómo se ejecuta"),
     (2, "Sugerencias al escribir", "Sugerencias al escribir"),

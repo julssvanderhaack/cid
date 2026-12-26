@@ -243,6 +243,9 @@ impl App {
                     pv.find_ignore_case = ignore_case;
                     let before = pv.zoom();
                     crate::preview::repeat_steps(steps, |d| pv.step_zoom(d));
+                    if !modal {
+                        self.momentum_skip.push(rect);
+                    }
                     (side_used, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
                     if pv.zoom() != before {
@@ -261,6 +264,9 @@ impl App {
                     clicked = img.ui(ui, rect, lk, !modal, 1.0);
                     vmenu = img.context.take();
                 } else if let Some(pdf) = doc.pdf.as_mut() {
+                    if !modal {
+                        self.momentum_skip.push(rect);
+                    }
                     clicked = pdf.ui(ui, rect, lk, !modal, false);
                     vmenu = pdf.context.take();
                 } else if let Some(pv) = doc.preview.as_mut() {
@@ -268,6 +274,9 @@ impl App {
                     let buf = &doc.buf;
                     let before = pv.zoom();
                     crate::preview::repeat_steps(steps, |d| pv.step_zoom(d));
+                    if !modal {
+                        self.momentum_skip.push(rect);
+                    }
                     (clicked, link) = pv.ui(ui, rect, buf.version(), || buf.text(), &base, lk, !modal, false);
                     vmenu = pv.context.take();
                     if pv.zoom() != before {

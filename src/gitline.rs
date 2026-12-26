@@ -4,10 +4,10 @@
 
 use crate::app::App;
 use crate::i18n::tr;
+use crate::job::{self, Job};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -95,8 +95,10 @@ pub fn conflicts(text: &str) -> Vec<Conflict> {
 /// El estado de las peticiones a git que van en otros hilos.
 #[derive(Default)]
 pub struct GitLine {
-    base_rx: Vec<(u64, Receiver<Option<String>>)>,
-    blame_rx: Option<Receiver<((u64, usize, u64), String)>>,
+    /// Lo del último commit de cada documento (por su número).
+    bases: Vec<Job<Option<String>, u64>>,
+    /// El autor de una línea: (documento, línea, versión).
+    blaming: Option<Job<Option<String>, (u64, usize, u64)>>,
     /// Para qué (documento, línea, versión) es `blame`, y su texto.
     pub blame_key: (u64, usize, u64),
     pub blame: Option<(usize, String)>,
@@ -159,16 +161,8 @@ impl App {
     /// Pone al día las marcas de git y el autor de la línea del documento activo.
     pub fn gitline_tick(&mut self, ctx: &egui::Context) {
         // Las versiones de HEAD que han llegado.
-        let mut got = Vec::new();
-        self.gitline.base_rx.retain(|(id, rx)| match rx.try_recv() {
-            Ok(b) => {
-                got.push((*id, b));
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
-        });
-        for (id, base) in got {
+        for (id, base) in job::drain(&mut self.gitline.bases) {
+            let Ok(base) = base else { continue };
             if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
                 d.git.base = base.map(|b| b.replace("\r\n", "\n"));
                 d.git.key = None;
@@ -192,15 +186,12 @@ impl App {
         // Pedir la versión de HEAD (y otra vez cada 10 s, por si hubo un commit).
         if on && doc.git.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             doc.git.asked = Some(Instant::now());
-            let (tx, rx) = channel();
             let rel: PathBuf = path.strip_prefix(&repo).unwrap_or(&path).to_path_buf();
             let root = repo.clone();
-            std::thread::spawn(move || {
+            self.gitline.bases.push(Job::keyed("git: versión de HEAD", doc.id, ctx, move |_| {
                 let spec = format!("HEAD:{}", rel.to_string_lossy().replace('\\', "/"));
-                let _ = tx.send(crate::git::git(&root, &["show", &spec]).ok());
-            });
-            self.gitline.base_rx.push((doc.id, rx));
-            ctx.request_repaint_after(Duration::from_millis(200));
+                crate::git::git(&root, &["show", &spec]).ok()
+            }));
         }
         // Las marcas y los conflictos, cuando cambia el texto.
         let ver = doc.buf.version();
@@ -218,13 +209,9 @@ impl App {
             self.gitline.blame = None;
             return;
         }
-        if let Some(rx) = &self.gitline.blame_rx {
-            if let Ok((key, text)) = rx.try_recv() {
-                self.gitline.blame_rx = None;
-                if key == self.gitline.blame_key {
-                    self.gitline.blame = Some((key.1, text));
-                }
-            }
+        let asked = self.gitline.blame_key;
+        if let Some(Ok(Some(text))) = job::take_for(&mut self.gitline.blaming, &asked) {
+            self.gitline.blame = Some((asked.1, text));
         }
         let line = doc.buf.line_of(doc.caret.min(doc.buf.len_chars()));
         let key = (doc.id, line, ver);
@@ -245,14 +232,7 @@ impl App {
         }
         self.gitline.blame_key = key;
         let text = doc.buf.text();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            if let Some(b) = blame_line(&repo, &path, line, text) {
-                let _ = tx.send((key, b));
-            }
-        });
-        self.gitline.blame_rx = Some(rx);
-        ctx.request_repaint_after(Duration::from_millis(300));
+        self.gitline.blaming = Some(Job::keyed("git: autor de la línea", key, ctx, move |_| blame_line(&repo, &path, line, text)));
     }
 
     /// Deja la parte de un conflicto que se elija: 0 la mía, 1 la suya, 2 ambas, 3 compararlas.

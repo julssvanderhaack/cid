@@ -1,0 +1,5 @@
+# El formato del código (`cargo fmt`). Los ficheros que aún no lo siguen están
+# en `pruebas/sin-formato.txt`; esa lista solo puede menguar (la mira
+# `pruebas/revisar.sh`, también en el CI).
+max_width = 160
+use_small_heuristics = "Max"

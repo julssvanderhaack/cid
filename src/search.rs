@@ -19,7 +19,15 @@ fn lower(c: char) -> char {
 /// letra a letra por los trozos de la cuerda, sin copiar ninguna línea.
 pub fn find_all(buf: &Buffer, query: &str, ignore_case: bool) -> Vec<Match> {
     let mut out = Vec::new();
-    let fold = |c: char| if !ignore_case { c } else if c.is_ascii() { c.to_ascii_lowercase() } else { lower(c) };
+    let fold = |c: char| {
+        if !ignore_case {
+            c
+        } else if c.is_ascii() {
+            c.to_ascii_lowercase()
+        } else {
+            lower(c)
+        }
+    };
     let q: Vec<char> = query.chars().map(fold).collect();
     let Some(&q0) = q.first() else { return out };
     // Cuánto de lo buscado vale todavía cuando la letra `i` no coincide (KMP).

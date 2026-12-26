@@ -8,7 +8,7 @@ use crate::app::{Action, App};
 use crate::i18n::tr;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -17,7 +17,7 @@ pub struct Spell {
     /// (documento, versión) de lo que hay en `bad`.
     key: Option<(u64, u64)>,
     changed_at: Option<(u64, u64, Instant)>,
-    rx: Option<Receiver<Result<HashSet<String>, String>>>,
+    job: Option<Job<Result<HashSet<String>, String>>>,
     pub error: Option<String>,
     told: bool,
 }
@@ -208,28 +208,25 @@ impl App {
     }
 
     pub fn spell_tick(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.spell.rx {
-            if let Ok(r) = rx.try_recv() {
-                self.spell.rx = None;
-                match r {
-                    Ok(set) => {
-                        self.spell.bad = set;
-                        self.spell.error = None;
-                    }
-                    Err(e) => {
-                        self.spell.bad.clear();
-                        if !self.spell.told {
-                            self.spell.told = true;
-                            self.say(format!("{}: {e}", tr("Corrector")), true);
-                        }
-                        self.spell.error = Some(e);
-                    }
-                }
+        match job::take_result(&mut self.spell.job) {
+            Some(Ok(set)) => {
+                self.spell.bad = set;
+                self.spell.error = None;
                 ctx.request_repaint();
             }
+            Some(Err(e)) => {
+                self.spell.bad.clear();
+                if !self.spell.told {
+                    self.spell.told = true;
+                    self.say(format!("{}: {e}", tr("Corrector")), true);
+                }
+                self.spell.error = Some(e);
+                ctx.request_repaint();
+            }
+            None => {}
         }
         let scope = self.spell_scope();
-        if scope == Scope::Nothing || self.spell.rx.is_some() {
+        if scope == Scope::Nothing || self.spell.job.is_some() {
             return;
         }
         let Some(key) = self.doc().filter(|d| !d.big()).map(|d| (d.id, d.buf.version())) else { return };
@@ -259,14 +256,7 @@ impl App {
             }
         }
         let lang = self.settings.spell_lang.clone();
-        let (tx, rx) = channel();
-        let c2 = ctx.clone();
-        std::thread::spawn(move || {
-            let r = misspelled(&lang, uniq);
-            let _ = tx.send(r);
-            c2.request_repaint();
-        });
-        self.spell.rx = Some(rx);
+        self.spell.job = Some(Job::start("corrector", ctx, move |_| misspelled(&lang, uniq)));
     }
 
     /// Lo del corrector para el menú del clic derecho, si el cursor está en una palabra mal escrita.

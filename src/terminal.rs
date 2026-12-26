@@ -90,7 +90,10 @@ impl TermPane {
         // de un programa (ssh…), tal cual la orden que se le da a `cmd`.
         #[cfg(windows)]
         let escape = command.as_ref().is_some_and(|(p, _)| !p.eq_ignore_ascii_case("cmd"));
-        #[allow(unused_mut)]
+        #[cfg(not(windows))]
+        let command = crate::apart::shell(command);
+        // (en Windows tiene un campo más: el de aquí abajo)
+        #[allow(unused_mut, clippy::needless_update)]
         let mut options = tty::Options {
             shell: command.map(|(p, a)| tty::Shell::new(p, a)),
             working_directory: Some(cwd.to_path_buf()),
@@ -121,12 +124,13 @@ impl TermPane {
         self.term.lock().selection_to_string().filter(|s| !s.trim().is_empty())
     }
 
-    /// Las últimas `n` líneas, contando las que ya se han ido por arriba.
+    /// Las últimas `n` líneas, contando las que ya se han ido por arriba. De
+    /// un programa a pantalla completa, lo que se ve.
     pub fn recent(&self, n: usize) -> Vec<String> {
         use alacritty_terminal::grid::Dimensions;
         let term = self.term.lock();
         let g = term.grid();
-        let last = g.cursor.point.line.0;
+        let last = if term.mode().contains(TermMode::ALT_SCREEN) { g.screen_lines() as i32 - 1 } else { g.cursor.point.line.0 };
         let first = (last + 1 - n as i32).max(-(g.history_size() as i32));
         (first..=last)
             .map(|l| {
@@ -137,10 +141,44 @@ impl TermPane {
             .collect()
     }
 
+    /// Si las flechas se mandan «de aplicación» (lo pide el programa).
+    pub fn app_cursor(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// La pantalla de un programa que la usa entera (un menú, un juego…), con
+    /// lo resaltado entre ⟦ ⟧: en el texto pelado no se sabría qué opción está
+    /// elegida. `None` si el programa solo va escribiendo líneas.
+    pub fn screen(&self) -> Option<Vec<String>> {
+        use alacritty_terminal::grid::Dimensions;
+        let term = self.term.lock();
+        if !term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let g = term.grid();
+        let rows: Vec<Vec<(char, AColor)>> = (0..g.screen_lines())
+            .map(|l| {
+                let cell = |c: usize| {
+                    let c = &g[Line(l as i32)][Column(c)];
+                    let wide = c.flags.contains(Flags::WIDE_CHAR_SPACER);
+                    (if wide { '\u{200b}' } else { c.c }, if c.flags.contains(Flags::INVERSE) { c.fg } else { c.bg })
+                };
+                (0..g.columns()).map(cell).collect()
+            })
+            .collect();
+        Some(marked(&rows))
+    }
+
     pub fn write(&self, bytes: Vec<u8>) {
         if !bytes.is_empty() {
             let _ = self.sender.send(Msg::Input(bytes.into()));
         }
+    }
+
+    /// Lo que hay que atender aunque no se esté viendo: hay programas que le
+    /// preguntan cosas a la terminal y se quedan esperando.
+    pub fn tick(&mut self) {
+        self.pump();
     }
 
     fn pump(&mut self) {
@@ -486,6 +524,37 @@ impl Drop for TermPane {
     }
 }
 
+/// Las filas como texto, con los trozos de fondo distinto entre ⟦ ⟧. Los fondos
+/// que ocupan mucho no destacan nada: son el de la pantalla o el de un cuadro.
+fn marked(rows: &[Vec<(char, AColor)>]) -> Vec<String> {
+    let mut count: Vec<(AColor, usize)> = vec![];
+    for (_, bg) in rows.iter().flatten() {
+        match count.iter_mut().find(|c| c.0 == *bg) {
+            Some(c) => c.1 += 1,
+            None => count.push((*bg, 1)),
+        }
+    }
+    let all: usize = count.iter().map(|c| c.1).sum();
+    let plain = |bg: AColor| count.iter().any(|c| c.0 == bg && c.1 * 100 >= all * 15);
+    let line = |row: &Vec<(char, AColor)>| {
+        let mut out = String::new();
+        for run in row.chunk_by(|a, b| a.1 == b.1) {
+            let text: String = run.iter().map(|c| if c.0 == '\0' { ' ' } else { c.0 }).filter(|c| *c != '\u{200b}').collect();
+            if plain(run[0].1) || text.trim().is_empty() {
+                out.push_str(&text);
+            } else {
+                out.push_str(&format!("⟦{text}⟧"));
+            }
+        }
+        out.trim_end().to_string()
+    };
+    let mut v: Vec<String> = rows.iter().map(line).collect();
+    while v.last().is_some_and(String::is_empty) {
+        v.pop();
+    }
+    v
+}
+
 /// Los 256 colores de xterm: los 16 del tema, el cubo de 6×6×6 y los grises.
 fn indexed(i: u8, t: &Theme) -> Color32 {
     match i {
@@ -517,7 +586,7 @@ fn paste_bytes(out: &mut Vec<u8>, text: &str, bracketed: bool) {
 }
 
 /// Lo que una tecla manda a la terminal (lo imprimible llega como texto).
-fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+pub fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
     let csi = |c: char| -> Vec<u8> {
         let modn = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.ctrl as u8;
         if modn > 1 {
@@ -604,6 +673,17 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec<u8>> 
         }
         _ => return None,
     })
+}
+
+#[test]
+fn lo_resaltado_se_ve_en_el_texto() {
+    let c = |i: u8| AColor::Indexed(i);
+    let row = |t: &str, bg: &dyn Fn(usize) -> AColor| -> Vec<(char, AColor)> { format!("{t:<20}").chars().enumerate().map(|(i, l)| (l, bg(i))).collect() };
+    // Un cuadro gris sobre azul, con una opción en rojo.
+    let grey = |i: usize| if (2..18).contains(&i) { c(7) } else { c(4) };
+    let sel = |i: usize| if (4..10).contains(&i) { c(1) } else { grey(i) };
+    let rows = [row("", &|_| c(4)), row("    Abrir", &grey), row("    Salir", &sel), row("    Nada", &grey), row("", &|_| c(4))];
+    assert_eq!(marked(&rows), ["", "    Abrir", "    ⟦Salir ⟧", "    Nada"]);
 }
 
 #[test]

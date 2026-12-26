@@ -299,10 +299,11 @@ impl Buffer {
     pub fn can_redo(&self) -> bool {
         self.done < self.edits.len()
     }
-    /// El mismo número: el mismo texto.
+    /// El mismo número: el mismo texto. Es el del último cambio aplicado, no el
+    /// de su paso de deshacer: a un paso abierto se le siguen añadiendo letras.
     pub fn state(&self) -> u64 {
         if self.done > 0 {
-            self.edits[self.done - 1].group
+            self.edits[self.done - 1].seq
         } else {
             0
         }

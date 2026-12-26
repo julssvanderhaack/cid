@@ -919,16 +919,16 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             }
         };
         if let Some((scope, bad)) = cx.spell {
-            for (a, b, w) in crate::spell::words(&text, scope) {
+            for (a, b, w) in crate::spell::words(text, scope) {
                 if bad.contains(&w) {
-                    under(disp_col(&text, a), disp_col(&text, b), mix(t.red, t.fg, 0.25));
+                    under(disp_col(text, a), disp_col(text, b), mix(t.red, t.fg, 0.25));
                 }
             }
         }
         // Los caracteres invisibles o engañosos, en un recuadro.
         if cx.unicode {
-            for (i, c, why) in crate::unimark::marks(&text) {
-                let d = disp_col(&text, i);
+            for (i, c, why) in crate::unimark::marks(text) {
+                let d = disp_col(text, i);
                 let k = sub_row(d, rows);
                 let shift = pc.row_x(k);
                 let mut xa = ox + pc.x(d) - shift;
@@ -954,15 +954,15 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         let mut worst = 0u8;
         for d in cx.diags.iter().filter(|d| d.line <= line && line <= d.end_line) {
             let n = text.chars().count();
-            let a = if d.line == line { crate::code::col_chars(&text, d.col16) } else { 0 };
-            let b = if d.end_line == line { crate::code::col_chars(&text, d.end_col16) } else { n };
+            let a = if d.line == line { crate::code::col_chars(text, d.col16) } else { 0 };
+            let b = if d.end_line == line { crate::code::col_chars(text, d.end_col16) } else { n };
             let color = match d.severity {
                 1 => t.red,
                 2 => t.warn,
                 _ => t.blue,
             };
             if !pc.long {
-                under(disp_col(&text, a), disp_col(&text, b.max(a + 1)).max(disp_col(&text, a) + 1), color);
+                under(disp_col(text, a), disp_col(text, b.max(a + 1)).max(disp_col(text, a) + 1), color);
             }
             if worst == 0 || d.severity < worst {
                 worst = d.severity;
@@ -972,14 +972,14 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         for (c, a) in &cursors {
             let (a, b) = (*c.min(a), *c.max(a));
             if a != b && a <= le && b >= ls {
-                fill(disp_col(&text, a.max(ls) - ls), disp_col(&text, b.min(le) - ls), b > le && pc.ends, 0.0, sel_bg);
+                fill(disp_col(text, a.max(ls) - ls), disp_col(text, b.min(le) - ls), b > le && pc.ends, 0.0, sel_bg);
             }
         }
         // El paréntesis pareja del que está junto al cursor.
         if let Some((a, b)) = pair {
             for p in [a, b] {
                 if p >= ls && p < le {
-                    let d = disp_col(&text, p - ls);
+                    let d = disp_col(text, p - ls);
                     fill(d, d + 1, false, 1.0, alpha(t.accent, 0.30));
                 }
             }
@@ -1000,7 +1000,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             if cx.current == Some(mi) {
                 current = Some(m);
             } else {
-                fill(disp_col(&text, m.start), disp_col(&text, m.end), false, 1.0, match_bg);
+                fill(disp_col(text, m.start), disp_col(text, m.end), false, 1.0, match_bg);
             }
             mi += 1;
         }
@@ -1034,7 +1034,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         }
         // El resultado actual, encima: en el color de aviso y con su texto oscuro para que se lea.
         if let Some(m) = current {
-            let (da, db) = (disp_col(&text, m.start), disp_col(&text, m.end));
+            let (da, db) = (disp_col(text, m.start), disp_col(text, m.end));
             let (ka, kb) = (sub_row(da, rows), sub_row(db.saturating_sub(1), rows));
             if ka == kb {
                 fill(da, db, false, 1.0, cur_bg);
@@ -1048,7 +1048,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         }
 
         // Tras el texto: el «⋯» de lo plegado y las muestras de color.
-        let end_d = disp_col(&text, n_chars);
+        let end_d = disp_col(text, n_chars);
         let ek = sub_row(end_d, rows);
         let mut ex = ox + pc.x(end_d) - pc.row_x(ek) + cw;
         let ey = y + ek as f32 * lh;
@@ -1075,7 +1075,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             }
         }
         if cx.colors && !pc.long && text.len() < 2000 && text.contains(['#', 'r', 'R']) {
-            for (a, b, c) in crate::decor::find_colors(&text) {
+            for (a, b, c) in crate::decor::find_colors(text) {
                 let sz = (lh * 0.62).round();
                 let r = Rect::from_min_size(pos2(ex, ey + (lh - sz) * 0.5), vec2(sz, sz));
                 painter.rect_filled(r, 3.0, c);
@@ -1147,7 +1147,7 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             if *c < ls || *c > le || (*c == le && !pc.ends) {
                 continue;
             }
-            let dcol = disp_col(&text, c - ls);
+            let dcol = disp_col(text, c - ls);
             let k = sub_row(dcol, rows);
             let cx_ = ox + pc.x(dcol) - pc.row_x(k);
             let cy = y + k as f32 * lh;
@@ -1365,7 +1365,6 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
 
 /// El minimapa: cada línea como trazos de 2 px en el color de su sintaxis,
 /// con la parte que se ve resaltada. Pulsar o arrastrar desplaza.
-#[allow(clippy::too_many_arguments)]
 fn minimap(ui: &mut Ui, mini: Rect, doc: &mut Doc, cx: &EdCx, lh: f32, view_h: f32, total_rows: usize, id: egui::Id) {
     let t = cx.theme;
     let p = ui.painter_at(mini);

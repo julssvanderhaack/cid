@@ -126,7 +126,10 @@ mod tests {
         std::fs::write(d.join("ñ.txt"), "x\n").unwrap();
         let now = photo();
         let ch = changed(&d, &from, &now).unwrap();
-        assert_eq!(ch, vec![Changed { path: "a.txt".into(), plus: 1, minus: 0, gone: false }, Changed { path: "ñ.txt".into(), plus: 1, minus: 0, gone: false }]);
+        assert_eq!(
+            ch,
+            vec![Changed { path: "a.txt".into(), plus: 1, minus: 0, gone: false }, Changed { path: "ñ.txt".into(), plus: 1, minus: 0, gone: false }]
+        );
         let st = run(&["status", "--porcelain"]);
         assert!(save(&d, Some(&from), &now, "turno 1", "antes").unwrap().is_some());
         assert_eq!(run(&["log", "--format=%s", "cid/main"]), "turno 1\nantes\nbase");

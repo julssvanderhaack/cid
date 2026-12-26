@@ -48,12 +48,9 @@ pub struct Op {
     f: OpFn,
 }
 
-/// El cambio que se está haciendo en otro hilo.
-pub struct Job {
-    label: String,
-    rx: Receiver<Result<(PathBuf, String), String>>,
-    progress: Arc<Progress>,
-}
+/// El cambio que se está haciendo en otro hilo: cómo se llama y por dónde va,
+/// y al acabar el PDF nuevo y lo que se dice.
+pub type OpJob = Job<Result<(PathBuf, String), String>, (String, Arc<Progress>)>;
 
 /// Lo que se está dibujando con el ratón (en puntos de la página).
 #[derive(Clone, Debug)]
@@ -143,11 +140,12 @@ impl PdfView {
 
     pub fn busy(&self) -> Option<String> {
         self.job.as_ref().map(|j| {
-            let (d, t) = (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed));
+            let (label, progress) = &j.key;
+            let (d, t) = (progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed));
             if t > 1 {
-                format!("{} {d}/{t}", tr(&j.label))
+                format!("{} {d}/{t}", tr(label))
             } else {
-                tr(&j.label).into_owned()
+                tr(label).into_owned()
             }
         })
     }
@@ -190,11 +188,8 @@ impl PdfView {
     pub(super) fn switch_to(&mut self, p: PathBuf) {
         self.path = p;
         self.redraw();
-        let (ttx, trx) = channel();
-        self.ttx = ttx;
-        self.trx = trx;
         self.texts.clear();
-        self.text_pending.clear();
+        self.text_jobs.clear();
         self.no_text = false;
         self.sel = None;
         self.press = None;
@@ -202,7 +197,7 @@ impl PdfView {
         self.choice_open = None;
         self.annot_sel = None;
         self.sigs = None;
-        self.sig_rx = None;
+        self.sig_job = None;
         match crate::pdf::info_rot(&self.path, self.view_rot) {
             Ok((n, r)) => {
                 self.pages = n;
@@ -226,10 +221,9 @@ impl PdfView {
 
     /// Empieza el siguiente cambio de la cola y recoge el que ha acabado.
     pub(super) fn tick_jobs(&mut self, ctx: &egui::Context) {
-        if let Some(j) = &self.job {
-            match j.rx.try_recv() {
+        if let Some((_, r)) = job::take(&mut self.job) {
+            match r {
                 Ok(Ok((next, msg))) => {
-                    self.job = None;
                     self.versions.push(next.clone());
                     self.redo.clear();
                     self.switch_to(next);
@@ -242,20 +236,20 @@ impl PdfView {
                     }
                 }
                 Ok(Err(e)) => {
-                    self.job = None;
                     self.drawing = None;
                     self.ghosts.clear();
                     self.notice = Some((e, true));
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    return;
-                }
                 Err(_) => {
-                    self.job = None;
+                    self.drawing = None;
+                    self.ghosts.clear();
                     self.notice = Some((tr("No se pudo cambiar el PDF").into_owned(), true));
                 }
             }
+        } else if self.job.is_some() {
+            // Para que se vea por dónde va.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
         }
         // Mientras se lee lo de dentro (los campos), se espera: si no, lo
         // rellenado se perdería al cambiar.
@@ -270,23 +264,15 @@ impl PdfView {
         }
         let src = self.path.clone();
         let next = self.next_path();
-        let (tx, rx) = channel();
         let progress = Arc::new(Progress::default());
         let pr = progress.clone();
-        let c = ctx.clone();
         let f = op.f;
-        std::thread::spawn(move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut doc = crate::pdfops::load(&src, None)?;
-                let msg = f(&src, &mut doc, &pr)?;
-                crate::pdfops::write(&mut doc, &next)?;
-                Ok((next, msg))
-            }))
-            .unwrap_or_else(|_| Err(tr("No se pudo cambiar el PDF").into_owned()));
-            let _ = tx.send(res);
-            c.request_repaint();
-        });
-        self.job = Some(Job { label: op.label, rx, progress });
+        self.job = Some(Job::keyed("PDF: cambio", (op.label, progress), ctx, move |_| {
+            let mut doc = crate::pdfops::load(&src, None)?;
+            let msg = f(&src, &mut doc, &pr)?;
+            crate::pdfops::write(&mut doc, &next)?;
+            Ok((next, msg))
+        }));
     }
 
     /// Deshace el último cambio del PDF.
@@ -703,8 +689,8 @@ impl PdfView {
             let Some(pt) = self.texts.get(&pg) else { continue };
             let lo = if pg == a.0 { a.1 } else { 0 };
             let hi = if pg == b.0 { b.1 } else { usize::MAX };
-            for k in lo..pt.words.len().min(hi.saturating_add(1)) {
-                self.redactions.push((pg, pt.words[k].r.expand(0.5)));
+            for w in pt.words.iter().take(hi.saturating_add(1)).skip(lo) {
+                self.redactions.push((pg, w.r.expand(0.5)));
             }
         }
         self.sel = None;
@@ -862,23 +848,15 @@ impl PdfView {
 
     /// Comprueba las firmas del PDF (en otro hilo) si no se ha hecho ya.
     pub(super) fn want_sigs(&mut self, ctx: &egui::Context) {
-        if self.sigs.is_some() || self.sig_rx.is_some() {
+        if self.sigs.is_some() || self.sig_job.is_some() {
             return;
         }
-        let (tx, rx) = channel();
         let p = self.path.clone();
-        let c = ctx.clone();
-        std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(|| crate::pdfsign::verify(&p)).unwrap_or_else(|_| Err("no se pudo leer".into()));
-            let _ = tx.send(r);
-            c.request_repaint();
-        });
-        self.sig_rx = Some(rx);
+        self.sig_job = Some(Job::start("PDF: firmas", ctx, move |_| crate::pdfsign::verify(&p)));
     }
 
     pub(super) fn tick_sigs(&mut self) {
-        if let Some(Ok(r)) = self.sig_rx.as_ref().map(|rx| rx.try_recv()) {
-            self.sig_rx = None;
+        if let Some(r) = job::take_result(&mut self.sig_job) {
             self.sigs = Some(r.unwrap_or_default());
         }
     }

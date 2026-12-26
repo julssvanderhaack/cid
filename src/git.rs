@@ -11,7 +11,7 @@ use crate::theme::mix;
 use crate::widgets::{button, checkbox, draw_icon, elide, field, icon_button, mono, text_w, ui_bold, ui_font, Icon, Look};
 use egui::{pos2, vec2, Align2, Color32, Id, Key, Rect, Sense, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job};
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -110,10 +110,11 @@ pub struct GitState {
     history: bool,
     pub msg: String,
     amend: bool,
-    rx: Option<Receiver<Snapshot>>,
-    op: Option<(String, Receiver<Result<String, String>>)>,
+    look: Option<Job<Snapshot>>,
+    /// La orden en marcha; su clave es lo que se dice de ella («commit»…).
+    op: Option<Job<Result<String, String>, String>>,
     /// Lo que se va a enseñar en una pestaña (log, show, blame…), en marcha.
-    views: Vec<Receiver<(String, Result<String, String>)>>,
+    views: Vec<Job<Result<String, String>, String>>,
     refreshed: Option<Instant>,
     loaded: bool,
     scroll: [f32; 2],
@@ -138,7 +139,7 @@ impl Default for GitState {
             history: false,
             msg: String::new(),
             amend: false,
-            rx: None,
+            look: None,
             op: None,
             views: vec![],
             refreshed: None,
@@ -310,28 +311,20 @@ enum Row {
 
 impl App {
     pub fn git_refresh(&mut self) {
-        if self.git.rx.is_some() {
+        if self.git.look.is_some() {
             return;
         }
-        let (tx, rx) = channel();
-        self.git.rx = Some(rx);
         self.git.refreshed = Some(Instant::now());
-        let root = self.root.clone();
-        let file = self.git.log_file.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(snapshot(&root, file.as_deref()));
-            ctx.request_repaint();
-        });
+        let (root, file) = (self.root.clone(), self.git.log_file.clone());
+        self.git.look = Some(Job::start("git: estado", &self.ctx, move |_| snapshot(&root, file.as_deref())));
     }
 
     /// Cada cuadro: recoge lo que traen los hilos y refresca de vez en cuando.
     pub fn git_tick(&mut self) {
-        if let Some(rx) = &self.git.rx {
-            if let Ok(s) = rx.try_recv() {
-                let g = &mut self.git;
-                g.rx = None;
-                g.loaded = true;
+        if let Some((_, r)) = job::take(&mut self.git.look) {
+            let g = &mut self.git;
+            g.loaded = true;
+            if let Ok(s) = r {
                 if g.repo != s.repo {
                     g.open = None;
                 }
@@ -347,35 +340,16 @@ impl App {
             }
         }
         // Las vistas que ya han llegado, a su pestaña.
-        let mut ready = Vec::new();
-        self.git.views.retain(|rx| match rx.try_recv() {
-            Ok(r) => {
-                ready.push(r);
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
-        });
-        for (name, res) in ready {
-            match res {
+        for (name, res) in job::drain(&mut self.git.views) {
+            match job::flat(res) {
                 Ok(out) if out.trim().is_empty() => self.say(format!("{name}: {}", tr("sin salida")), false),
                 Ok(out) => self.open_scratch(&name, &out),
                 Err(e) if e.lines().count() > 1 => self.dialog = Some(Dialog::confirm(format!("{name}\n\n{e}"), vec![])),
                 Err(e) => self.say(e, true),
             }
         }
-        if !self.git.views.is_empty() {
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        let mut done = None;
-        if let Some((label, rx)) = &self.git.op {
-            if let Ok(res) = rx.try_recv() {
-                done = Some((label.clone(), res));
-            }
-        }
-        if let Some((label, res)) = done {
-            self.git.op = None;
-            match res {
+        if let Some((label, res)) = job::take(&mut self.git.op) {
+            match job::flat(res) {
                 Ok(out) => {
                     if label == "commit" {
                         self.git.msg.clear();
@@ -395,7 +369,7 @@ impl App {
                 }
             }
             self.git.open = None;
-            self.git.rx = None;
+            self.git.look = None;
             self.git_refresh();
             self.reload_changed();
             self.explorer.refresh();
@@ -441,10 +415,7 @@ impl App {
             self.say("Git está ocupado con otra orden", true);
             return;
         }
-        let (tx, rx) = channel();
-        self.git.op = Some((label.to_string(), rx));
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        self.git.op = Some(Job::keyed("git: orden", label.to_string(), &self.ctx, move |_| {
             let mut last = Ok(String::new());
             for c in cmds {
                 let args: Vec<&str> = c.iter().map(String::as_str).collect();
@@ -453,9 +424,8 @@ impl App {
                     break;
                 }
             }
-            let _ = tx.send(last);
-            ctx.request_repaint();
-        });
+            last
+        }));
     }
 
     /// Una orden de git que solo consulta, en segundo plano: lo que saca se
@@ -463,14 +433,10 @@ impl App {
     /// en un repositorio enorme, la ventana se quedaba congelada esperando).
     fn git_view(&mut self, name: String, args: Vec<String>) {
         let Some(repo) = self.git.repo.clone() else { return };
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        self.git.views.push(Job::keyed("git: vista", name, &self.ctx, move |_| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            let _ = tx.send((name, git_limited(&repo, &a)));
-            ctx.request_repaint();
-        });
-        self.git.views.push(rx);
+            git_limited(&repo, &a)
+        }));
     }
 
     pub(crate) fn git_show(&self, spec: &str) -> String {
@@ -552,7 +518,7 @@ impl App {
         let sv = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
         match op {
             GitOp::Refresh => {
-                self.git.rx = None;
+                self.git.look = None;
                 self.git_refresh();
             }
             GitOp::Stage(p) => self.git_run("add", vec![sv(&["add", "-A", "--", &p])]),
@@ -885,7 +851,7 @@ impl App {
         }
         y += bh + 10.0;
         if busy {
-            let label = self.git.op.as_ref().map(|(l, _)| format!("git {l}…")).unwrap_or_default();
+            let label = self.git.op.as_ref().map(|j| format!("git {}…", j.key)).unwrap_or_default();
             ui.painter().text(pos2(rect.right() - 14.0, rect.top() + s * 1.5), Align2::RIGHT_CENTER, label, ui_font(s * 0.92), t.warn);
         }
         if self.git.history {

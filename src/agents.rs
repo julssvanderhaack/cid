@@ -100,7 +100,7 @@ pub fn parse(text: &str) -> (Vec<AgentDef>, Option<String>) {
         if id.is_empty() {
             id = slug(if nombre.is_empty() { &url } else { &nombre });
         }
-        // «» y «claude» son de Claude, y «copilot», «opencode» y «codex», de esos agentes.
+        // «» y «claude» son de Claude, y «copilot», «opencode», «gemini»…, de esos agentes.
         if id.is_empty() || id.eq_ignore_ascii_case("claude") || crate::agent::CLIS.iter().any(|c| id.eq_ignore_ascii_case(c.0)) || out.iter().any(|d| d.id == id) {
             err = Some(format!("agentes.json: el id «{id}» no vale o está repetido"));
             continue;
@@ -501,7 +501,7 @@ pub fn list(agent: &str, root: &Path) -> Vec<Conv> {
         let when = e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
         out.push(Conv { id: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), title, when });
     }
-    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.sort_by_key(|c| std::cmp::Reverse(c.when));
     out
 }
 

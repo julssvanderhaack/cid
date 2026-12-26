@@ -466,7 +466,7 @@ impl App {
             let r = Rect::from_min_max(pos2(*x0, head.top()), pos2(*x1, head.bottom()));
             let resp = ui.interact(r, id.with(("col", *c)), Sense::click());
             let on = fd.sort.0 == *c;
-            let color = if on { t.fg } else if resp.hovered() { t.fg } else { t.muted };
+            let color = if on || resp.hovered() { t.fg } else { t.muted };
             let label = tr(label);
             ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, &*label, ui_font(s * 0.92), color);
             if on {

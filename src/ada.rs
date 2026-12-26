@@ -238,7 +238,7 @@ fn src_dirs_deep(g: &Gpr) -> Vec<PathBuf> {
 }
 
 fn mkdirs(dirs: &[&Path]) -> String {
-    let list: Vec<String> = dirs.iter().map(|d| q(d)).collect();
+    let list: Vec<String> = dirs.iter().map(q).collect();
     if cfg!(windows) {
         list.iter().map(|d| format!("(if not exist {d} mkdir {d})")).collect::<Vec<_>>().join(" & ")
     } else {
@@ -259,13 +259,7 @@ pub fn build_cmd(g: &Gpr) -> Option<String> {
             let inc: Vec<String> = src_dirs_deep(g).iter().map(|d| format!("-aI{}", q(rel(d)))).collect();
             let mut cmds = vec![mkdirs(&[&rel(&g.obj_dir), &rel(&g.exec_dir)])];
             for m in &g.mains {
-                cmds.push(format!(
-                    "gnatmake -g -D {} {} -o {} {}",
-                    q(rel(&g.obj_dir)),
-                    inc.join(" "),
-                    q(rel(&exe(g, m))),
-                    q(rel(&main_source(g, m)))
-                ));
+                cmds.push(format!("gnatmake -g -D {} {} -o {} {}", q(rel(&g.obj_dir)), inc.join(" "), q(rel(&exe(g, m))), q(rel(&main_source(g, m)))));
             }
             cmds.join(" && ")
         }

@@ -14,7 +14,7 @@ use egui::Color32;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Command;
-use std::sync::mpsc::{channel, Receiver};
+use crate::job::{self, Job as Task};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Export {
@@ -131,7 +131,7 @@ pub struct Progress(std::sync::Arc<std::sync::atomic::AtomicU32>);
 impl Progress {
     /// Hechas `done` partes de `total`.
     pub fn set(&self, done: usize, total: usize) {
-        let v = if total == 0 { 0 } else { 1 + (done.min(total) * 1000 / total) as u32 };
+        let v = (done.min(total) * 1000).checked_div(total).map_or(0, |k| 1 + k as u32);
         self.0.store(v, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -160,18 +160,18 @@ impl Work {
 
 #[derive(Default)]
 pub struct Printing {
-    rx: Vec<(Work, Receiver<Result<String, String>>)>,
+    jobs: Vec<Task<Result<String, String>, Work>>,
     pub pending: Option<PendingPdf>,
     /// Los PDF que se están exportando a otro formato: lo que decir y, si
     /// es un documento, el fichero para abrirlo.
-    pub exports: Vec<(Work, Receiver<Result<(String, Option<PathBuf>), String>>)>,
+    pub exports: Vec<Task<Result<(String, Option<PathBuf>), String>, Work>>,
 }
 
 impl Printing {
     /// Lo que se está haciendo, para la barra de abajo: qué, por dónde va
     /// (None: no se sabe) y cuántos trabajos más hay.
     pub fn working(&self) -> Option<(&str, Option<f32>, usize)> {
-        let mut all = self.rx.iter().map(|(w, _)| w).chain(self.exports.iter().map(|(w, _)| w));
+        let mut all = self.jobs.iter().map(|j| &j.key).chain(self.exports.iter().map(|j| &j.key));
         let first = all.next()?;
         Some((first.label.as_str(), first.progress.get(), all.count()))
     }
@@ -736,18 +736,14 @@ impl App {
 
     /// Imprimir en otro hilo.
     pub fn print_job(&mut self, pdf: PathBuf, temp: bool, job: Job) {
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        self.print.jobs.push(Task::keyed("imprimir", Work::new("Imprimiendo…"), &self.ctx, move |_| {
             let r = send(&pdf, &job);
             if temp {
                 let _ = std::fs::remove_file(&pdf);
                 let _ = std::fs::remove_dir(work_dir());
             }
-            let _ = tx.send(r);
-            ctx.request_repaint();
-        });
-        self.print.rx.push((Work::new("Imprimiendo…"), rx));
+            r
+        }));
         self.say("", false);
     }
 
@@ -761,13 +757,7 @@ impl App {
         if what == Export::Pdf {
             // El PDF preparado en la ventana de imprimir.
             let (Some(p), Some(to)) = (self.print.pending.take(), to) else { return };
-            let (tx, rx) = channel();
-            let ctx = self.ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(write_pdf(&p, &to));
-                ctx.request_repaint();
-            });
-            self.print.rx.push((Work::new("Haciendo el PDF…"), rx));
+            self.print.jobs.push(Task::keyed("guardar el PDF", Work::new("Haciendo el PDF…"), &self.ctx, move |_| write_pdf(&p, &to)));
             self.say("", false);
             return;
         }
@@ -866,33 +856,15 @@ impl App {
     }
 
     pub fn print_tick(&mut self) {
-        let mut done = Vec::new();
-        self.print.rx.retain(|(w, rx)| match rx.try_recv() {
-            Ok(r) => {
-                done.push((w.t0, r));
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
-        });
-        for (t0, r) in done {
-            match r {
-                Ok(m) => self.work_done(t0, m, false),
-                Err(e) => self.work_done(t0, e, true),
+        for (w, r) in job::drain(&mut self.print.jobs) {
+            match job::flat(r) {
+                Ok(m) => self.work_done(w.t0, m, false),
+                Err(e) => self.work_done(w.t0, e, true),
             }
         }
         // Los PDF exportados a otro formato: el documento se abre en Cid.
-        let mut exported = Vec::new();
-        self.print.exports.retain(|(w, rx)| match rx.try_recv() {
-            Ok(r) => {
-                exported.push((w.t0, r));
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(_) => false,
-        });
-        for (t0, r) in exported {
-            match r {
+        for (w, r) in job::drain(&mut self.print.exports) {
+            match job::flat(r) {
                 Ok((m, open)) => {
                     if let Some(p) = open {
                         // Si ya estaba abierto (se ha vuelto a exportar encima), se vuelve a leer.
@@ -902,9 +874,9 @@ impl App {
                         }
                         self.open_path(&p);
                     }
-                    self.work_done(t0, m, false);
+                    self.work_done(w.t0, m, false);
                 }
-                Err(e) => self.work_done(t0, e, true),
+                Err(e) => self.work_done(w.t0, e, true),
             }
         }
     }

@@ -312,12 +312,13 @@ impl NoteView {
         v
     }
 
-    pub fn save(&mut self) -> std::io::Result<()> {
+    pub fn save(&mut self) -> Result<(), crate::fault::SaveError> {
         self.save_to(&self.path.clone())
     }
 
-    pub fn save_to(&mut self, to: &Path) -> std::io::Result<()> {
-        crate::fsutil::write_atomic(to, html::page_html(&self.page).as_bytes())?;
+    pub fn save_to(&mut self, to: &Path) -> Result<(), crate::fault::SaveError> {
+        let text = html::page_html(&self.page);
+        crate::fsutil::save_file(to, &mut |w| w.write_all(text.as_bytes()))?;
         self.path = to.to_path_buf();
         self.dirty = false;
         self.mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
@@ -571,10 +572,7 @@ impl NoteView {
             None => {
                 let at = if cur.c == 0 { cur.b } else { cur.b + 1 };
                 self.page.blocks.insert(at, Block::Text(Para::new(Kind::P)));
-                self.cur = Pos::new(if cur.c == 0 { cur.b + 1 } else { at }, if cur.c == 0 { 0 } else { 0 });
-                if cur.c == 0 {
-                    self.cur = Pos::new(at + 1, 0);
-                }
+                self.cur = Pos::new(if cur.c == 0 { at + 1 } else { at }, 0);
             }
             Some(_) if cur.cell.is_some() => {
                 // En una tabla, Intro baja a la fila de abajo (o crea una).
@@ -818,8 +816,8 @@ impl NoteView {
         if a.b == b.b && a.cell == b.cell {
             return self.page.para(a).is_some_and(|p| p.all(a.c, b.c, f));
         }
-        for i in a.b..=b.b.min(self.page.blocks.len() - 1) {
-            if let Block::Text(p) = &self.page.blocks[i] {
+        for (i, block) in self.page.blocks.iter().enumerate().take(b.b + 1).skip(a.b) {
+            if let Block::Text(p) = block {
                 let s = if i == a.b { a.c } else { 0 };
                 let e = if i == b.b { b.c } else { p.len() };
                 if e > s {
@@ -1140,7 +1138,7 @@ impl NoteView {
         let mut y = area.top() + 24.0 - self.scroll;
         self.texts.clear();
         self.blocks.clear();
-        let mut number = vec![0usize; 16];
+        let mut number = [0usize; 16];
         let ctx = ui.ctx().clone();
         let srcs: Vec<(usize, String, f32)> = self.page.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Image(im) = b { Some((i, im.src.clone(), im.w)) } else { None }).collect();
         let mut img_sizes = HashMap::new();
@@ -1959,7 +1957,7 @@ impl App {
         let srcs: Vec<(usize, String)> = nv.page.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Image(im) = b { Some((i, im.src.clone())) } else { None }).collect();
         let texs: HashMap<usize, Option<(egui::TextureId, [usize; 2])>> = srcs.into_iter().map(|(i, src)| (i, nv.texture(&ctx, &src))).collect();
         // El número de cada línea de lista numerada.
-        let mut numbers = vec![0usize; 16];
+        let mut numbers = [0usize; 16];
         let z = nv.zoom;
         for (bi, b) in nv.page.blocks.iter().enumerate() {
             let Some(bl) = nv.blocks.get(bi) else { continue };
@@ -2736,7 +2734,6 @@ fn pretty_date(s: &str) -> String {
 }
 
 /// La selección de un texto (párrafo o celda) de la página.
-#[allow(clippy::too_many_arguments)]
 fn paint_sel(p: &egui::Painter, g: &Galley, origin: Pos2, b: usize, cell: Option<(usize, usize)>, len: usize, sa: Pos, sb: Pos, col: Color32) {
     if sa == sb {
         return;
@@ -2783,7 +2780,6 @@ fn paint_sel(p: &egui::Painter, g: &Galley, origin: Pos2, b: usize, cell: Option
 
 /// Lo encontrado con Buscar en este texto (párrafo o celda): lo actual, más fuerte.
 /// `finds`: dónde empieza cada coincidencia, dónde acaba y si es la actual, en orden.
-#[allow(clippy::too_many_arguments)]
 fn paint_finds(p: &egui::Painter, g: &Galley, origin: Pos2, b: usize, cell: Option<(usize, usize)>, len: usize, finds: &[(Pos, usize, bool)], t: &Theme) {
     let from = finds.partition_point(|f| f.0.b < b);
     for (at, end, cur) in finds[from..].iter().take_while(|f| f.0.b == b) {

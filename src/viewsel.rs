@@ -19,6 +19,8 @@ pub enum Target {
     Doc,
     Side,
     Agent,
+    /// El chat paralelo.
+    SideChat,
 }
 
 /// Lo que pide un visor al pulsar con el botón derecho: dónde va el menú y
@@ -251,7 +253,7 @@ impl App {
     pub fn view_menu(&mut self, m: ViewMenu, target: Target) {
         let mut items = Vec::new();
         if let Some(url) = m.link {
-            items.push(MenuItem::new("Abrir el vínculo", "", if matches!(target, Target::Agent) { Action::OpenAgentLink(url.clone()) } else { Action::OpenLink(url.clone()) }));
+            items.push(MenuItem::new("Abrir el vínculo", "", if matches!(target, Target::Agent | Target::SideChat) { Action::OpenAgentLink(url.clone()) } else { Action::OpenLink(url.clone()) }));
             items.push(MenuItem::new("Copiar el vínculo", "", Action::CopyText(url)));
         }
         if let Some(path) = m.image {
@@ -289,6 +291,12 @@ impl App {
             Target::Agent => {
                 self.agent.sel.want_all = true;
                 self.agent.keys = true;
+                self.agent.side.keys = false;
+            }
+            Target::SideChat => {
+                self.agent.side.sel.want_all = true;
+                self.agent.side.keys = true;
+                self.agent.keys = true;
             }
             Target::Doc => {
                 if let Some(d) = self.doc_mut() {
@@ -312,7 +320,10 @@ impl App {
     pub fn view_keys(&mut self, ctx: &egui::Context) {
         let side = self.split.keys && self.split.view == Some(crate::split::Split::Preview);
         self.split.keys = side;
-        let sel = if self.agent.keys && self.agent.open {
+        let sel = if self.agent.keys && self.agent.side.keys && self.side_chat_shown() {
+            &mut self.agent.side.sel
+        } else if self.agent.keys && self.agent.open {
+            self.agent.side.keys = false;
             &mut self.agent.sel
         } else if let Some((_, pv)) = self.split.preview.as_mut().filter(|_| side) {
             &mut pv.sel

@@ -66,9 +66,7 @@ impl App {
         // Los documentos que se estaban repartiendo en páginas.
         let mut failed = Vec::new();
         for d in self.docs.iter_mut() {
-            let Some(rx) = &d.pages_rx else { continue };
-            let Ok(r) = rx.try_recv() else { continue };
-            d.pages_rx = None;
+            let Some(r) = crate::job::take_result(&mut d.pages_rx) else { continue };
             match r {
                 Ok(pdf) => {
                     let mut v = crate::media::PdfView::open(&pdf);
@@ -119,7 +117,15 @@ impl App {
                 }
             }
             for i in save {
-                self.save_doc_pub(i);
+                let (id, v) = (self.docs[i].id, self.docs[i].buf.version());
+                self.quiet_save = true;
+                let ok = self.save_doc_pub(i);
+                self.quiet_save = false;
+                if !ok {
+                    // No se insiste cada segundo y medio: al cambiar el texto,
+                    // o dentro de un rato.
+                    self.watch.edits.insert(id, (v, Instant::now() + Duration::from_secs(30)));
+                }
             }
         }
         // Los cambios en el disco, cada 1,5 s.
@@ -293,18 +299,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn hex() {
-        let h = super::hex_dump(b"ELF\x00\x01hola mundo, que tal");
-        let first = h.lines().next().unwrap();
-        assert!(first.starts_with("00000000  45 4c 46 00 01 68 6f 6c  61 20 6d 75"));
-        assert!(first.ends_with("|ELF..hola mundo,|"));
-        assert_eq!(h.lines().count(), 2);
-    }
-}
-
 /// Al volver a leer un fichero, que siga siendo el de otra máquina si lo era
 /// (la copia de aquí de un fichero remoto), con su nombre; y que la versión
 /// de su texto siga contando.
@@ -314,5 +308,17 @@ fn keep_origin(old: &mut crate::doc::Doc, fresh: &mut crate::doc::Doc) {
         fresh.remote = Some(r);
         fresh.upload = old.upload.take();
         fresh.name = old.name.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hex() {
+        let h = super::hex_dump(b"ELF\x00\x01hola mundo, que tal");
+        let first = h.lines().next().unwrap();
+        assert!(first.starts_with("00000000  45 4c 46 00 01 68 6f 6c  61 20 6d 75"));
+        assert!(first.ends_with("|ELF..hola mundo,|"));
+        assert_eq!(h.lines().count(), 2);
     }
 }

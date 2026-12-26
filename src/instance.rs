@@ -9,8 +9,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Lo que pide un Cid lanzado después: lo que se le pasó y desde dónde.
@@ -135,7 +135,10 @@ pub fn forget() {
         return;
     }
     let Some(f) = file() else { return };
-    let ours = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v["pid"].as_u64() == Some(std::process::id() as u64));
+    let ours = std::fs::read_to_string(&f)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v["pid"].as_u64() == Some(std::process::id() as u64));
     if ours {
         let _ = std::fs::remove_file(f);
     }

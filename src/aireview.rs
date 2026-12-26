@@ -67,7 +67,8 @@ fn prompt(repo: &Path, max: usize) -> Result<String, String> {
     let mut diff = if !staged.trim().is_empty() {
         staged
     } else {
-        let mut d = git(repo, &["diff", "--no-ext-diff", "--no-color", "-U12", "HEAD"]).or_else(|_| git(repo, &["diff", "--no-ext-diff", "--no-color", "-U12"]))?;
+        let mut d =
+            git(repo, &["diff", "--no-ext-diff", "--no-color", "-U12", "HEAD"]).or_else(|_| git(repo, &["diff", "--no-ext-diff", "--no-color", "-U12"]))?;
         // Los nuevos, que `git diff` no enseña: los de texto que no sean enormes.
         for f in git(repo, &["ls-files", "--others", "--exclude-standard"])?.lines().take(30) {
             let p = repo.join(f);
@@ -110,7 +111,10 @@ fn parse(answer: &str, repo: &Path) -> Option<Vec<Note>> {
     let mut out: Vec<Note> = Vec::new();
     for n in list {
         let (Some(file), Some(text)) = (n["file"].as_str(), n["text"].as_str().filter(|t| !t.trim().is_empty())) else { continue };
-        let Some(path) = std::fs::canonicalize(repo.join(file)).ok().and_then(|p| p.strip_prefix(&root).ok().map(|r| repo.join(r))).filter(|p| p.is_file()) else { continue };
+        let Some(path) = std::fs::canonicalize(repo.join(file)).ok().and_then(|p| p.strip_prefix(&root).ok().map(|r| repo.join(r))).filter(|p| p.is_file())
+        else {
+            continue;
+        };
         let line = (n["line"].as_u64().unwrap_or(1) as usize).saturating_sub(1);
         let body = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
         let s = |k: &str| n[k].as_str().unwrap_or("").trim_matches('\n').to_string();
@@ -140,7 +144,12 @@ fn find_line(d: &Doc, n: &Note) -> usize {
     if n.said.trim().is_empty() {
         return n.line.min(last);
     }
-    (0..=400usize).flat_map(|k| [n.line.checked_sub(k), Some(n.line + k)]).flatten().filter(|l| *l <= last).find(|l| d.buf.line_text(*l) == n.said).unwrap_or(n.line.min(last))
+    (0..=400usize)
+        .flat_map(|k| [n.line.checked_sub(k), Some(n.line + k)])
+        .flatten()
+        .filter(|l| *l <= last)
+        .find(|l| d.buf.line_text(*l) == n.said)
+        .unwrap_or(n.line.min(last))
 }
 
 /// Cambia `old` por `new` donde esté más cerca de la línea.
@@ -260,7 +269,10 @@ impl App {
         let rel = n.path.strip_prefix(&self.root).unwrap_or(&n.path).to_string_lossy().into_owned();
         let mut act = None;
         crate::aiedit::card(ctx, "review", anchor, ed, &t, 620.0, |ui| {
-            use crate::{aiedit::{cbtn, diff_lines, ibtn}, widgets::Icon};
+            use crate::{
+                aiedit::{cbtn, diff_lines, ibtn},
+                widgets::Icon,
+            };
             let (what, col) = match n.level {
                 1 => ("Fallo", t.red),
                 2 => ("Aviso", t.warn),

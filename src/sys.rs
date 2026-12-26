@@ -141,17 +141,19 @@ pub fn which(tool: &str) -> Option<PathBuf> {
     if t.components().count() > 1 {
         return candidates(t).into_iter().find(|p| is_program(p));
     }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for d in std::env::split_paths(&paths) {
-            if d.as_os_str().is_empty() {
-                continue;
-            }
-            if let Some(p) = candidates(&d.join(tool)).into_iter().find(|p| is_program(p)) {
-                return Some(p);
-            }
-        }
-    }
-    known(tool)
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    let first = in_dirs(tool, &paths).next();
+    first.or_else(|| known(tool))
+}
+
+/// Todos los que hay con ese nombre, por el orden del `PATH`.
+pub fn which_all(tool: &str) -> Vec<PathBuf> {
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    in_dirs(tool, &paths).chain(known(tool)).collect()
+}
+
+fn in_dirs<'a>(tool: &'a str, paths: &'a OsStr) -> impl Iterator<Item = PathBuf> + 'a {
+    std::env::split_paths(paths).filter(|d| !d.as_os_str().is_empty()).filter_map(move |d| candidates(&d.join(tool)).into_iter().find(|p| is_program(p)))
 }
 
 /// Programas que en Windows suelen estar instalados sin estar en el `PATH`
@@ -163,6 +165,7 @@ fn known(tool: &str) -> Option<PathBuf> {
         "git" => &[r"Git\cmd\git.exe"],
         "sh" => &[r"Git\bin\sh.exe"],
         "connect" => &[r"Git\mingw64\bin\connect.exe"],
+        "tesseract" => &[r"Tesseract-OCR\tesseract.exe"],
         "cargo" | "rustc" | "rustfmt" | "rust-analyzer" => {
             return home().map(|h| h.join(".cargo").join("bin").join(format!("{tool}.exe"))).filter(|p| p.is_file());
         }
@@ -347,7 +350,10 @@ pub fn python() -> &'static str {
         if cfg!(windows) {
             ["python", "py", "python3"]
                 .into_iter()
-                .find(|py| have(py) && command(py).arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+                .find(|py| {
+                    have(py)
+                        && command(py).arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+                })
                 .unwrap_or("python")
         } else if have("python3") {
             "python3"
@@ -659,7 +665,10 @@ pub fn clip(mime: &str) -> Option<Vec<u8>> {
         // pegar no puede dejar la ventana congelada.
         let mut c = Command::new("wl-paste");
         c.args(["--no-newline", "-t", mime]).stdin(std::process::Stdio::null());
-        output_limited(&mut c, std::time::Duration::from_secs(3), 256 << 20).ok().filter(|(o, late)| !late && o.status.success() && !o.stdout.is_empty()).map(|(o, _)| o.stdout)
+        output_limited(&mut c, std::time::Duration::from_secs(3), 256 << 20)
+            .ok()
+            .filter(|(o, late)| !late && o.status.success() && !o.stdout.is_empty())
+            .map(|(o, _)| o.stdout)
     }
 }
 
@@ -679,9 +688,78 @@ pub fn clip_text() -> Option<String> {
             };
             let mut c = Command::new(cmd);
             c.args(args).stdin(std::process::Stdio::null());
-            output_limited(&mut c, std::time::Duration::from_secs(3), 256 << 20).ok().filter(|(o, late)| !late && o.status.success()).map(|(o, _)| String::from_utf8_lossy(&o.stdout).into_owned())
+            output_limited(&mut c, std::time::Duration::from_secs(3), 256 << 20)
+                .ok()
+                .filter(|(o, late)| !late && o.status.success())
+                .map(|(o, _)| String::from_utf8_lossy(&o.stdout).into_owned())
         })
     }
+}
+
+/// Como `Command::output`, pero con un tiempo máximo (pasado, se para el
+/// proceso y se dice) y un tope de lo que se guarda de su salida (lo demás
+/// se lee y se tira, para que el proceso no se quede bloqueado).
+pub fn output_limited(c: &mut std::process::Command, timeout: std::time::Duration, cap: usize) -> std::io::Result<(std::process::Output, bool)> {
+    output_until(c, timeout, cap, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// Lo mismo, y parándolo también si ya no hace falta (`stop`).
+pub fn output_until(
+    c: &mut std::process::Command,
+    timeout: std::time::Duration,
+    cap: usize,
+    stop: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<(std::process::Output, bool)> {
+    use std::io::Read;
+    c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn()?;
+    let read = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut keep = Vec::new();
+            if let Some(mut r) = r {
+                let mut buf = [0u8; 8192];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if keep.len() < cap {
+                        keep.extend_from_slice(&buf[..n.min(cap - keep.len())]);
+                    }
+                }
+            }
+            keep
+        })
+    };
+    let out = read(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() > timeout || stop.load(std::sync::atomic::Ordering::Relaxed) {
+            timed_out = true;
+            // Con todo lo que haya lanzado (si se le dio su propio grupo): un
+            // hijo que siguiera vivo tendría la salida abierta y se quedaría
+            // esperando aquí abajo para siempre.
+            crate::procs::kill_tree(&mut child);
+            break child.wait()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok((std::process::Output { status, stdout, stderr }, timed_out))
+}
+
+/// Recoge un proceso lanzado y olvidado cuando acabe (si no, se queda como
+/// zombi hasta que se cierra Cid).
+#[allow(dead_code)]
+pub fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 /// El HTML del portapapeles de Windows trae una cabecera («Version:0.9…»)
@@ -747,57 +825,3 @@ mod tests {
         assert!(!cid_alive(u32::MAX - 7));
     }
 }
-
-/// Como `Command::output`, pero con un tiempo máximo (pasado, se para el
-/// proceso y se dice) y un tope de lo que se guarda de su salida (lo demás
-/// se lee y se tira, para que el proceso no se quede bloqueado).
-pub fn output_limited(c: &mut std::process::Command, timeout: std::time::Duration, cap: usize) -> std::io::Result<(std::process::Output, bool)> {
-    use std::io::Read;
-    c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = c.spawn()?;
-    let read = |r: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut keep = Vec::new();
-            if let Some(mut r) = r {
-                let mut buf = [0u8; 8192];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    if keep.len() < cap {
-                        keep.extend_from_slice(&buf[..n.min(cap - keep.len())]);
-                    }
-                }
-            }
-            keep
-        })
-    };
-    let out = read(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
-    let start = std::time::Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() > timeout {
-            timed_out = true;
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-    };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
-    Ok((std::process::Output { status, stdout, stderr }, timed_out))
-}
-
-/// Recoge un proceso lanzado y olvidado cuando acabe (si no, se queda como
-/// zombi hasta que se cierra Cid).
-#[allow(dead_code)]
-pub fn reap(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-}
-

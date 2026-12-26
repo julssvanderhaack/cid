@@ -53,7 +53,7 @@ pub(crate) enum Problem {
 #[derive(Default)]
 pub(crate) struct Cli {
     pub status: Option<Status>,
-    rx: Option<Receiver<Status>>,
+    job: Option<Job<Status>>,
     /// El programa de Ajustes que se miró, y desde cuándo es ese.
     setting: String,
     changed: Option<Instant>,
@@ -119,8 +119,20 @@ fn check(setting: &str) -> Status {
 /// que no siempre están en el `PATH` de un programa lanzado desde el
 /// escritorio.
 fn places(home: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> =
-        [".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".volta/bin", ".local/share/pnpm", ".local/share/mise/shims", ".asdf/shims", ".nix-profile/bin"].iter().map(|d| home.join(d)).collect();
+    let mut v: Vec<PathBuf> = [
+        ".local/bin",
+        ".claude/local",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".volta/bin",
+        ".local/share/pnpm",
+        ".local/share/mise/shims",
+        ".asdf/shims",
+        ".nix-profile/bin",
+    ]
+    .iter()
+    .map(|d| home.join(d))
+    .collect();
     // Los de nvm, de la versión de Node más nueva a la más vieja.
     let mut nodes: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(home.join(".nvm/versions/node"))
         .into_iter()
@@ -232,15 +244,12 @@ impl App {
     pub(crate) fn claude_poll(&mut self, ctx: &egui::Context) {
         let had = self.agent.cli.problem();
         let c = &mut self.agent.cli;
-        if let Some(rx) = &c.rx {
-            match rx.try_recv() {
-                Ok(st) => {
-                    c.rx = None;
-                    self.claude_checked(st, had);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(_) => c.rx = None,
+        if let Some((_, r)) = job::take(&mut c.job) {
+            if let Ok(st) = r {
+                self.claude_checked(st, had);
             }
+        } else if c.job.is_some() {
+            return;
         }
         let c = &mut self.agent.cli;
         let setting = self.settings.agent_cli.trim();
@@ -263,13 +272,8 @@ impl App {
         c.again = false;
         c.changed = None;
         c.last = Some(Instant::now());
-        let (tx, rx) = channel();
-        let (setting, ctx) = (c.setting.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(check(&setting));
-            ctx.request_repaint();
-        });
-        c.rx = Some(rx);
+        let setting = c.setting.clone();
+        c.job = Some(Job::start("Claude: cómo está", ctx, move |_| check(&setting)));
     }
 
     fn claude_checked(&mut self, st: Status, had: Option<Problem>) {
@@ -448,7 +452,11 @@ mod tests {
             let d = home.join(dir);
             std::fs::create_dir_all(&d).unwrap();
             let f = d.join("claude");
-            std::fs::write(&f, "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\": false, \"configDirectory\": \"/x\"}'; exit 1; fi\necho '2.1.352 (Claude Code)'\n").unwrap();
+            std::fs::write(
+                &f,
+                "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\": false, \"configDirectory\": \"/x\"}'; exit 1; fi\necho '2.1.352 (Claude Code)'\n",
+            )
+            .unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
             f
         };

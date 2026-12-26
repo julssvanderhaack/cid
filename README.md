@@ -3,7 +3,7 @@
 **Editor de texto / IDE ligero y libre, escrito en Rust, para vibecodear.**
 
 Cid es nativo (sin Electron), arranca al momento y trae lo necesario para
-programar con ayuda de la IA: **Claude, GitHub Copilot, OpenCode y Codex** en un panel que puede usar
+programar con ayuda de la IA: **Claude, GitHub Copilot, OpenCode, Codex y Gemini** en un panel que puede usar
 como contexto el fichero y las líneas que tienes delante. Al acabar cada encargo
 ves qué ha cambiado el agente y si compila y pasa las pruebas, y conservas cada
 cambio o vuelves atrás. Todo, junto a un editor con autocompletado
@@ -21,14 +21,20 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.9-linux-x86_64.tar.gz
-cd cid-0.9.9-linux-x86_64
+tar xf cid-0.9.10-linux-x86_64.tar.gz
+cd cid-0.9.10-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
-En la release también está la de **Windows** (x86_64, `.zip`), compilada y
-probada en GitHub Actions; allí Cid se usa igual, aunque está menos probado
-que en Linux.
+En **Windows** (x86_64), con el instalador de la misma release,
+`cid-0.9.10-windows-x86_64-setup.exe`. No hace falta ser administrador. Te
+pregunta qué más quieres instalar: Git, Tesseract (leer PDF escaneados), OpenSC
+(firmar con el DNIe) y los agentes de IA que uses. Los descarga de su sitio
+oficial, así que hace falta internet; Tesseract y OpenSC sí piden permiso de
+administrador. El instalador no va firmado: si Windows avisa, «Más
+información» → «Ejecutar de todas formas». También está el `.zip`, sin
+instalar nada. Cid se compila y se prueba en GitHub Actions, pero en Windows
+está menos usado que en Linux.
 
 O desde el código (hace falta [Rust](https://rustup.rs)):
 
@@ -152,7 +158,7 @@ De arriba abajo:
 
 ![El menú Cid](docs/capturas/manual-menu-cid.png)
 
-Aquí están los ficheros (nuevo, plantillas, abrir, recientes), los proyectos nuevos con IA, el historial local y la línea de tiempo, imprimir y exportar, comparar, las sesiones remotas, las disposiciones, los procesos de Cid, los ajustes y salir.
+Aquí están los ficheros (nuevo, plantillas, abrir, recientes), los proyectos con IA (empezar uno, preparar el que ya tienes y ver si está listo), el historial local y la línea de tiempo, imprimir y exportar, comparar, las sesiones remotas, las disposiciones, los procesos de Cid, el informe de diagnóstico, los ajustes y salir.
 
 ### El menú Edición
 
@@ -212,6 +218,12 @@ Colócalo todo a tu gusto y elige **Cid → Disposiciones → Guardar la disposi
 
 ![La lista de procesos de Cid](docs/capturas/guia-procesos.png)
 
+Si el equipo se queda sin memoria al compilar algo, el sistema puede cerrar esa compilación o al agente, pero Cid sigue abierto (en Linux con systemd 254 o posterior).
+
+### Informe de diagnóstico
+
+**Cid → Informe de diagnóstico…** junta lo que sirve para averiguar qué ha fallado: el sistema, los ajustes cambiados, los trabajos en segundo plano y los últimos fallos. No lleva nombres ni texto de tus ficheros, ni carpetas, ni lo hablado con la IA, ni contraseñas. Se abre como un documento sin guardar para que lo leas y borres lo que quieras; Cid no lo manda a ningún sitio.
+
 ---
 
 ## 3. Abrir y guardar
@@ -263,7 +275,8 @@ Puedes añadir las tuyas en `~/.config/cid/snippets.toml` y en `~/.config/cid/pl
 - La barra de estado dice si el fichero está **Guardado** o **Sin guardar**.
 - Junto a cada número de línea, una barrita **naranja** marca lo que has cambiado y no está guardado, y **verde** lo que ya se guardó.
 - Cid lee UTF-8, Latin-1 (Windows-1252) y UTF-16, con fin de línea LF, CRLF o CR, y guarda en lo mismo que leyó; se cambia en la barra de estado.
-- Si el fichero cambia en el disco por otro programa, Cid lo vuelve a leer solo. Si tú también lo habías cambiado, te deja elegir: mantener lo tuyo, comparar o recargar.
+- Si el fichero cambia en el disco por otro programa, Cid lo vuelve a leer solo. Si tú también lo habías cambiado, te deja elegir: mantener lo tuyo, comparar o recargar. También si cambió con Cid cerrado.
+- Si no se puede guardar (el disco lleno, sin permiso…), Cid dice qué ha fallado, qué se conserva y cómo seguir. El aviso se queda en la barra de estado hasta que se arregle, y al pulsarlo se vuelve a ver.
 
 ### Historial local
 
@@ -285,7 +298,7 @@ Al empezar una estructura, la lista ofrece también su **esqueleto**: escribes `
 
 ### Sugerencias de la IA
 
-Con un fichero de código abierto, el botón **IA** de la barra de abajo enciende las sugerencias del agente que tengas elegido (Claude o GitHub Copilot; con OpenCode o Codex quedan en pausa): cuando paras de escribir al final de una línea, propone cómo sigue y lo ves en gris detrás del cursor. **Tab** lo pone; **Esc** o seguir escribiendo lo quita. Mientras está encendido, la IA ocupa el sitio de la lista de sugerencias (**Ctrl+Espacio** la sigue abriendo).
+Con un fichero de código abierto, el botón **IA** de la barra de abajo enciende las sugerencias del agente que tengas elegido (Claude o GitHub Copilot; con OpenCode, Codex o Gemini quedan en pausa): cuando paras de escribir al final de una línea, propone cómo sigue y lo ves en gris detrás del cursor. **Tab** lo pone; **Esc** o seguir escribiendo lo quita. Mientras está encendido, la IA ocupa el sitio de la lista de sugerencias (**Ctrl+Espacio** la sigue abriendo).
 
 ![La IA propone cómo sigue la línea, en gris detrás del cursor](docs/capturas/manual-sugerencia-ia.png)
 
@@ -625,7 +638,7 @@ carpeta = "docs"   # opcional
 
 ### Depurar
 
-Con gdb o lldb para los lenguajes compilados, y debugpy para Python.
+Con gdb o lldb para los lenguajes compilados, y debugpy para Python. El gdb tiene que llevar Python, como el de cualquier distribución; el de Alire no lo lleva, y Cid busca otro.
 
 ![El depurador parado en un punto de parada](docs/capturas/depurar.png)
 
@@ -642,9 +655,11 @@ Abajo salen la pila, las variables y una **consola** donde puedes evaluar expres
 
 ### Pruebas
 
-Cada prueba del fichero (Rust, Python, Go, JavaScript, Ada…) lleva un ▶ al final de su línea: al pulsarlo se ejecuta esa sola y queda marcada con ✓ o ✗.
+Cada prueba del fichero (Rust, Python, Go, JavaScript, Ada…) lleva un ▶ al final de su línea: al pulsarlo se ejecuta esa sola y queda marcada con ✓ o ✗. En C y C++ con CMake, cada `add_test` del `CMakeLists.txt`.
 
-El panel **Pruebas** (el matraz) las reúne todas, por fichero. Desde ahí se ejecutan todas o solo las que fallaron, y **Cobertura** colorea las líneas que las pruebas recorren (verde) y las que no (rojo).
+El panel **Pruebas** (el matraz) las reúne todas, por fichero. Desde ahí se ejecutan todas o solo las que fallaron, y **Cobertura** colorea las líneas que las pruebas recorren (verde) y las que no (rojo). Vale para C y C++ con CMake, Ada, Rust, Python, JavaScript y Go; lo compilado se vuelve a compilar aparte la primera vez.
+
+En Python, Cid usa el `.venv` del proyecto si lo hay. Sin pytest, pasa las pruebas con unittest.
 
 ![El panel de pruebas](docs/capturas/pruebas.png)
 
@@ -696,7 +711,7 @@ La **agenda** es un calendario del mes. Doble clic en un día crea un evento; en
 
 ## 15. El agente de IA
 
-El asterisco naranja de abajo a la derecha (Ctrl+Shift+A) abre el panel del agente. De serie es **Claude**; pulsando su nombre, arriba, se cambia a [GitHub Copilot, OpenCode o Codex](#elegir-otro-agente). Solo hace falta su programa (para Claude, el de Claude Code: `claude`), no VS Code ni su extensión: si no está instalado o no tiene la sesión iniciada, el panel lo dice arriba, con un botón que lo instala o abre el inicio de sesión en la terminal de Cid (también con `/login`).
+El asterisco naranja de abajo a la derecha (Ctrl+Shift+A) abre el panel del agente. De serie es **Claude**; pulsando su nombre, arriba, se cambia a [GitHub Copilot, OpenCode, Codex o Gemini](#elegir-otro-agente). Solo hace falta su programa (para Claude, el de Claude Code: `claude`), no VS Code ni su extensión: si no está instalado o no tiene la sesión iniciada, el panel lo dice arriba, con un botón que lo instala o abre el inicio de sesión en la terminal de Cid (también con `/login`).
 
 ![El agente ha cambiado cuatro ficheros, las pruebas pasan y lo nuevo sale marcado en el editor](docs/capturas/manual-claude.png)
 
@@ -717,7 +732,7 @@ Escribe abajo qué quieres y pulsa **Intro** (Shift+Intro, otra línea). Con el 
 
 Al mandar un mensaje, Cid **guarda** lo que tengas sin guardar, para que el agente lea lo último. Si acaba o te pide algo mientras estás en otra ventana, sale un **aviso en el escritorio**.
 
-**Mientras trabaja** puedes seguir escribiendo: lo que mandes queda **en cola** y se puede editar, quitar o, con Claude, **mandárselo ya**. `/btw` (con Claude) hace una pregunta aparte sin interrumpirlo.
+**Mientras trabaja** puedes seguir escribiendo: lo que mandes queda **en cola** y se puede editar, quitar o, con Claude, **mandárselo ya**. Con Claude, `/btw` abre un **chat paralelo** junto al principal para preguntar sin interrumpirlo.
 
 **Cambiar un mensaje tuyo**: al pasar el ratón por él salen los botones de **copiar** y **editar** (el lápiz). Al volver a mandarlo, con Claude la conversación sigue desde antes de ese mensaje en una conversación nueva (la de antes queda intacta) y, si desde ahí se cambiaron ficheros, se pueden **deshacer sus cambios**.
 
@@ -768,6 +783,10 @@ Si el agente ha cambiado algo, sale una tarjeta con los ficheros y lo que puedes
 
   ![Señalando en una captura del programa lo que hay que cambiar](docs/capturas/manual-capturar.png)
 
+- **Antes y después**: cómo se veía el programa antes del cambio y cómo se ve ahora, con lo que cambia señalado. De un programa de terminal, lo que escribe. Sale cuando se ha ejecutado antes y después (lo hayas lanzado tú o el agente). Al pulsarlo se ve en grande: ahí puedes mantener pulsada la de después para ver en su sitio la de antes, o señalar algo y pedir otro cambio. Con [sway](https://swaywm.org) instalado, Cid puede ejecutarlo él al acabar cada turno en una pantalla que no se ve: se enciende ahí mismo o en **Este proyecto**.
+
+  ![El programa antes y después del cambio, con lo que cambia señalado](docs/capturas/manual-antes-despues.png)
+
 - **Explícamelo** cuenta en lenguaje llano qué ha cambiado y qué conviene que mires. Con la comprobación encendida sale solo.
 - **Dar por bueno** quita la tarjeta y las marcas. **Restaurar el proyecto a este punto** vuelve atrás.
 
@@ -794,11 +813,42 @@ Debajo de cada mensaje tuyo:
 
 ### Empezar desde una idea
 
-En una carpeta vacía, o con **Cid → Proyecto nuevo con IA…**, elige el lenguaje (o que lo elija el agente) y escribe qué programa quieres. Te propone un plan, que se abre en su propia pestaña; al aprobarlo, lo crea con una prueba y lo deja compilando. La casilla «Comprobar cada turno y guardar cada avance en git» viene marcada: crea el repositorio y enciende las dos cosas en esa carpeta.
+En una carpeta vacía, o con **Cid → Proyecto nuevo con IA…**, elige el lenguaje (o que lo elija el agente) y escribe qué programa quieres. Te propone un plan, que se abre en su propia pestaña; al aprobarlo, lo crea con una prueba y lo deja compilando. La casilla «Comprobar cada turno, enseñar cómo queda el programa y guardar cada avance en git» viene marcada: crea el repositorio y enciende todo eso en esa carpeta.
 
 ![Una idea escrita en una carpeta vacía y el programa ya creado y comprobado](docs/capturas/manual-idea.png)
 
 ![El plan que propone el agente, para aprobarlo o pedir cambios](docs/capturas/manual-plan.png)
+
+### El plan, con objetivos
+
+Cuando apruebas un plan que trae objetivos, Cid lo guarda en `.cid/plan.md`. Cada objetivo es una casilla con su prueba:
+
+```markdown
+- [ ] La cuenta atrás no baja de cero · prueba: `test_no_baja_de_cero`
+```
+
+Al acabar cada turno, Cid pasa las pruebas de los objetivos y marca los que las pasan. Si uno deja de pasar, lo desmarca. Si el agente marca uno por su cuenta, le cambia la prueba o lo quita del plan, la tarjeta lo dice. Los que no tienen prueba los marcas tú.
+
+La tarjeta enseña por dónde va el plan y **Seguir con el siguiente** le pide al agente el próximo objetivo. En una conversación nueva sale lo que queda. Se apaga en **Ajustes → Modelos de IA → El plan del proyecto**.
+
+![Una conversación nueva, con los objetivos cumplidos y el que queda](docs/capturas/manual-objetivos.png)
+
+### La guía del proyecto
+
+Al empezar desde una idea, Cid crea `AGENTS.md`: qué es el proyecto, qué herramientas de Cid tiene el agente para probarlo y cómo se configura para que Cid lo compile y lo ejecute. `CLAUDE.md` solo apunta a él. Cid se la da al agente, sea cual sea, con el primer mensaje de cada conversación. Puedes cambiarla como cualquier fichero.
+
+En un proyecto que ya tengas, **Cid → Preparar el proyecto para el agente** la crea (o la añade detrás de lo que ya haya en `AGENTS.md`) y deja escrito el mensaje para que el agente la rellene.
+
+Si Cid no acierta con cómo se comprueba o se ejecuta el proyecto, se dice en `.cid/proyecto.toml`. Lo que pongas en Ajustes → Modelos de IA → Este proyecto manda sobre él:
+
+```toml
+comprobar = "make && ./pruebas.sh"
+ejecutar = "./bin/programa --demo"
+```
+
+**Cid → ¿Está listo para Cid?** lo prueba todo de verdad: compila, pasa las pruebas, ejecuta el programa unos segundos, comprueba que se puede depurar y mira si algo de lo que genera se colaría en git. **Que lo arregle el agente** le manda lo que falte, con lo que ha salido.
+
+![Lo que está bien y lo que falta para que el proyecto esté listo](docs/capturas/manual-listo.png)
 
 ### Lo que tiene que recordar
 
@@ -838,9 +888,18 @@ Un clic en un agente deja solo sus ficheros (otro clic, los de todos). Un clic e
 
 ### Lo que Cid le presta al agente
 
-Claude, Codex, Copilot y OpenCode reciben dos juegos de herramientas de Cid:
+Claude, Codex, Copilot, OpenCode y Gemini reciben dos juegos de herramientas de Cid:
 
-- **Las del editor**: los **errores** de un fichero, **dónde se usa** o se define un símbolo, **renombrarlo** en todo el proyecto, **pasar las pruebas** y **ejecutar el programa y ver su ventana**. Aciertan más que buscando texto. Renombrar, pasar las pruebas y ejecutar piden permiso. Hace falta el servidor de lenguaje del lenguaje que uses (clangd, rust-analyzer…). Si la ventana de Cid está minimizada o en otro escritorio no contestan, y el agente sigue sin ellas. Se quitan en **Ajustes → Modelos de IA → Herramientas del editor**.
+- **Las del editor**. Lo que cambia o ejecuta algo pide permiso. Si la ventana de Cid está minimizada o en otro escritorio no contestan, y el agente sigue sin ellas. Se quitan en **Ajustes → Modelos de IA → Herramientas del editor**.
+
+  | Para qué | Qué puede hacer |
+  |---|---|
+  | Entender el código | Los errores de un fichero, dónde se usa o se define un símbolo y renombrarlo en todo el proyecto. Hace falta el servidor de lenguaje (clangd, rust-analyzer…) |
+  | Probar | Pasar las pruebas, ver qué líneas de las que ha escrito no recorre ninguna, comprobar los objetivos del plan y si el proyecto está listo para Cid |
+  | Ejecutar | Lanzar el programa, ver su ventana, pulsar y escribir en ella o contestarle en la terminal |
+  | Depurar | Pararlo en una línea o donde se rompe, mirar las variables y seguir paso a paso, en C, C++, Ada, Rust y Python |
+
+  Con sway instalado, el programa puede ir en una pantalla aparte que no ves (el sonido sí se oye). Sin él, para pulsar y escribir te quita un momento el ratón y el teclado, y te los devuelve: funciona en Hyprland, Sway y X11 (con xdotool).
 - **Las de PDF**, como servidor MCP (`cid --mcp-pdf`): leer el texto, buscar, ver una página como imagen, el índice, girar, borrar y mover páginas, sacar, partir y juntar, las propiedades, anotar y responder comentarios, rellenar formularios, proteger y los adjuntos. Se quitan en **Ajustes → Modelos de IA → Panel de agentes** («Darle al agente las herramientas de PDF de Cid»).
 
 ### Elegir otro agente
@@ -853,12 +912,15 @@ Pulsando el nombre del agente, arriba del panel, o en **Ajustes → Modelos de I
 | **GitHub Copilot** | `copilot` | `copilot login` |
 | **OpenCode** | `opencode` | `opencode auth login` |
 | **Codex** (OpenAI) | `codex` | `codex login` |
+| **Antigravity** (Gemini, con tu cuenta de Google) | `agy` | `agy login` |
+| **Gemini CLI** (Gemini de empresa o con clave de API) | `gemini` | `gemini`, o la clave en `GEMINI_API_KEY` |
 
 El panel es el mismo con todos: la respuesta llega mientras la escribe, se ven las órdenes y los ficheros que toca, pide permiso con los mismos botones y tiene los mismos modos, lista de tareas, contexto usado, historial y «Deshacer los cambios desde aquí». Solo trabaja una IA a la vez: al elegir otro agente se para el que hubiera, y las sugerencias al escribir pasan a darlas él.
 
 - **Codex** pide permiso antes de cada orden y de cada cambio (con «Preguntar»), o solo para las órdenes (con «Editar solo»).
 - **OpenCode** usa `permission` en `opencode.json` para decidir cuándo pedir permiso. Las preguntas para aclarar la tarea se contestan en el panel incluso si has activado los permisos automáticos. El botón del modelo, arriba del panel, enseña todos los de tu cuenta, también los del plan, desde antes de empezar la conversación; al cambiarlo con la sesión abierta se aplica en el momento.
-- Con OpenCode y Codex no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
+- **Gemini** tiene dos programas porque Google los ha separado: las cuentas personales (gratuitas, AI Pro y Ultra) van con Antigravity, y Gemini CLI es para las de empresa y las claves de API de pago.
+- Con OpenCode, Codex y Gemini no hay sugerencias al escribir: arrancan un agente entero para cada una, demasiado lento para eso.
 
 ---
 
@@ -964,6 +1026,8 @@ Los más útiles. **Ficheros y ventana**:
 ## Pruebas
 
 - `cargo test` pasa las pruebas, entre ellas miles de teclas y textos al azar contra el editor, Vim y el comparador (`CID_FUZZ=30000 cargo test fuzz` para más rondas).
+- `pruebas/con-tope.sh` lanza lo que se le diga con un tope de memoria (`pruebas/con-tope.sh cargo test`). Compilar Cid pide varios GB y puede dejar sin memoria un equipo con 8.
+- `pruebas/revisar.sh` mira el formato, los avisos de Clippy y que compile con cada combinación de características. Es lo mismo que hace la CI. Los ficheros de `pruebas/sin-formato.txt` aún no siguen el formato: uno nuevo sí tiene que seguirlo.
 - `pruebas/grandes.sh` mide tiempo y memoria con ficheros de 1 a 500 MB (los deja en `target/medidas`, 1 GB más o menos).
 - `python3 pruebas/raros.py /tmp/raros` crea ficheros difíciles y `pruebas/humo.sh target/debug/cid /tmp/raros` los abre uno a uno en un Cid sin pantalla (hace falta sway y grim) y comprueba que no se cae.
 

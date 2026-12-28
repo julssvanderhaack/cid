@@ -1,6 +1,6 @@
 ﻿; El instalador de Cid para Windows (Inno Setup 6.3 o posterior). Lo hace el CI:
 ;
-;   ISCC.exe /DVersion=0.9.10 packaging\windows\cid.iss
+;   ISCC.exe /DVersion=0.9.11 packaging\windows\cid.iss
 ;
 ; Se instala para el usuario, sin ser administrador. Los programas que usa Cid y
 ; los agentes de IA se eligen en una página y los instala `dependencias.ps1`,

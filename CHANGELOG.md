@@ -5,6 +5,13 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.9.11 · 28 de diciembre de 2026
+
+### Arreglos
+
+- **El botón «HTML» de la cobertura abre el informe en el navegador**, el mismo que abre los enlaces, y nunca en Cid. Con Cid como programa de los `.html`, que es como lo deja `instalar.sh`, se abría en el propio Cid y se veía el código de la página. Si no hay ningún navegador, lo dice.
+- Si la cobertura la había medido el agente, ese botón abría el informe de la medida anterior. Ahora es siempre de lo que enseña el panel.
+
 ## 0.9.10 · 26 de diciembre de 2026
 
 ### Gemini y Windows

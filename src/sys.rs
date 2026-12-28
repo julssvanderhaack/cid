@@ -261,6 +261,131 @@ pub fn open_url(url: &str) -> Result<(), String> {
     c.spawn().map(reap).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// En las pruebas: lo que este hilo habría abierto en el navegador.
+    pub static BROWSED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Abre un fichero con el navegador, y nunca con el programa que tenga
+/// asignado: `instalar.sh` le da los `.html` a Cid, y con [`open`] volverían a él.
+pub fn open_in_browser(path: &Path) -> Result<(), String> {
+    // Las pruebas no abren nada en el escritorio: lo apuntan.
+    #[cfg(test)]
+    BROWSED.with_borrow_mut(|b| b.push(path.to_path_buf()));
+    if cfg!(test) {
+        return Ok(());
+    }
+    let url = file_uri(path);
+    // Si no se sabe cuál abre los enlaces, uno que haya.
+    let other = || {
+        let mut c = Command::new(which("firefox").or_else(crate::print::chromium)?);
+        c.arg(&url);
+        Some(c)
+    };
+    let Some(mut c) = browser(&url).or_else(other) else { return Err("no hay ningún navegador".into()) };
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.spawn().map(reap).map_err(|e| e.to_string())
+}
+
+/// El navegador del usuario (el que abre los enlaces), listo para abrir `url`.
+fn browser(url: &str) -> Option<Command> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        #[link(name = "shlwapi")]
+        extern "system" {
+            fn AssocQueryStringW(flags: u32, what: i32, of: *const u16, verb: *const u16, out: *mut u16, len: *mut u32) -> i32;
+        }
+        let https: Vec<u16> = "https\0".encode_utf16().collect();
+        let mut buf = [0u16; 2048];
+        let mut len = buf.len() as u32;
+        // Solo pregunta: ASSOCF_IS_PROTOCOL (0x1000) y ASSOCSTR_COMMAND (1).
+        if unsafe { AssocQueryStringW(0x1000, 1, https.as_ptr(), std::ptr::null(), buf.as_mut_ptr(), &mut len) } != 0 {
+            return None;
+        }
+        let line = String::from_utf16_lossy(buf.split(|c| *c == 0).next()?);
+        let (program, args) = registry_command(&line, url)?;
+        let mut c = Command::new(program);
+        c.raw_arg(args);
+        Some(c)
+    }
+    // En macOS los `.html` van con el navegador que se elija.
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = Command::new("open");
+        c.arg(url);
+        Some(c)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut ask = Command::new("xdg-mime");
+        crate::procs::own_group(&mut ask).args(["query", "default", "x-scheme-handler/https"]).stdin(Stdio::null());
+        // Con tiempo máximo: la ventana espera a que conteste.
+        let (out, _) = output_limited(&mut ask, std::time::Duration::from_secs(3), 4096).ok()?;
+        let system = var("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        let dirs: Vec<PathBuf> = data_base().into_iter().chain(std::env::split_paths(&system)).collect();
+        desktop_command(&dirs, String::from_utf8_lossy(&out.stdout).trim(), url)
+    }
+}
+
+/// El programa y lo que lleva detrás una orden del registro de Windows
+/// (`"C:\…\firefox.exe" -osint -url "%1"`), con `url` en su sitio.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn registry_command(line: &str, url: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    let (program, rest) = match line.strip_prefix('"') {
+        Some(l) => l.split_once('"')?,
+        None => line.split_once(' ').unwrap_or((line, "")),
+    };
+    let rest = rest.trim();
+    let args = if rest.contains("%1") { rest.replace("%1", url) } else { format!("{rest} \"{url}\"").trim_start().to_string() };
+    (!program.is_empty()).then(|| (program.to_string(), args))
+}
+
+/// La orden de un `.desktop` para abrir `url`. `id` es el nombre que da
+/// `xdg-mime`, y vale el primero que haya por el orden de las carpetas.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn desktop_command(dirs: &[PathBuf], id: &str, url: &str) -> Option<Command> {
+    // `kde-nav.desktop` también puede ser `kde/nav.desktop`.
+    let names = [id.to_string(), id.replacen('-', "/", 1)];
+    let text = dirs.iter().flat_map(|d| names.iter().map(move |n| d.join("applications").join(n))).find_map(|f| std::fs::read_to_string(f).ok())?;
+    // Solo la suya: más abajo van las de sus acciones («Ventana de incógnito»).
+    let main = text.lines().skip_while(|l| l.trim_end() != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('['));
+    let (_, exec) = main.filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim_end() == "Exec")?;
+    let mut words = exec_args(exec, url).into_iter();
+    let mut c = Command::new(which(&words.next()?)?);
+    c.args(words);
+    Some(c)
+}
+
+/// Las palabras de la línea `Exec` de un `.desktop`, con `url` donde la pide
+/// (`%u`, `%U`…) o, si no la pide, al final.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn exec_args(exec: &str, url: &str) -> Vec<String> {
+    let code = regex::Regex::new("%(.)").unwrap();
+    let mut asked = false;
+    let mut out = Vec::new();
+    for word in crate::debug::split_args(exec) {
+        let arg = code.replace_all(&word, |c: &regex::Captures| match &c[1] {
+            "u" | "U" | "f" | "F" => {
+                asked = true;
+                url
+            }
+            "%" => "%",
+            // El icono, el nombre…: no hacen falta.
+            _ => "",
+        });
+        if !arg.is_empty() {
+            out.push(arg.into_owned());
+        }
+    }
+    if !asked {
+        out.push(url.to_string());
+    }
+    out
+}
+
 /// Cómo se llama en los menús lo que hace [`reveal`].
 pub const REVEAL: &str = if cfg!(windows) {
     "Mostrar en el Explorador de archivos"
@@ -325,9 +450,8 @@ fn select_arg(path: &Path) -> String {
 }
 
 /// `file:///…` de una ruta, con lo que no sea letra, cifra o `/-._~` en
-/// `%xx` (FileManager1 quiere URI de verdad, y `dbus-send` parte las listas
-/// por las comas).
-#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+/// `%xx` (FileManager1 y los navegadores quieren URI de verdad, y `dbus-send`
+/// parte las listas por las comas).
 fn file_uri(path: &Path) -> String {
     let url = file_url(path);
     let (head, rest) = url.split_at("file://".len());
@@ -804,6 +928,52 @@ mod tests {
     }
 
     #[test]
+    fn el_navegador_de_windows() {
+        let is = |line: &str| registry_command(line, "file:///C:/a%20b.html").map(|(p, a)| format!("{p} | {a}"));
+        for (line, to) in [
+            (r#""C:\Program Files\Chrome\chrome.exe" --single-argument %1"#, r"C:\Program Files\Chrome\chrome.exe | --single-argument file:///C:/a%20b.html"),
+            (r#""C:\Mozilla Firefox\firefox.exe" -osint -url "%1""#, r#"C:\Mozilla Firefox\firefox.exe | -osint -url "file:///C:/a%20b.html""#),
+            (r"C:\nav.exe", r#"C:\nav.exe | "file:///C:/a%20b.html""#),
+        ] {
+            assert_eq!(is(line).as_deref(), Some(to));
+        }
+        assert_eq!((is(""), is(r#""C:\sin cerrar"#)), (None, None));
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn el_navegador_de_un_desktop() {
+        let url = "file:///a%20b.html";
+        let words = |exec: &str| exec_args(exec, url).join("|");
+        assert_eq!(words("firefox"), format!("firefox|{url}"));
+        assert_eq!(words("flatpak run --file-forwarding org.nav @@u %u @@"), format!("flatpak|run|--file-forwarding|org.nav|@@u|{url}|@@"));
+        assert_eq!(words(r#""/opt/mi nav/nav" %i --zoom=100%% --abre=%u"#), format!("/opt/mi nav/nav|--zoom=100%|--abre={url}"));
+
+        let d = std::env::temp_dir().join(format!("cid-nav-{}", std::process::id()));
+        let put = |f: &str, text: &str| {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), text).unwrap();
+        };
+        let nav = d.join("mi nav");
+        put("mi nav", "");
+        put(
+            "casa/applications/nav.desktop",
+            &format!("# Mío\n[Desktop Entry]\nName=Nav\nExec=\"{0}\" --casa %U\n\n[Desktop Action nueva]\nExec=\"{0}\" --nueva\n", nav.display()),
+        );
+        put("sistema/applications/nav.desktop", &format!("[Desktop Entry]\nExec=\"{}\" --sistema %U\n", nav.display()));
+        put("sistema/applications/kde/nav.desktop", &format!("[Desktop Entry]\nExec = \"{}\" --kde %u\n", nav.display()));
+        put("sistema/applications/ido.desktop", &format!("[Desktop Entry]\nExec={}/desinstalado %u\n", d.display()));
+        let dirs = [d.join("casa"), d.join("sistema")];
+        let run = |id: &str| desktop_command(&dirs, id, url).map(|c| (PathBuf::from(c.get_program()), c.get_args().map(PathBuf::from).collect::<Vec<_>>()));
+        // Manda el del usuario, y no se confunde con el de una acción.
+        assert_eq!(run("nav.desktop"), Some((nav.clone(), vec!["--casa".into(), url.into()])));
+        assert_eq!(run("kde-nav.desktop"), Some((nav.clone(), vec!["--kde".into(), url.into()])));
+        // Desinstalado, uno que no está y cuando `xdg-mime` no dice nada.
+        assert_eq!((run("ido.desktop"), run("otro.desktop"), run("")), (None, None, None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn fecha() {
         let d = date("%Y-%m-%d %H:%M", Some(86_400 * 365));
         assert!(d.starts_with("1971-01-01") || d.starts_with("1970-12-31"), "{d}");
@@ -820,6 +990,10 @@ mod tests {
         assert_eq!(strftime("%d/%m/%Y %z", [2026, 12, 8, 9, 5, 0], 3600), "08/12/2026 +0100");
         assert_eq!(html_fragment("Version:0.9\r\n<html><!--StartFragment--><b>x</b><!--EndFragment--></html>"), "<b>x</b>");
         assert!(which("cmd").is_some());
+        // Cuál es el navegador depende del equipo, pero se le pasa la dirección.
+        if let Some(c) = browser("file:///C:/a%20b.html") {
+            assert!(c.get_args().any(|a| a.to_string_lossy().contains("file:///C:/a%20b.html")), "{c:?}");
+        }
         // Este proceso (la prueba, `cid-….exe`) está vivo; uno que no existe, no.
         assert!(cid_alive(std::process::id()));
         assert!(!cid_alive(u32::MAX - 7));

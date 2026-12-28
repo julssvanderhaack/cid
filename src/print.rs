@@ -402,7 +402,7 @@ pub fn content_html(c: &Content, title: &str, st: &Style) -> String {
 
 /// Un navegador de la familia de Chromium: en Windows, Edge (que viene con
 /// el sistema), Chrome o Brave, estén o no en el `PATH`.
-fn chromium() -> Option<PathBuf> {
+pub fn chromium() -> Option<PathBuf> {
     if let Some(p) = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "chrome", "msedge"].into_iter().find_map(crate::sys::which) {
         return Some(p);
     }

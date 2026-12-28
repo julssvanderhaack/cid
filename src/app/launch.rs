@@ -88,12 +88,16 @@ impl App {
             Action::RunCoverage(which) => self.run_coverage(which, None, ctx),
             Action::OpenCoverageHtml => {
                 let path = self.coverage_html_path();
-                if !path.is_file() {
+                if self.coverage.html_old || !path.is_file() {
                     self.write_coverage_html();
                 }
-                if path.is_file() {
-                    crate::sys::open(&path);
-                    self.say(format!("{} {}", tr("Informe en"), crate::chrome::short_path(&path.to_string_lossy())), false);
+                // (si no se ha podido rehacer, ya se ha dicho)
+                if path.is_file() && !self.coverage.html_old {
+                    let at = crate::chrome::short_path(&path.to_string_lossy());
+                    match crate::sys::open_in_browser(&path) {
+                        Ok(()) => self.say(format!("{} {at}", tr("Informe en")), false),
+                        Err(e) => self.say(format!("No se pudo abrir {at}: {e}"), true),
+                    }
                 }
             }
             Action::ToggleCoverage => self.coverage.show = !self.coverage.show,
@@ -136,5 +140,54 @@ impl App {
             }
             other => missing(&other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El botón «HTML» de la cobertura: al navegador, sean de quien sean los `.html`.
+    #[test]
+    fn el_informe_de_cobertura_va_al_navegador() {
+        let root = std::env::temp_dir().join(format!("cid-informe-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".cid")).unwrap();
+        std::fs::write(root.join(".cid/cobertura.html"), "<h1>71 %</h1>").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, root.clone(), 1);
+        app.run(Action::OpenCoverageHtml, &ctx);
+        assert_eq!(crate::sys::BROWSED.take(), [app.coverage_html_path()]);
+        assert!(!app.note_bad && app.note.contains("cobertura.html"), "{}", app.note);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Al abrir un proyecto que ya estaba medido: el informe que haya vale si
+    /// se hizo después de medir; si es de antes, se rehace.
+    #[test]
+    fn no_se_abre_un_informe_de_otra_medida() {
+        let root = std::env::temp_dir().join(format!("cid-informe-viejo-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".cid")).unwrap();
+        std::fs::write(root.join("a.c"), "int x = 1;\n").unwrap();
+        std::fs::write(root.join("lcov.info"), "SF:a.c\nDA:1,1\nend_of_record\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_window(&ctx, root.clone(), 1);
+        let html = app.coverage_html_path();
+        let measured = std::fs::metadata(root.join("lcov.info")).unwrap().modified().unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        for (made, redone) in [(measured + hour, false), (measured - hour, true)] {
+            std::fs::write(&html, "el que había").unwrap();
+            std::fs::File::options().write(true).open(&html).unwrap().set_modified(made).unwrap();
+            app.coverage = Default::default();
+            app.rescan_tests(&ctx);
+            while app.tests.scan.is_some() {
+                app.poll_test_scan();
+            }
+            app.coverage_autoload();
+            app.run(Action::OpenCoverageHtml, &ctx);
+            let h = std::fs::read_to_string(&html).unwrap();
+            assert_eq!((h == "el que había", h.contains("int x = 1;")), (!redone, redone), "{h}");
+        }
+        assert_eq!(crate::sys::BROWSED.take().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

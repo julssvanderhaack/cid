@@ -1392,13 +1392,21 @@ mod tests {
             assert!(r.contains(t), "falta {t:?} en:\n{r}");
         }
         assert!(!d.app.coverage.show && !d.dir.join(".cid/cobertura.html").exists() && !d.app.coverage.files.is_empty());
+        // El informe en HTML se hace cuando lo pide el usuario, y es de lo último que se ha medido.
+        let html = |d: &mut Desk| {
+            d.app.run(crate::app::Action::OpenCoverageHtml, &d.ctx);
+            std::fs::read_to_string(d.dir.join(".cid/cobertura.html")).unwrap()
+        };
+        assert!(html(&mut d).contains("cuenta.py"));
         let r = d.text("coverage", json!({"path": "main.c"}));
         assert!(r.starts_with("De las 2 líneas con código de main.c, las pruebas recorren 0 (0 %)."), "{r}");
+        let h = html(&mut d);
+        assert!(h.contains("main.c") && !h.contains("cuenta.py"), "el informe es de la medida anterior");
         assert!(d.ask("coverage", json!({"path": "CMakeLists.txt"})).unwrap_err().contains("no se puede medir"));
         // Si no compila, lo que ha dicho el compilador; y lo de antes sigue ahí.
         d.put(&[("suma.c", "int suma(int a, int b) { return a + ; }\n")]);
         let e = d.ask("coverage", json!({"path": "suma.c"})).unwrap_err();
-        assert!(e.contains("No ha salido informe de ctest") && e.contains("error:") && !d.app.coverage.files.is_empty(), "{e}");
+        assert!(e.contains("No ha salido informe de ctest") && e.contains("error:") && !d.app.coverage.files.is_empty() && !d.app.coverage.html_old, "{e}");
         let _ = std::fs::remove_dir_all(d.app.find_backends()[0].report().at.parent().unwrap());
     }
 

@@ -539,6 +539,9 @@ pub struct Coverage {
     pub looked: Option<PathBuf>,
     /// Cómo se puede medir en este proyecto.
     pub backends: Vec<Backend>,
+    /// El informe en HTML que haya es de una medida anterior a la que se
+    /// enseña: hay que rehacerlo antes de abrirlo.
+    pub html_old: bool,
 }
 
 impl Coverage {
@@ -694,8 +697,9 @@ impl App {
         let from = self.coverage.from.clone().unwrap_or_default();
         let html = html_report(&self.coverage.files, &self.root, &from);
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-        if let Err(e) = std::fs::write(&path, html) {
-            self.say(format!("{}: {e}", tr("No se pudo escribir el informe HTML")), true);
+        match std::fs::write(&path, html) {
+            Ok(()) => self.coverage.html_old = false,
+            Err(e) => self.say(format!("{}: {e}", tr("No se pudo escribir el informe HTML")), true),
         }
     }
 
@@ -704,6 +708,7 @@ impl App {
         let Some(rep) = self.coverage.running.take() else { return };
         let files = load(&rep, &self.root);
         if std::mem::take(&mut self.coverage.quiet) {
+            self.coverage.html_old |= !files.is_empty();
             self.coverage.files = files;
             return;
         }
@@ -740,6 +745,7 @@ impl App {
         for (rep, label) in cands {
             let files = load(&rep, &self.root);
             if !files.is_empty() {
+                self.coverage.html_old = mtime(&self.coverage_html_path()) < mtime(&rep.at);
                 self.coverage.files = files;
                 self.coverage.from = Some(label);
                 break;

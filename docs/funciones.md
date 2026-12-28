@@ -637,7 +637,9 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
     - **Go**: `go test -coverprofile`.
   - **Informe en HTML**: cada vez se escribe `<proyecto>/.cid/cobertura.html`
     (el resumen y el código de cada fichero con sus líneas coloreadas, en un
-    solo fichero); el botón «HTML» del panel lo abre en el navegador.
+    solo fichero); el botón «HTML» del panel lo abre en el navegador, aunque
+    los `.html` se abran con Cid. Si la ha medido el agente no se escribe
+    nada en el proyecto: se hace al pulsar el botón.
   - Con varias en el mismo proyecto, se elige con cuál. Y si el proyecto ya
     tiene un `lcov.info` (de la CI, de gcov/lcov…), se carga al abrir el
     panel.

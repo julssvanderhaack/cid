@@ -5,6 +5,8 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+## 0.9.12 · 30 de diciembre de 2026
+
 ### Buscar
 
 - **Reemplazar en todo el proyecto** (en «Buscar en el proyecto», la casilla «Reemplazar» o Ctrl+H): la lista enseña cómo queda cada línea, se quitan las que no se quieran y se deshace todo de una vez. Con expresiones regulares valen `$1`, `$2`…

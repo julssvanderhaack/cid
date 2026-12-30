@@ -21,13 +21,13 @@ En Linux (x86_64), con la versión ya compilada de la
 [última release](https://github.com/julssvanderhaack/cid/releases/latest):
 
 ```sh
-tar xf cid-0.9.11-linux-x86_64.tar.gz
-cd cid-0.9.11-linux-x86_64
+tar xf cid-0.9.12-linux-x86_64.tar.gz
+cd cid-0.9.12-linux-x86_64
 ./install.sh            # en ~/.local: el programa, el icono y la entrada del menú
 ```
 
 En **Windows** (x86_64), con el instalador de la misma release,
-`cid-0.9.11-windows-x86_64-setup.exe`. No hace falta ser administrador. Te
+`cid-0.9.12-windows-x86_64-setup.exe`. No hace falta ser administrador. Te
 pregunta qué más quieres instalar: Git, Tesseract (leer PDF escaneados), OpenSC
 (firmar con el DNIe) y los agentes de IA que uses. Los descarga de su sitio
 oficial, así que hace falta internet; Tesseract, OpenSC, Copilot, Gemini CLI y

@@ -13,9 +13,20 @@ use std::time::Instant;
 
 const HIT_MAX: usize = 5000;
 
-enum Row {
-    File { file: usize, count: usize },
-    Hit { file: usize, line: usize, col: usize, text: String, hl: (usize, usize) },
+pub enum Row {
+    File {
+        file: usize,
+        count: usize,
+    },
+    /// `raw`: la línea entera, como está en el fichero (para reemplazar en ella).
+    Hit {
+        file: usize,
+        line: usize,
+        col: usize,
+        text: String,
+        hl: (usize, usize),
+        raw: Vec<u8>,
+    },
 }
 
 struct Found {
@@ -24,6 +35,7 @@ struct Found {
     hits: usize,
     truncated: bool,
     error: Option<String>,
+    re: Option<regex::bytes::Regex>,
 }
 
 #[derive(Default)]
@@ -38,11 +50,21 @@ pub struct ProjectSearch {
     pub rerun: bool,
     /// La fila del último clic derecho (se marca mientras su menú está abierto).
     marked: Option<usize>,
-    ran: Option<(String, bool, bool, bool)>,
+    /// Reemplazar: si se está en ello, por qué, si hay que llevar el teclado a
+    /// su caja, las líneas que no se tocan y lo ya hecho, para deshacerlo.
+    pub replacing: bool,
+    pub replace: String,
+    pub focus_replace: bool,
+    pub off: std::collections::HashSet<(String, usize)>,
+    pub undo: Vec<crate::replace::Batch>,
+    /// La búsqueda de la lista: qué, con expresión regular, palabra completa y
+    /// sin mirar mayúsculas; y la misma, preparada.
+    pub ran: Option<(String, bool, bool, bool)>,
+    pub re: Option<regex::bytes::Regex>,
     typed: Option<(String, Instant)>,
     job: Option<Job<Found>>,
-    files: Vec<String>,
-    rows: Vec<Row>,
+    pub files: Vec<String>,
+    pub rows: Vec<Row>,
     hits: usize,
     truncated: bool,
     error: Option<String>,
@@ -50,13 +72,20 @@ pub struct ProjectSearch {
     closed: std::collections::HashSet<usize>,
 }
 
-/// Lo que haría `grep -rn`: «ruta:línea:texto» de cada línea del proyecto
-/// que casa con `re` (hasta `max`), con las rutas relativas y con «/».
-pub fn native_grep(root: &Path, re: &regex::Regex, max: usize) -> String {
+impl ProjectSearch {
+    /// La lista es la de lo que está escrito, y está entera.
+    pub fn settled(&self) -> bool {
+        self.job.is_none() && self.typed.is_none() && !self.rerun
+    }
+}
+
+/// Las líneas del proyecto que casan, por ficheros: `found` recibe la ruta
+/// (relativa y con «/»), la línea y sus bytes, y dice si se sigue. Devuelve si
+/// se han quedado líneas sin decir (muy largas, o demasiadas en un fichero).
+fn grep(root: &Path, is_match: impl Fn(&[u8]) -> bool, mut found: impl FnMut(&str, usize, &[u8]) -> bool) -> bool {
     let mut files = crate::index::project_files(root);
     files.sort();
-    let mut out = String::new();
-    let mut hits = 0;
+    let mut more = false;
     for f in files {
         if std::fs::metadata(&f).is_ok_and(|m| m.len() > 4_000_000) {
             continue;
@@ -67,31 +96,60 @@ pub fn native_grep(root: &Path, re: &regex::Regex, max: usize) -> String {
             continue;
         }
         let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        let text = String::from_utf8_lossy(&bytes);
         let mut in_file = 0;
-        for (i, line) in text.lines().enumerate() {
-            if line.len() <= 600 && re.is_match(line) {
-                out.push_str(&format!("{rel}:{}:{line}\n", i + 1));
-                hits += 1;
-                in_file += 1;
-                if hits >= max {
-                    return out;
-                }
-                if in_file >= 400 {
-                    break;
-                }
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let mut lines = body.split(|b| *b == b'\n').enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            if line.is_empty() && lines.peek().is_none() {
+                break; // lo de detrás del último salto no es una línea
+            }
+            let line = if lines.peek().is_some() { line.strip_suffix(b"\r").unwrap_or(line) } else { line };
+            if !is_match(line) {
+                continue;
+            }
+            if line.len() > 600 {
+                more = true;
+                continue;
+            }
+            if !found(&rel, i, line) {
+                return true;
+            }
+            in_file += 1;
+            if in_file >= 400 {
+                more = true;
+                break;
             }
         }
     }
+    more
+}
+
+/// La búsqueda, preparada.
+fn build(query: &str, regex: bool, word: bool, ignore_case: bool) -> Result<regex::bytes::Regex, regex::Error> {
+    let pat = if regex { query.to_string() } else { regex::escape(query) };
+    let pat = if word { format!(r"\b(?:{pat})\b") } else { pat };
+    regex::bytes::RegexBuilder::new(&pat).case_insensitive(ignore_case).build()
+}
+
+/// Lo que haría `grep -rn`: «ruta:línea:texto» de cada línea del proyecto
+/// que casa con `re` (hasta `max`), con las rutas relativas y con «/».
+pub fn native_grep(root: &Path, re: &regex::Regex, max: usize) -> String {
+    let (mut out, mut hits) = (String::new(), 0);
+    grep(
+        root,
+        |l| re.is_match(&String::from_utf8_lossy(l)),
+        |rel, i, line| {
+            out.push_str(&format!("{rel}:{}:{}\n", i + 1, String::from_utf8_lossy(line)));
+            hits += 1;
+            hits < max
+        },
+    );
     out
 }
 
 fn search(root: &Path, query: &str, regex: bool, word: bool, ignore_case: bool) -> Found {
-    let mut found = Found { files: vec![], rows: vec![], hits: 0, truncated: false, error: None };
-    // Para marcar en cada línea lo encontrado.
-    let pat = if regex { query.to_string() } else { regex::escape(query) };
-    let pat = if word { format!(r"\b(?:{pat})\b") } else { pat };
-    let re = match regex::RegexBuilder::new(&pat).case_insensitive(ignore_case).build() {
+    let mut found = Found { files: vec![], rows: vec![], hits: 0, truncated: false, error: None, re: None };
+    let re = match build(query, regex, word, ignore_case) {
         Ok(re) => re,
         Err(e) => {
             found.error = Some(e.to_string().lines().last().unwrap_or("").trim().to_string());
@@ -99,39 +157,34 @@ fn search(root: &Path, query: &str, regex: bool, word: bool, ignore_case: bool) 
         }
     };
     // Se busca aquí mismo (sin ripgrep ni grep).
-    let text = native_grep(root, &re, HIT_MAX + 1);
-    let mut current: Option<(usize, usize)> = None; // (fichero, su fila)
-    for l in text.lines() {
-        let l = l.strip_prefix("./").unwrap_or(l);
-        let mut it = l.splitn(3, ':');
-        let (Some(path), Some(line), Some(body)) = (it.next(), it.next(), it.next()) else { continue };
-        let Ok(line) = line.parse::<usize>() else { continue };
-        if found.hits >= HIT_MAX {
-            found.truncated = true;
-            break;
-        }
-        let file = match current {
-            Some((f, _)) if found.files[f] == path => f,
-            _ => {
-                found.files.push(path.to_string());
-                found.rows.push(Row::File { file: found.files.len() - 1, count: 0 });
-                current = Some((found.files.len() - 1, found.rows.len() - 1));
-                found.files.len() - 1
+    let mut head = 0; // la fila del fichero
+    found.truncated = grep(
+        root,
+        |l| re.is_match(l),
+        |path, line, raw| {
+            if found.hits >= HIT_MAX {
+                return false;
             }
-        };
-        if let Some((_, row)) = current {
-            if let Row::File { count, .. } = &mut found.rows[row] {
+            if found.files.last().is_none_or(|f| f != path) {
+                found.files.push(path.to_string());
+                head = found.rows.len();
+                found.rows.push(Row::File { file: found.files.len() - 1, count: 0 });
+            }
+            if let Row::File { count, .. } = &mut found.rows[head] {
                 *count += 1;
             }
-        }
-        // Dónde está en la línea, en caracteres; y la línea sin su sangría.
-        let m = re.find(body);
-        let (a, b) = m.map(|m| (body[..m.start()].chars().count(), body[..m.end()].chars().count())).unwrap_or((0, 0));
-        let lead = body.chars().take_while(|c| c.is_whitespace()).count().min(a);
-        let shown: String = body.chars().skip(lead).take(240).map(|c| if c == '\t' { ' ' } else { c }).collect();
-        found.rows.push(Row::Hit { file, line: line - 1, col: a, text: shown, hl: (a - lead, b - lead) });
-        found.hits += 1;
-    }
+            // Dónde está en la línea, en caracteres; y la línea sin su sangría.
+            let body = String::from_utf8_lossy(raw);
+            let chars = |to: usize| String::from_utf8_lossy(&raw[..to]).chars().count();
+            let (a, b) = re.find(raw).map(|m| (chars(m.start()), chars(m.end()))).unwrap_or((0, 0));
+            let lead = body.chars().take_while(|c| c.is_whitespace()).count().min(a);
+            let text: String = body.chars().skip(lead).take(240).map(|c| if c == '\t' { ' ' } else { c }).collect();
+            found.rows.push(Row::Hit { file: found.files.len() - 1, line, col: a, text, hl: (a - lead, b - lead), raw: raw.to_vec() });
+            found.hits += 1;
+            true
+        },
+    );
+    found.re = Some(re);
     found
 }
 
@@ -141,7 +194,7 @@ impl App {
     pub fn show_usages(&mut self, word: &str, mut list: Vec<(std::path::PathBuf, usize, usize)>) {
         list.sort();
         let mut cache = std::collections::HashMap::new();
-        let mut found = Found { files: vec![], rows: vec![], hits: 0, truncated: false, error: None };
+        let mut found = Found { files: vec![], rows: vec![], hits: 0, truncated: false, error: None, re: None };
         let n = word.chars().count();
         let mut file_row = 0;
         for (p, line, col) in &list {
@@ -157,7 +210,14 @@ impl App {
             let body = self.line_of_file(p, *line, &mut cache);
             let lead = body.chars().take_while(|c| c.is_whitespace()).count().min(*col);
             let shown: String = body.chars().skip(lead).take(240).map(|c| if c == '\t' { ' ' } else { c }).collect();
-            found.rows.push(Row::Hit { file: found.files.len() - 1, line: *line, col: *col, text: shown, hl: (col - lead, col - lead + n) });
+            found.rows.push(Row::Hit {
+                file: found.files.len() - 1,
+                line: *line,
+                col: *col,
+                text: shown,
+                hl: (col - lead, col - lead + n),
+                raw: body.into_bytes(),
+            });
             found.hits += 1;
         }
         let ps = &mut self.psearch;
@@ -165,6 +225,9 @@ impl App {
         ps.regex = false;
         ps.word = true;
         ps.ran = Some((ps.query.clone(), false, true, self.settings.ignore_case));
+        ps.re = build(word, false, true, self.settings.ignore_case).ok();
+        ps.off.clear();
+        ps.rerun = false;
         ps.typed = None;
         ps.job = None;
         ps.files = found.files;
@@ -181,7 +244,7 @@ impl App {
     }
 
     /// La ruta entera de uno de los ficheros encontrados (que vienen con «/»).
-    fn found_path(&self, file: usize) -> std::path::PathBuf {
+    pub fn found_path(&self, file: usize) -> std::path::PathBuf {
         let mut p = self.root.clone();
         p.extend(self.psearch.files[file].split('/'));
         p
@@ -206,7 +269,7 @@ impl App {
                     targets.push(None);
                     targets.push(Some((self.found_path(*file), 0, 0)));
                 }
-                Row::Hit { file, line, col, text: t, hl } => {
+                Row::Hit { file, line, col, text: t, hl, .. } => {
                     let head = format!("{:>6}:  ", line + 1);
                     let n = head.chars().count();
                     marks.push(crate::search::Match { line: targets.len(), start: n + hl.0, end: n + hl.1 });
@@ -244,7 +307,7 @@ impl App {
         self.psearch.focus = true;
     }
 
-    fn run_project_search(&mut self) {
+    pub fn run_project_search(&mut self) {
         let ps = &mut self.psearch;
         let key = (ps.query.clone(), ps.regex, ps.word, self.settings.ignore_case);
         ps.typed = None;
@@ -252,9 +315,11 @@ impl App {
             return;
         }
         ps.ran = Some(key.clone());
+        ps.off.clear();
         ps.scroll = 0.0;
         ps.closed.clear();
         if key.0.is_empty() {
+            ps.re = None;
             ps.rows.clear();
             ps.files.clear();
             ps.hits = 0;
@@ -264,6 +329,33 @@ impl App {
         }
         let root = self.root.clone();
         ps.job = Some(Job::start("buscar en el proyecto", &self.ctx, move |_| search(&root, &key.0, key.1, key.2, key.3)));
+    }
+
+    /// Recoge lo encontrado y repite la búsqueda si hace falta.
+    pub fn search_tick(&mut self) {
+        // Lo que llega del hilo.
+        if let Some((_, r)) = job::take(&mut self.psearch.job) {
+            let ps = &mut self.psearch;
+            match r {
+                Ok(found) => {
+                    ps.files = found.files;
+                    ps.rows = found.rows;
+                    ps.hits = found.hits;
+                    ps.truncated = found.truncated;
+                    ps.error = found.error;
+                    ps.re = found.re;
+                }
+                Err(e) => ps.error = Some(e.to_string()),
+            }
+        }
+        // Lo encontrado puede ya no estar donde estaba.
+        if std::mem::take(&mut self.psearch.rerun) && self.psearch.ran.is_some() {
+            // Lo que se había dejado fuera sigue fuera.
+            let off = std::mem::take(&mut self.psearch.off);
+            self.psearch.ran = None;
+            self.run_project_search();
+            self.psearch.off = off;
+        }
     }
 
     /// El panel, debajo del conmutador fichero / proyecto.
@@ -276,26 +368,7 @@ impl App {
         let mut y = top;
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
 
-        // Lo que llega del hilo.
-        if let Some((_, r)) = job::take(&mut self.psearch.job) {
-            let ps = &mut self.psearch;
-            match r {
-                Ok(found) => {
-                    ps.files = found.files;
-                    ps.rows = found.rows;
-                    ps.hits = found.hits;
-                    ps.truncated = found.truncated;
-                    ps.error = found.error;
-                }
-                Err(e) => ps.error = Some(e.to_string()),
-            }
-        }
-        // Lo encontrado puede ya no estar donde estaba.
-        if std::mem::take(&mut self.psearch.rerun) && self.psearch.ran.is_some() {
-            self.psearch.ran = None;
-            self.run_project_search();
-        }
-
+        self.search_tick();
         let qid = Id::unique("psearch-query");
         let before = self.psearch.query.clone();
         let resp = field(ui, Rect::from_min_size(pos2(x, y), vec2(w, fh)), qid, &mut self.psearch.query, "Buscar en el proyecto (Ctrl+Shift+F)", lk, false);
@@ -331,7 +404,32 @@ impl App {
             self.psearch.regex = regex;
             changed = true;
         }
-        y = rx_pos.y + bh + 6.0;
+        y = rx_pos.y + bh + 2.0;
+        checkbox(ui, pos2(x, y), bh, Id::unique("ps-replacing"), "Reemplazar", &mut self.psearch.replacing, lk);
+        y += bh + 6.0;
+        if self.psearch.replacing {
+            let rid = Id::unique("psearch-replace");
+            field(ui, Rect::from_min_size(pos2(x, y), vec2(w, fh)), rid, &mut self.psearch.replace, "Reemplazar por (Ctrl+H)", lk, false);
+            if std::mem::take(&mut self.psearch.focus_replace) {
+                ui.memory_mut(|m| m.request_focus(rid));
+            }
+            y += fh + 8.0;
+            let (n, _) = self.psearch.chosen_count();
+            let half = (w - 6.0) * 0.5;
+            let label = format!("{} ({n})", crate::i18n::tr("Reemplazar"));
+            let ready = n > 0 && self.psearch.settled() && self.menu.is_none() && self.dialog.is_none();
+            if button(ui, Rect::from_min_size(pos2(x, y), vec2(half, bh)), Id::unique("ps-replace"), &label, lk, ready, false).clicked() && ready {
+                self.replace_in_project();
+            }
+            let undo = !self.psearch.undo.is_empty();
+            let r = Rect::from_min_size(pos2(x + half + 6.0, y), vec2(half, bh));
+            let resp = button(ui, r, Id::unique("ps-undo"), "Deshacer", lk, undo, false);
+            if resp.clicked() && undo {
+                self.undo_replace();
+            }
+            resp.on_hover_text(crate::i18n::tr("Deshacer el último reemplazo, en todos sus ficheros"));
+            y += bh + 8.0;
+        }
         // Se busca solo, un momento después de dejar de escribir.
         let due = self.psearch.typed.as_ref().is_some_and(|(_, at)| at.elapsed().as_millis() > 350);
         if self.psearch.typed.is_some() && !due {
@@ -401,6 +499,9 @@ impl App {
             self.psearch.marked = None;
         }
         let marked = self.psearch.marked;
+        let replacing = self.psearch.replacing;
+        let mut flip = None;
+        let clip = ui.clip_rect();
         for (k, &i) in visible.iter().enumerate().skip(first).take((list.height() / row_h) as usize + 2) {
             let r = Rect::from_min_size(pos2(list.left() + 8.0, list.top() + k as f32 * row_h - scroll), vec2(list.width() - 16.0, row_h));
             let resp = ui.interact(r.intersect(list), Id::unique(("ps-row", i)), Sense::click());
@@ -414,6 +515,17 @@ impl App {
                 if let Some(at) = resp.interact_pointer_pos() {
                     context = Some((i, at));
                 }
+            }
+            // Con «Reemplazar», cada fila lleva su casilla: si va a cambiar.
+            let mut r = r;
+            if replacing {
+                let mut on = self.psearch.row_chosen(i);
+                ui.set_clip_rect(list.intersect(clip));
+                if checkbox(ui, pos2(r.left() + 2.0, r.top()), row_h, Id::unique(("ps-on", i)), "", &mut on, lk).0 {
+                    flip = Some((i, on));
+                }
+                ui.set_clip_rect(clip);
+                r.min.x += s * 1.15 + 6.0;
             }
             match &self.psearch.rows[i] {
                 Row::File { file, count } => {
@@ -440,7 +552,7 @@ impl App {
                         toggle = Some(*file);
                     }
                 }
-                Row::Hit { file, line, col, text, hl } => {
+                Row::Hit { file, line, col, text, hl, raw } => {
                     let num_w = s * 3.0;
                     p.text(pos2(r.left() + num_w, r.center().y), Align2::RIGHT_CENTER, line + 1, font.clone(), t.muted);
                     let mut job = LayoutJob::default();
@@ -455,8 +567,30 @@ impl App {
                     job.append(&chars[skip..a].iter().collect::<String>(), 0.0, plain.clone());
                     let mut marked = TextFormat::simple(font.clone(), t.fg);
                     marked.background = alpha(t.warn, 0.35);
-                    job.append(&chars[a..b].iter().collect::<String>(), 0.0, marked);
-                    job.append(&chars[b..].iter().collect::<String>(), 0.0, plain);
+                    match self.psearch.re.as_ref().filter(|_| replacing && self.psearch.chosen(*file, *line)) {
+                        // Lo que se quita, tachado, y lo que se pone, detrás.
+                        Some(re) => {
+                            let show = |b: &[u8]| String::from_utf8_lossy(b).replace('\t', " ");
+                            marked.background = alpha(t.red, 0.25);
+                            marked.strikethrough = egui::Stroke::new(1.0, t.red);
+                            let mut new = TextFormat::simple(font.clone(), t.fg);
+                            new.background = alpha(t.green, 0.3);
+                            let mut at = None;
+                            for (k, text) in crate::replace::swaps(re, raw, &self.psearch.with(&self.psearch.replace)) {
+                                if let Some(at) = at {
+                                    job.append(&show(&raw[at..k.start]), 0.0, plain.clone());
+                                }
+                                at = Some(k.end);
+                                job.append(&show(&raw[k]), 0.0, marked.clone());
+                                job.append(&show(&text), 0.0, new.clone());
+                            }
+                            job.append(&show(&raw[at.unwrap_or(raw.len())..]), 0.0, plain);
+                        }
+                        None => {
+                            job.append(&chars[a..b].iter().collect::<String>(), 0.0, marked);
+                            job.append(&chars[b..].iter().collect::<String>(), 0.0, plain);
+                        }
+                    }
                     let g = p.layout_job(job);
                     let clip = Rect::from_min_max(pos2(r.left() + num_w + 8.0, r.top()), r.max).intersect(list);
                     p.with_clip_rect(clip).galley(pos2(r.left() + num_w + 8.0, r.center().y - g.size().y * 0.5), g, t.fg);
@@ -465,6 +599,9 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some((i, on)) = flip {
+            self.psearch.choose(i, on);
         }
         if let Some(f) = toggle {
             if !self.psearch.closed.remove(&f) {

@@ -14,7 +14,7 @@ use crate::i18n::tr;
 use crate::widgets::{elide, outline_button, ui_bold, ui_font, Look};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -88,7 +88,7 @@ pub fn gdb() -> Option<PathBuf> {
 }
 
 /// Lo va mirando, para que no se note al empezar a depurar.
-fn gdb_soon() {
+pub fn gdb_soon() {
     std::thread::spawn(gdb);
 }
 
@@ -171,10 +171,38 @@ const GDB_CMDS: &[&str] = &[
     "p", "print", "bt", "backtrace", "where", "info", "i", "x", "set", "call", "display", "undisplay", "frame", "f", "up", "down", "list", "l", "ptype", "whatis", "finish", "watch", "rwatch", "awatch", "break", "b", "tbreak", "delete", "d", "disable", "enable", "disassemble", "shell", "echo", "output", "printf", "explore", "show", "help", "thread", "until", "advance", "return", "jump", "signal", "handle", "examine",
 ];
 
+/// gdb apunta el mensaje de un punto de parada sin mirar si se cumple su
+/// condición ni desde qué vez toca: se mira antes. Si otra versión de gdb lo
+/// hace de otra forma, se queda como estaba.
+const GDB_LOG: &str = "
+try:
+    import gdb
+    import gdb.dap.breakpoint as b
+    def cid_only_when(kind):
+        log = kind.stop
+        def stop(self):
+            if self.condition and not gdb.parse_and_eval(self.condition):
+                return False
+            # Unas versiones van descontando `ignore_count` y otras no: se
+            # cuenta aparte, y otra vez si se lo han vuelto a poner.
+            left = self.ignore_count
+            if left > getattr(self, 'cid_left', -1):
+                self.cid_skip = left
+            self.cid_left = left
+            self.cid_skip -= 1
+            return log(self) if self.cid_skip < 0 else False
+        kind.stop = stop
+    cid_only_when(b._PrintBreakpoint)
+except Exception:
+    pass
+";
+
 #[derive(Default)]
 pub struct Debug {
     /// Los puntos de parada (líneas desde 0), por fichero.
-    pub breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
+    pub breakpoints: BTreeMap<PathBuf, crate::breakpoint::Lines>,
+    /// La tarjeta donde se escribe la condición de uno.
+    pub edit: Option<crate::breakpoint::Edit>,
     pub session: Option<Session>,
     /// js-debug: la sesión de arriba (la del adaptador), mientras se depura en su hija.
     parent: Option<Session>,
@@ -183,6 +211,15 @@ pub struct Debug {
     pub console: String,
     pub history: Vec<String>,
     pub hist_pos: usize,
+}
+
+impl Debug {
+    /// Los de un fichero han cambiado: que lo sepa el depurador, si lo hay.
+    pub fn send_breakpoints(&mut self, path: &Path, lines: &crate::breakpoint::Lines) {
+        if let Some(s) = self.session.as_mut().filter(|s| s.state != State::Ended) {
+            s.set_breakpoints(path, lines);
+        }
+    }
 }
 
 /// Un mensaje DAP con su cabecera.
@@ -247,9 +284,9 @@ impl Session {
     }
 
     /// Los del usuario en ese fichero (líneas desde 0) y, si la lleva el agente, también los suyos.
-    pub fn set_breakpoints(&mut self, path: &Path, lines: &BTreeSet<usize>) {
+    pub fn set_breakpoints(&mut self, path: &Path, lines: &crate::breakpoint::Lines) {
         let (mut bps, tag) = self.agent.as_mut().map(|a| a.points_in(path)).unwrap_or_default();
-        bps.extend(lines.iter().map(|l| json!({"line": l + 1})));
+        bps.extend(lines.iter().map(|(l, r)| r.json(*l, &self.cfg.kind)));
         self.send("setBreakpoints", json!({"source": {"path": path, "name": path.file_name().map(|n| n.to_string_lossy().into_owned())}, "breakpoints": bps}), tag);
     }
 
@@ -561,6 +598,9 @@ impl App {
         let node = cfg.kind == DapKind::Node;
         let mut aw = split_args(&adapter);
         let bin = aw.remove(0);
+        if cfg.kind == DapKind::Gdb {
+            aw.extend(["-iex".into(), format!("python exec({})", json!(GDB_LOG))]);
+        }
         // js-debug escucha en un puerto (libre) en vez de hablar por stdio.
         let port = if node { std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()) } else { None };
         if let Some(p) = port {
@@ -668,23 +708,11 @@ impl App {
     }
 
     pub fn toggle_breakpoint(&mut self, line: Option<usize>) {
-        gdb_soon();
         let Some(d) = self.doc() else { return };
         let Some(path) = d.path.clone() else { return };
         let line = line.unwrap_or_else(|| d.buf.line_of(d.caret));
-        let set = self.debug.breakpoints.entry(path.clone()).or_default();
-        if !set.remove(&line) {
-            set.insert(line);
-        }
-        let set = set.clone();
-        if set.is_empty() {
-            self.debug.breakpoints.remove(&path);
-        }
-        if let Some(s) = &mut self.debug.session {
-            if s.state != State::Ended {
-                s.set_breakpoints(&path, &set);
-            }
-        }
+        let there = self.debug.breakpoints.get(&path).is_some_and(|l| l.contains_key(&line));
+        self.breakpoint_set(path, line, (!there).then(Default::default));
     }
 
     /// La consola de depuración: evalúa una expresión (o una orden del depurador).

@@ -114,6 +114,8 @@ pub struct Settings {
     pub inline_blame: bool,
     /// Las pistas de tipos del servidor de lenguaje, al final de la línea.
     pub inlay_hints: bool,
+    /// Al depurar, los valores de las variables junto al código.
+    pub debug_values: bool,
     /// Cada pareja de paréntesis de un color.
     pub rainbow: bool,
     /// Marcar los caracteres invisibles, los de dirección y las letras que engañan.
@@ -283,6 +285,7 @@ impl Default for Settings {
             git_gutter: true,
             inline_blame: false,
             inlay_hints: true,
+            debug_values: true,
             rainbow: true,
             unicode_marks: true,
             ref_counts: true,

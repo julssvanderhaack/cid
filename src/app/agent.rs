@@ -35,6 +35,7 @@ impl App {
             Action::AiCommitMessage(amend) => self.ai_commit_message(amend, ctx),
             Action::AiFixOutput => self.ai_fix_output(ctx),
             Action::AiFixTest(p, n) => self.ai_fix_test(&p, &n, ctx),
+            Action::AiFixOrder(n) => self.ai_fix_order(n, ctx),
             Action::AiTerminal(explain) => self.ai_terminal(explain, ctx),
             Action::AiInline => self.inline_open(),
             Action::AiReview => self.ai_review(ctx),

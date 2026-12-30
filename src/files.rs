@@ -183,6 +183,7 @@ impl App {
         }
         for (_, path) in &reloaded {
             self.index_changed(path);
+            self.lsp_saved(path);
         }
         if let Some((name, _)) = reloaded.first() {
             self.say(format!("{name}: {}", tr("ha cambiado en el disco; vuelto a leer")), false);

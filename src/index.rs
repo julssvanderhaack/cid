@@ -28,7 +28,7 @@ pub struct Index {
     pub all: Vec<PathBuf>,
 }
 
-const MAX_FILES: usize = 30_000;
+pub const MAX_FILES: usize = 30_000;
 const MAX_SIZE: u64 = 1_500_000;
 const SKIP_DIRS: &[&str] = &["target", "node_modules", "build", "dist", "vendor", "__pycache__", ".git", ".venv", "venv"];
 

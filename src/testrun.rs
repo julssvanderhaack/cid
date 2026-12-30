@@ -84,7 +84,7 @@ pub fn scan_project(root: &Path) -> (Vec<FileTests>, Vec<PathBuf>) {
 
 /// Varias órdenes, una tras otra pase lo que pase con la anterior; con `sh`,
 /// el resultado es un fallo si ha fallado cualquiera (con `cmd`, el de la última).
-fn chain(cmds: &[String]) -> String {
+pub fn chain(cmds: &[String]) -> String {
     if cmds.len() == 1 {
         cmds[0].clone()
     } else if cfg!(windows) {
@@ -536,11 +536,18 @@ impl App {
     }
 
     pub fn start_tests(&mut self, which: Vec<(PathBuf, String)>, title: String, cmd: String, ctx: &egui::Context) {
+        self.run_task(title, cmd, ctx);
         for k in &which {
             self.tests.results.insert(k.clone(), None);
         }
-        self.run_task(title, cmd, ctx);
         self.tests.running = Some(which);
+    }
+
+    /// Se han cortado a medias: ni bien ni mal, sin probar.
+    pub fn tests_dropped(&mut self) {
+        for k in self.tests.running.take().into_iter().flatten() {
+            self.tests.results.remove(&k);
+        }
     }
 
     /// Al acabar la tarea: lo que ha salido de cada prueba.

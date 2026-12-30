@@ -78,6 +78,7 @@ impl Rig {
             coverage: &[],
             bulb: None,
             hints: &[],
+            values: &[],
             unicode: true,
             block_caret: false,
             ghost: None,

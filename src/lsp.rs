@@ -157,6 +157,8 @@ pub struct Lsp {
     ready: bool,
     /// Se ha cerrado solo (y ya se ha apuntado).
     gone: bool,
+    /// Quiere que se le avise al guardar, y si además quiere el texto.
+    on_save: Option<bool>,
     queue: Vec<Value>,
     open: HashMap<PathBuf, (i64, u64)>, // la versión mandada y la del texto
     pending: HashMap<i64, Req>,
@@ -295,6 +297,7 @@ impl Lsp {
             next_id: 1,
             ready: false,
             gone: false,
+            on_save: None,
             queue: vec![],
             open: HashMap::new(),
             pending: HashMap::new(),
@@ -308,7 +311,7 @@ impl Lsp {
                 "workspaceFolders": [{"uri": root_uri, "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}],
                 "capabilities": {
                     "textDocument": {
-                        "synchronization": {"didSave": false},
+                        "synchronization": {"didSave": true},
                         "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext"]}},
                         "hover": {"contentFormat": ["plaintext", "markdown"]},
                         "signatureHelp": {"signatureInformation": {"documentationFormat": ["plaintext"]}},
@@ -371,6 +374,30 @@ impl Lsp {
                     "params": {"textDocument": {"uri": u, "version": n}, "contentChanges": [{"text": text()}]}}));
             }
             _ => {}
+        }
+    }
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.open.contains_key(path)
+    }
+
+    /// Lo que tiene de ese fichero ya está en el disco. Muchos servidores
+    /// (rust-analyzer con `cargo check`, clangd con las cabeceras) no vuelven
+    /// a comprobar hasta que se les dice. Si aún está arrancando no hace falta.
+    pub fn saved(&mut self, path: &Path, text: &str) {
+        let Some(with_text) = self.on_save.filter(|_| self.is_open(path)) else { return };
+        let mut params = json!({"textDocument": {"uri": uri(path)}});
+        if with_text {
+            params["text"] = json!(text);
+        }
+        self.send(json!({"jsonrpc": "2.0", "method": "textDocument/didSave", "params": params}));
+    }
+
+    /// Ficheros del proyecto que han cambiado en el disco, abiertos o no.
+    pub fn disk_changed(&mut self, changes: &[(PathBuf, crate::disk::Change)]) {
+        if self.ready {
+            let list: Vec<Value> = changes.iter().map(|(p, c)| json!({"uri": uri(p), "type": *c as u8})).collect();
+            self.write(json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": list}}));
         }
     }
 
@@ -533,6 +560,7 @@ impl Lsp {
             let Some(id) = id.and_then(|i| i.as_i64()) else { continue };
             if id == 0 {
                 self.ready = true;
+                self.on_save = wants_save(&msg["result"]["capabilities"]["textDocumentSync"]);
                 self.write(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
                 for v in std::mem::take(&mut self.queue) {
                     self.write(v);
@@ -657,6 +685,27 @@ impl Lsp {
             }
         }
         out
+    }
+}
+
+/// Si el servidor quiere saber que se ha guardado (y si quiere el texto), según
+/// su `textDocumentSync`. Los que solo dan un número lo quieren sin el texto.
+fn wants_save(sync: &Value) -> Option<bool> {
+    match &sync["save"] {
+        Value::Bool(true) => Some(false),
+        Value::Object(o) => Some(o.get("includeText").and_then(|v| v.as_bool()).unwrap_or(false)),
+        _ => sync.as_u64().filter(|n| *n > 0).map(|_| false),
+    }
+}
+
+#[test]
+fn quien_quiere_saber_que_se_ha_guardado() {
+    assert_eq!(wants_save(&json!({"openClose": true, "change": 2, "save": true})), Some(false));
+    assert_eq!(wants_save(&json!({"save": {"includeText": true}})), Some(true));
+    assert_eq!(wants_save(&json!({"save": {}})), Some(false));
+    assert_eq!(wants_save(&json!(2)), Some(false));
+    for no in [json!({"openClose": true}), json!({"save": false}), json!(0), Value::Null] {
+        assert_eq!(wants_save(&no), None, "{no}");
     }
 }
 

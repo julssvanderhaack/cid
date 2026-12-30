@@ -45,7 +45,7 @@ pub struct EdCx<'a> {
     /// Las palabras mal escritas y qué se mira.
     pub spell: Option<(crate::spell::Scope, &'a std::collections::HashSet<String>)>,
     /// Los puntos de parada (si el fichero puede tenerlos) y dónde está parado el depurador.
-    pub breakpoints: Option<Option<&'a std::collections::BTreeSet<usize>>>,
+    pub breakpoints: Option<Option<&'a crate::breakpoint::Lines>>,
     pub exec: Option<usize>,
     /// Los paréntesis de un color por pareja.
     pub rainbow: bool,
@@ -57,6 +57,8 @@ pub struct EdCx<'a> {
     pub bulb: Option<usize>,
     /// Las pistas de tipos al final de cada línea: (línea, texto), en orden.
     pub hints: &'a [(usize, String)],
+    /// Con el depurador parado, lo que valen las variables de cada línea, en orden.
+    pub values: &'a [(usize, String)],
     /// Marcar los caracteres invisibles o engañosos.
     pub unicode: bool,
     /// El cursor como un bloque (el modo Normal de Vim).
@@ -85,6 +87,8 @@ pub struct EdOut {
     pub hunk: Option<(usize, Pos2)>,
     /// Pulsado a la izquierda del número: poner o quitar un punto de parada.
     pub breakpoint: Option<usize>,
+    /// Lo mismo con el botón derecho: escribir su condición.
+    pub breakpoint_rule: Option<usize>,
     /// Un botón de un conflicto.
     pub conflict: Option<(usize, u8)>,
     /// Se ha pulsado la bombilla: dónde.
@@ -654,6 +658,12 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         let in_fold = p.x > gutter.right() - fold_w - 3.0;
         let in_git = p.x < gutter.left() + 9.0 && cx.git;
         let in_bp = cx.breakpoints.is_some() && p.x >= gutter.left() + 9.0 && p.x < gutter.left() + 22.0;
+        if in_bp && gresp.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked()) {
+            let (line, _, _) = hit(ui, doc, p);
+            out.breakpoint_rule = Some(line);
+            out.clicked = true;
+            out.context = None;
+        }
         let git_hit = if pressed && gresp.contains_pointer() && in_git {
             let (line, _, _) = hit(ui, doc, p);
             doc.git.hunks.iter().position(|h| (line >= h.start && line < h.start + h.len) || (h.len == 0 && (h.start == line || h.start == line + 1)))
@@ -1136,6 +1146,13 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
             painter.galley(pos2(ex + cw, ey + (lh - galley.size().y) * 0.5), galley.clone(), t.muted);
             ex += cw + galley.size().x;
         }
+        if let Ok(k) = cx.values.binary_search_by_key(&line, |(l, _)| *l) {
+            let galley = painter.layout_no_wrap(cx.values[k].1.clone(), fonts.italic.clone(), t.accent);
+            let at = pos2(ex + cw * 2.0, ey + (lh - galley.size().y) * 0.5);
+            painter.rect_filled(Rect::from_min_size(at, galley.size()).expand2(vec2(cw * 0.5, 0.0)), 3.0, alpha(t.accent, 0.1));
+            ex += cw * 2.5 + galley.size().x;
+            painter.galley(at, galley, t.accent);
+        }
         if let Some((bl, btext)) = cx.blame.filter(|(l, _)| *l == line) {
             let _ = bl;
             painter.text(pos2(ex + cw * 2.0, ey + lh * 0.5), Align2::LEFT_CENTER, btext, fonts.italic.clone(), alpha(t.muted, 0.75));
@@ -1173,8 +1190,19 @@ pub fn editor_ui(ui: &mut Ui, rect: Rect, doc: &mut Doc, cx: &EdCx) -> EdOut {
         }
         // Los puntos de parada y la línea donde está parado el depurador.
         if let Some(Some(bps)) = cx.breakpoints {
-            if bps.contains(&line) {
-                gp.circle_filled(pos2(gutter.left() + 15.0, y + lh * 0.5), (lh * 0.26).min(6.0), t.red);
+            if let Some(r) = bps.get(&line) {
+                let (c, rad) = (pos2(gutter.left() + 15.0, y + lh * 0.5), (lh * 0.26).min(6.0));
+                if !r.log.is_empty() {
+                    // No para: un rombo.
+                    let d = rad * 1.15;
+                    gp.add(egui::Shape::convex_polygon(vec![pos2(c.x, c.y - d), pos2(c.x + d, c.y), pos2(c.x, c.y + d), pos2(c.x - d, c.y)], t.red, egui::Stroke::NONE));
+                } else {
+                    gp.circle_filled(c, rad, t.red);
+                }
+                // Con condición: una raya dentro.
+                if !r.plain() {
+                    gp.hline(c.x - rad * 0.5..=c.x + rad * 0.5, c.y, egui::Stroke::new(1.5, t.bg));
+                }
             }
         }
         // La cobertura: verde lo que pasan las pruebas, rojo lo que no, naranja a medias.

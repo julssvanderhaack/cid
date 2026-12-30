@@ -894,6 +894,7 @@ impl App {
                         changed |= check(ui, &mut y, "unicode", "Marcar caracteres invisibles o que engañan", &mut st.unicode_marks);
                         changed |= check(ui, &mut y, "preview_follow", "La vista previa al lado sigue al cursor", &mut st.preview_follow);
                         changed |= check(ui, &mut y, "hints", "Tipos deducidos al final de la línea (servidor de lenguaje)", &mut st.inlay_hints);
+                        changed |= check(ui, &mut y, "values", "Al depurar, los valores de las variables junto al código", &mut st.debug_values);
                         changed |= check(ui, &mut y, "refcounts", "Cuántas veces se usa cada función (servidor de lenguaje)", &mut st.ref_counts);
                         }
                     }
@@ -1466,6 +1467,7 @@ const SETTINGS_INDEX: &[(u8, &str, &str)] = &[
     (0, "Se ve en el editor", "Cada pareja de paréntesis de un color"),
     (0, "Se ve en el editor", "La vista previa al lado sigue al cursor"),
     (0, "Se ve en el editor", "Tipos deducidos al final de la línea (servidor de lenguaje)"),
+    (0, "Se ve en el editor", "Al depurar, los valores de las variables junto al código"),
     (0, "Se ve en el editor", "Marcar caracteres invisibles o que engañan"),
     (0, "Se ve en el editor", "Cuántas veces se usa cada función (servidor de lenguaje)"),
     (1, "Líneas largas", "Líneas largas"),

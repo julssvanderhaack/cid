@@ -81,6 +81,8 @@ pub struct DiffView {
     pub review_parts: bool,
     /// La barra de ficheros, en la pestaña de los cambios del agente.
     pub files: Option<Box<crate::agentdiff::FileList>>,
+    /// Son los cambios de un fichero de git: cada bloque se puede preparar.
+    pub stage: Option<crate::gitpart::Stage>,
 }
 
 /// Un sitio del texto que se ve: la fila (de `disp`) y la letra.
@@ -268,6 +270,7 @@ impl DiffView {
             review: None,
             review_parts: true,
             files: None,
+            stage: None,
         };
         v.layout();
         v
@@ -308,6 +311,21 @@ impl DiffView {
         self.unified = true;
         self.layout();
         self.jump = true;
+    }
+
+    /// Las líneas de un bloque, a cada lado.
+    pub fn block(&self, k: usize) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        self.hunks.get(k).cloned()
+    }
+
+    #[cfg(test)]
+    pub fn blocks_len(&self) -> usize {
+        self.hunks.len()
+    }
+
+    /// Los dos textos que se comparan.
+    pub fn texts(&self) -> (String, String) {
+        (self.a_lines.concat(), self.b_lines.concat())
     }
 
     /// Ya se ha decidido cada bloque.
@@ -634,6 +652,7 @@ impl DiffView {
                             Key::End => self.scroll = f32::MAX,
                             Key::N | Key::F8 => self.step(1),
                             Key::P | Key::F7 => self.step(-1),
+                            Key::Enter if self.stage.is_some() && self.review.is_none() && !self.blocks.is_empty() => action = Some(Action::Git(crate::git::GitOp::Block(self.current))),
                             Key::Enter | Key::Delete if self.review.is_some() => {
                                 let cur = self.current;
                                 self.decide(Some(cur), *key == Key::Enter);
@@ -942,6 +961,26 @@ impl DiffView {
                 if yes.is_some() {
                     action = Some(Action::ReviewDecided);
                 }
+            }
+        }
+        // De un fichero de git: un botón en cada bloque para prepararlo o quitarlo.
+        if let Some(st) = self.stage.as_ref().filter(|_| self.review.is_none()) {
+            let right = cols.last().map_or(body.right(), |c| c.right()) - 6.0;
+            let bh = (lh * 1.05).round().max(s * 1.5);
+            let (icon, color, tip) = if st.staged { (Icon::Undo, t.red, "Quitar este cambio del commit (Intro)") } else { (Icon::Plus, t.green, "Preparar este cambio para el commit (Intro)") };
+            for (k, &row) in self.blocks.iter().enumerate() {
+                let y = body.top() + row as f32 * lh - self.scroll;
+                let r = Rect::from_min_size(pos2(right - bh * 1.2, y + 1.0), vec2(bh * 1.2, bh - 2.0));
+                if r.top() < body.top() || r.bottom() > body.bottom() {
+                    continue;
+                }
+                let rr = ui.interact(r, id.with(("stage", k)), Sense::click());
+                p.rect_filled(r, 4.0, if rr.hovered() { mix(color, t.fg, 0.15) } else { color });
+                draw_icon(&p, Rect::from_center_size(r.center(), vec2(bh * 0.5, bh * 0.5)), icon, t.bg, t.bg);
+                if rr.clicked() {
+                    action = Some(Action::Git(crate::git::GitOp::Block(k)));
+                }
+                rr.on_hover_text(tr(tip));
             }
         }
         if self.same() && n == 0 {

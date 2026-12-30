@@ -59,6 +59,7 @@ mod diag;
 mod fault;
 mod crumbs;
 mod diff;
+mod disk;
 mod doc;
 mod editor;
 mod drive;
@@ -234,6 +235,7 @@ fn after_frame(app: &mut app::App, ctx: &egui::Context) {
     app.output_tick();
     app.format_tick();
     app.files_tick(ctx);
+    app.disk_tick(ctx);
     app.agent_tick();
     app.quick_tick();
     app.checkpoint_tick();

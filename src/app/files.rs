@@ -365,6 +365,7 @@ impl App {
         self.term_cur = 0;
         self.term_open = false;
         self.lsps.clear();
+        self.disk = Default::default();
         self.lsp_failed.clear();
         self.trust = None;
         self.code = Default::default();
@@ -537,6 +538,7 @@ impl App {
         }
         self.explorer.refresh();
         self.index_changed(&path);
+        self.lsp_saved(&path);
         true
     }
 

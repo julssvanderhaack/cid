@@ -5,6 +5,11 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+### Arreglos
+
+- **Los errores se ponen al día al guardar**: Cid no avisaba al servidor de lenguaje, y los que comprueban al guardar (rust-analyzer con `cargo check`, clangd con las cabeceras) seguían enseñando lo de antes. Ahora se entera también de lo que cambia fuera del editor: el agente, un `git checkout`, un script.
+- **Escribir en un fichero grande que está en git ya no se frena**: las marcas del margen se calculan aparte, al parar de escribir, y mientras tanto bajan y suben con su texto.
+
 ## 0.9.11 · 28 de diciembre de 2026
 
 ### Arreglos

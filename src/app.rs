@@ -228,6 +228,7 @@ pub struct App {
     pub show_at: Option<egui::Pos2>,
     pub macro_last: Vec<egui::Event>,
     pub gitline: crate::gitline::GitLine,
+    pub disk: crate::disk::Disk,
     /// Las pestañas con resultados de búsqueda: a dónde lleva cada línea y qué se marca.
     pub search_tabs: HashMap<u64, (Vec<Option<(PathBuf, usize, usize)>>, Vec<crate::search::Match>)>,
     pub watch: crate::files::Watch,
@@ -419,6 +420,7 @@ impl App {
             show_at: None,
             macro_last: Vec::new(),
             gitline: Default::default(),
+            disk: Default::default(),
             search_tabs: HashMap::new(),
             watch: Default::default(),
             agent: Default::default(),

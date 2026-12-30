@@ -214,6 +214,57 @@ impl App {
         }
     }
 
+    /// Un documento abierto y el disco vuelven a decir lo mismo (se ha guardado,
+    /// o se ha vuelto a leer): que lo sepan los servidores.
+    pub(crate) fn lsp_saved(&mut self, path: &Path) {
+        self.disk.ours(path);
+        if self.lsps.is_empty() {
+            return;
+        }
+        let Some(doc) = self.docs.iter().find(|d| d.path.as_deref() == Some(path) && !d.is_media()) else { return };
+        for l in self.lsps.values_mut() {
+            l.disk_changed(&[(path.to_path_buf(), crate::disk::Change::Changed)]);
+            if l.is_open(path) {
+                let text = doc.buf.text();
+                l.sync(path, "", doc.buf.version(), || text.clone());
+                l.saved(path, &text);
+            }
+        }
+        self.lsp_recheck(&[path]);
+    }
+
+    /// Ha cambiado algo fuera del editor. Lo que esté abierto se avisa al
+    /// volver a leerlo (`files_tick`).
+    pub(crate) fn lsp_disk_changed(&mut self, changes: &[(PathBuf, crate::disk::Change)]) {
+        for l in self.lsps.values_mut() {
+            l.disk_changed(changes);
+        }
+        let closed: Vec<&Path> = changes.iter().map(|c| c.0.as_path()).filter(|p| !self.docs.iter().any(|d| d.path.as_deref() == Some(*p))).collect();
+        self.lsp_recheck(&closed);
+    }
+
+    /// Que vuelvan a comprobar por unos ficheros que no tienen abiertos: los
+    /// que lo hacen al guardar no se mueven si no se les dice que se ha
+    /// guardado alguno de los suyos.
+    fn lsp_recheck(&mut self, paths: &[&Path]) {
+        for (key, l) in self.lsps.iter_mut() {
+            let theirs = paths.iter().filter(|p| !l.is_open(p)).any(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let syntax = &self.syn.set.syntaxes()[self.syn.detect(&name, "")].name;
+                crate::lsp::server_for(syntax).is_some_and(|(cmds, _)| cmds.iter().any(|c| c[0] == key))
+            });
+            if !theirs {
+                continue;
+            }
+            let open = self.docs.iter().filter(|d| !d.dirty() && !d.is_media()).find_map(|d| d.path.as_ref().filter(|p| l.is_open(p)).map(|p| (d, p)));
+            if let Some((d, p)) = open {
+                let text = d.buf.text();
+                l.sync(p, "", d.buf.version(), || text.clone());
+                l.saved(p, &text);
+            }
+        }
+    }
+
     pub fn poll_lsp(&mut self) {
         self.poll_index();
         self.sync_lsp();

@@ -169,7 +169,7 @@ El lápiz de la barra de arriba abre las herramientas de edición, agrupadas: l�
 
 ### El botón Mostrar
 
-El ojo de la barra de abajo, **Mostrar**, enciende y apaga lo que quieres tener a la vista: el minimapa, la cabecera fija, la ruta y los símbolos, las guías de sangría, los paréntesis de colores, las muestras de colores, los caracteres invisibles, los tipos deducidos, cuántas veces se usa cada función, las marcas y el autor de git, el ajuste de línea y las sugerencias (palabras, esqueletos e IA). El menú se abre hacia arriba y se queda abierto para cambiar varias cosas seguidas.
+El ojo de la barra de abajo, **Mostrar**, enciende y apaga lo que quieres tener a la vista: el minimapa, la cabecera fija, la ruta y los símbolos, las guías de sangría, los paréntesis de colores, las muestras de colores, los caracteres invisibles, los tipos deducidos, los valores al depurar, cuántas veces se usa cada función, las marcas y el autor de git, el ajuste de línea y las sugerencias (palabras, esqueletos e IA). El menú se abre hacia arriba y se queda abierto para cambiar varias cosas seguidas.
 
 ![El menú Mostrar](docs/capturas/manual-mostrar.png)
 
@@ -407,6 +407,8 @@ Cid encierra en un recuadro los caracteres que no se ven o que se confunden con 
 
 **Ctrl+Shift+F** busca en todos los ficheros a la vez, saltándose lo que ignora git. Los resultados salen agrupados por fichero; un clic lleva a la línea.
 
+Para cambiarlo en todos, marca **Reemplazar** (o pulsa **Ctrl+H** ahí): cada línea enseña lo que se quita y lo que se pone, y con su casilla se deja fuera la que no quieras, o el fichero entero. **Deshacer** lo devuelve todo a la vez, salvo las líneas que hayas cambiado después. Lo que tengas abierto y sin guardar se cambia, pero no se guarda.
+
 ![Resultados de buscar en todo el proyecto](docs/capturas/manual-buscar-proyecto.png)
 
 El botón con forma de pestañas que hay junto al resumen abre los resultados en una pestaña normal, para leerlos con calma o dejarlos abiertos mientras haces otra búsqueda.
@@ -575,14 +577,14 @@ El icono de las ramas de la barra lateral (Ctrl+Shift+G).
 ![El panel de git, con el mensaje del commit escrito por la IA](docs/capturas/manual-git.png)
 
 - **Traer**, **Bajar** y **Subir** hablan con el servidor (fetch, pull y push); **Más** tiene ramas, etiquetas, stash, deshacer el último commit y cualquier otra orden de git.
-- En **Cambios**, un clic en un fichero enseña lo que ha cambiado; al pasar el ratón salen **+**, que lo prepara para el commit, y una flecha que descarta lo cambiado.
+- En **Cambios**, un clic en un fichero enseña lo que ha cambiado; al pasar el ratón salen **+**, que lo prepara para el commit, y una flecha que descarta lo cambiado. Dentro, el **+** de cada cambio prepara solo ese.
 - Escribe el mensaje, o pulsa la **chispa** para que lo escriba la IA, y pulsa **Commit de todo** (**Commit**, si has preparado solo algunos ficheros). «Enmendar el último» cambia el commit anterior en vez de hacer otro.
 - **Revisar con IA** lee lo que va en el commit y [deja notas en sus líneas](#botones-de-ia).
 - Si la carpeta aún no está en git, aquí sale el botón para crear el repositorio.
 
 ### Las marcas en el margen
 
-Junto a los números de línea: **verde** lo nuevo, **azul** lo cambiado, **rojo** lo borrado. Al pulsar una se ve el cambio y se puede deshacer. Con **Mostrar → Autor de cada línea (git)** (Ctrl+Alt+A), en la línea del cursor sale en gris quién la cambió por última vez.
+Junto a los números de línea: **verde** lo nuevo, **azul** lo cambiado, **rojo** lo borrado. Al pulsar una se ve el cambio, y se puede deshacer o **preparar para el commit** solo ese, sin el resto del fichero. Con **Mostrar → Autor de cada línea (git)** (Ctrl+Alt+A), en la línea del cursor sale en gris quién la cambió por última vez.
 
 ### El historial
 
@@ -646,6 +648,7 @@ Con gdb o lldb para los lenguajes compilados, y debugpy para Python. El gdb tien
 | Qué | Tecla |
 |---|---|
 | Poner o quitar un punto de parada | F9 (o clic a la izquierda del número) |
+| Punto de parada con condición | Shift+F9 (o el botón derecho en el mismo sitio) |
 | Seguir | F5 |
 | Siguiente línea | F10 |
 | Entrar en la función | F11 |
@@ -658,6 +661,8 @@ Abajo salen la pila, las variables y una **consola** donde puedes evaluar expres
 
 Cada prueba del fichero (Rust, Python, Go, JavaScript, Ada…) lleva un ▶ al final de su línea: al pulsarlo se ejecuta esa sola y queda marcada con ✓ o ✗. En C y C++ con CMake, cada `add_test` del `CMakeLists.txt`.
 
+Para que una se repita sola cada vez que guardes, pulsa las dos flechas que salen al pasar el ratón por ella en el panel (o «Repetir esta prueba al guardar», con el botón derecho en el código).
+
 El panel **Pruebas** (el matraz) las reúne todas, por fichero. Desde ahí se ejecutan todas o solo las que fallaron, y **Cobertura** colorea las líneas que las pruebas recorren (verde) y las que no (rojo). Vale para C y C++ con CMake, Ada, Rust, Python, JavaScript y Go; lo compilado se vuelve a compilar aparte la primera vez.
 
 En Python, Cid usa el `.venv` del proyecto si lo hay. Sin pytest, pasa las pruebas con unittest.
@@ -669,6 +674,8 @@ En Python, Cid usa el `.venv` del proyecto si lo hay. Sin pytest, pasa las prueb
 ## 11. La terminal
 
 **Ctrl+J** abre la terminal abajo, en la carpeta del proyecto. El `+` abre otra en una pestaña nueva. Con Ctrl pulsado se subrayan los `fichero:línea` y las direcciones web de la salida, y Ctrl+clic los abre.
+
+Con bash, una raya a la izquierda de cada orden dice cómo le fue: verde si acabó bien, roja si falló, del color del tema mientras sigue en marcha. **Ctrl+Shift+↑** y **Ctrl+Shift+↓** saltan de una orden a otra; el botón derecho sobre una copia solo su salida. Junto a la última que ha fallado sale **Que lo arregle el agente**.
 
 ![La terminal con la salida de un programa](docs/capturas/manual-ventana.png)
 
@@ -871,7 +878,7 @@ Elige código (o deja el cursor en una línea), pulsa **Ctrl+I** y escribe qué 
   ![Una nota de la revisión en la línea del fallo, con el arreglo propuesto](docs/capturas/manual-revision-ia.png)
 
 - **Arreglar con IA**: en la Salida de una tarea que falla, y en el panel de Pruebas al pasar el ratón por una que falla.
-- **Terminal**: el botón derecho explica o arregla lo elegido (o lo último que se ve).
+- **Terminal**: junto a la última orden que ha fallado sale «Que lo arregle el agente», y el botón derecho explica o arregla lo elegido (o lo último que se ve).
 - **Conflictos**: «Juntarlos con IA», en la ventana de fusionar.
 
 Los usa el agente que tengas elegido y cuentan como uso de tu cuenta. Con Claude, el modelo se cambia en **Ajustes → Modelos de IA → Preguntas sueltas**. Las [sugerencias al escribir](#sugerencias-de-la-ia) están en el capítulo del editor.
@@ -941,7 +948,7 @@ En **Apariencia → Editor** se encienden y apagan las ayudas que se ven en el e
 
 ![Lo que se ve en el editor](docs/capturas/manual-ajustes-ver.png)
 
-**Ajustes del editor**: las líneas largas, el margen derecho, lo que hace al escribir y al guardar, la ortografía, git, las tareas y la terminal.
+**Ajustes del editor**: las líneas largas, el margen derecho, lo que hace al escribir y al guardar, la ortografía, git, las tareas y la terminal. Si el proyecto tiene un fichero `.editorconfig`, lo que diga de la sangría, el fin de línea, los espacios del final y la codificación manda sobre esto.
 
 ![Ajustes del editor](docs/capturas/manual-ajustes-editor.png)
 
@@ -977,6 +984,7 @@ Los más útiles. **Ficheros y ventana**:
 | Pestaña siguiente / anterior | Ctrl+AvPág / Ctrl+RePág |
 | Explorador / git / navegar / pestañas | Ctrl+Shift+E / G / N / T |
 | Barra lateral / terminal | Ctrl+B / Ctrl+J |
+| Orden anterior / siguiente de la terminal | Ctrl+Shift+↑ / Ctrl+Shift+↓ |
 | Vista previa / vista partida | Ctrl+Shift+V / Ctrl+\ |
 | Ventana nueva / pantalla completa | Ctrl+Alt+N / F11 |
 | Ajustes / salir | Ctrl+, / Ctrl+Q |

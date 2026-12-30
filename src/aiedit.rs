@@ -416,6 +416,7 @@ impl App {
             rows.push(n.to.max(n.from + 1) - 1);
             bands.push((n.from, n.to - n.from, t.accent));
         }
+        rows.extend(self.debug.edit.as_ref().and_then(|e| e.line_in(d.id)));
         (rows, bands)
     }
 }

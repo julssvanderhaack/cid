@@ -299,9 +299,14 @@ impl Doc {
 
     /// Quita los espacios del final de las líneas. Devuelve cuántas ha tocado.
     pub fn trim_trailing(&mut self) -> usize {
+        self.trim_trailing_but(None)
+    }
+
+    /// Lo mismo, sin tocar esa línea (en la que se está escribiendo).
+    pub fn trim_trailing_but(&mut self, but: Option<usize>) -> usize {
         let caret = self.caret;
         let mut edits: Vec<(usize, usize)> = Vec::new();
-        for line in 0..self.buf.len_lines() {
+        for line in (0..self.buf.len_lines()).filter(|l| Some(*l) != but) {
             let text = self.buf.line_text(line);
             let keep = text.trim_end_matches([' ', '\t']).chars().count();
             let n = text.chars().count();

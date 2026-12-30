@@ -2077,6 +2077,7 @@ impl App {
             { let _t = crate::prof::t("refresh_search"); self.search_again(true); }
             let show_matches = self.search_active();
             let hints = self.eol_hints();
+            let values = self.debug_values();
             let test_marks = self.test_marks();
             let cov_marks = self.coverage_marks();
             let (ai_lines, ai_bands) = self.ai_bands();
@@ -2113,6 +2114,7 @@ impl App {
                 diags: self.docs[self.active].path.as_ref().and_then(|p| self.code.diags.get(p)).map(|v| v.as_slice()).unwrap_or(&[]),
                 bulb: self.code.bulb.as_ref().filter(|b| b.0 == self.docs[self.active].id).map(|b| b.2),
                 hints: &hints,
+                values: &values,
                 rainbow: self.settings.rainbow,
                 unicode: self.settings.unicode_marks,
                 block_caret: self.settings.vim && self.vim.block_caret(),
@@ -2149,12 +2151,16 @@ impl App {
             }
             if let Some((i, at)) = out.hunk {
                 self.gitline.view = Some((self.docs[self.active].id, i, at));
+                self.gitline.can = self.hunk_can(i);
             }
             if let Some((i, c)) = out.conflict {
                 self.resolve_conflict(i, c);
             }
             if let Some(l) = out.breakpoint {
                 self.actions.push(Action::ToggleBreakpoint(Some(l)));
+            }
+            if let Some(l) = out.breakpoint_rule {
+                self.breakpoint_edit(Some(l));
             }
             if let Some((a, b, c, at)) = out.color {
                 let d = &self.docs[self.active];
@@ -2199,6 +2205,7 @@ impl App {
                         MenuItem::sub("Plegar y marcadores", self.fold_menu()),
                         MenuItem::new("Comparar…", "", Action::Compare),
                         MenuItem::new("Punto de parada", "F9", Action::ToggleBreakpoint(None)).enabled(d.path.is_some()),
+                        MenuItem::new("Punto de parada con condición…", "Shift+F9", Action::EditBreakpoint).enabled(d.path.is_some()),
                     ]);
                 // Claude: preguntar por lo elegido (o por el fichero).
                 if self.settings.agent_panel {
@@ -2221,6 +2228,10 @@ impl App {
                 if !test_marks.is_empty() {
                     rest.push(MenuItem::new("Ejecutar esta prueba", "", Action::RunTest(None)).sep());
                     rest.push(MenuItem::new("Ejecutar las pruebas del fichero", "", Action::RunFileTests));
+                    if let Some(k) = self.retest_here() {
+                        let label = if self.retest.chosen.contains(&k) { "No repetir esta prueba al guardar" } else { "Repetir esta prueba al guardar" };
+                        rest.push(MenuItem::new(label, "", Action::RetestHere));
+                    }
                 }
                 if !items.is_empty() {
                     rest[0].sep = true;
@@ -2372,6 +2383,7 @@ impl App {
                 let cur = self.term_cur;
                 if let Some(tp) = self.terms.get_mut(cur) {
                     let live = self.menu.is_none() && self.dialog.is_none();
+                    tp.can_fix = self.settings.agent_panel;
                     if tp.ui(ui, body, &t, self.settings.font_size, focused, live) {
                         self.focus = Focus::Terminal;
                         self.popup = None;
@@ -2380,11 +2392,24 @@ impl App {
                     if let Some(at) = tp.menu_at.take() {
                         let sel = tp.selected().is_some();
                         let mut items = vec![MenuItem::new("Copiar", "Ctrl+Shift+C", Action::TermCopy).enabled(sel), MenuItem::new("Pegar", "Ctrl+Shift+V", Action::TermPaste)];
+                        let order = tp.menu_order.take();
+                        let failed = order.and_then(|n| tp.order(Some(n))).is_some_and(|o| matches!(o.state, Some(crate::orders::State::Done(c)) if c != 0));
+                        if order.is_some() {
+                            items.push(MenuItem::new("Copiar la salida de esta orden", "", Action::TermCopyOutput(order)).sep());
+                            items.push(MenuItem::new("Orden anterior", "Ctrl+Shift+Arriba", Action::TermJump(true)));
+                            items.push(MenuItem::new("Orden siguiente", "Ctrl+Shift+Abajo", Action::TermJump(false)));
+                        }
+                        if failed && self.settings.agent_panel {
+                            items.push(MenuItem::new("Que lo arregle el agente", "", Action::AiFixOrder(order)).sep());
+                        }
                         if self.settings.agent_panel {
                             items.push(MenuItem::new("Explicar con IA", "", Action::AiTerminal(true)).sep());
                             items.push(MenuItem::new("Arreglar con IA", "", Action::AiTerminal(false)));
                         }
                         self.menu = Some(Menu::new(at, items));
+                    }
+                    if let Some(n) = tp.fix.take() {
+                        self.actions.push(Action::AiFixOrder(Some(n)));
                     }
                     match tp.link.take() {
                         Some(crate::terminal::TermLink::File(p, line, col)) => self.open_ref(&p.to_string_lossy(), line, col),

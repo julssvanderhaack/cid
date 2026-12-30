@@ -241,6 +241,8 @@ actions! {
         DebugStop,
         DebugCmd(&'static str),
         ToggleBreakpoint(Option<usize>),
+        /// El de la línea del cursor, con su condición.
+        EditBreakpoint,
         /// Ejecutar la prueba de esa línea (o la del cursor) / las del fichero.
         RunTest(Option<usize>),
         RunFileTests,
@@ -248,6 +250,9 @@ actions! {
         RunAllTests,
         RunFailedTests,
         RunTestIn(PathBuf, Option<String>),
+        /// Repetir al guardar, o dejar de hacerlo: las de un fichero, una, o la del cursor.
+        Retest(PathBuf, Option<String>),
+        RetestHere,
         RescanTests,
         NewTests,
         ToggleTestFile(PathBuf),
@@ -262,6 +267,9 @@ actions! {
         ToggleTerminal,
         NewTerminal,
         TermCopy,
+        /// A la orden de antes (o a la siguiente); copiar lo que escribió una.
+        TermJump(bool),
+        TermCopyOutput(Option<u64>),
         TermPaste,
     }
     /// El lector de PDF.
@@ -313,6 +321,7 @@ actions! {
         AiFixOutput,
         AiFixTest(PathBuf, String),
         AiTerminal(bool),
+        AiFixOrder(Option<u64>),
         /// Editar lo elegido con la IA, aquí mismo.
         AiInline,
         /// Revisar los cambios que van al commit, y qué hacer con una nota.

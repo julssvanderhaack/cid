@@ -431,6 +431,7 @@ impl Doc {
             let n = got.repaired;
             doc.enc_note = Some(crate::i18n::tr(&format!("Tenía {n} bytes que no eran UTF-8: se han leído como Windows-1252 y se guardará en UTF-8")).into_owned());
         }
+        doc.indent = crate::edconf::Conf::of(path).indent(&doc.indent);
         doc.io_done(start);
         doc.mtime = meta.modified().ok();
         // Los marcadores de un volcado son sus secciones, las que reconoce fpview.
@@ -474,6 +475,7 @@ impl Doc {
         } else if s != self.syn.syntax || self.syn.fp {
             self.syn.set_syntax(s);
         }
+        self.indent = crate::edconf::Conf::of(&path).indent(&self.indent);
         self.path = Some(path);
     }
 

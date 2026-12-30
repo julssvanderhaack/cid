@@ -319,18 +319,27 @@ impl App {
                     mark(&p, pos2(r.left() + 10.0 + s * 1.2, r.center().y), s * 0.42, sum(&results(self, *f)), &t, time);
                     let rel = ft.path.strip_prefix(&self.root).unwrap_or(&ft.path).to_string_lossy().replace('\\', "/");
                     let x = r.left() + 10.0 + s * 2.0;
-                    let label = elide(&p, &rel, ui_bold(s), (play.left() - x - 6.0).max(10.0));
+                    let label = elide(&p, &rel, ui_bold(s), (play.left() - s * 1.5 - x - 6.0).max(10.0));
                     p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, ui_bold(s), t.fg);
+                    // Las que se repiten al guardar, con sus dos flechas.
+                    let again = play.translate(vec2(-s * 1.5, 0.0));
+                    let on = ft.items.iter().any(|it| self.retest.chosen.contains(&(ft.path.clone(), it.name.clone())));
+                    let over_again = hot && ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| again.contains(m));
                     if hot {
                         draw_icon(&p, play, Icon::Play, if over_play { t.accent } else { t.muted }, t.muted);
                     } else {
                         p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, ft.items.len().to_string(), ui_font(s * 0.9), t.muted);
                     }
+                    if hot || on {
+                        draw_icon(&p, again.shrink(s * 0.15), Icon::Refresh, if on || over_again { t.accent } else { t.muted }, t.muted);
+                    }
                     if resp.clicked() {
-                        act = Some(if over_play { Action::RunTestIn(ft.path.clone(), None) } else { Action::ToggleTestFile(ft.path.clone()) });
+                        act = Some(if over_again {
+                            Action::Retest(ft.path.clone(), None)
+                        } else if over_play { Action::RunTestIn(ft.path.clone(), None) } else { Action::ToggleTestFile(ft.path.clone()) });
                     }
                     if hot {
-                        resp.on_hover_text(if over_play { tr("Ejecutar las pruebas de este fichero").into_owned() } else { ft.path.display().to_string() });
+                        resp.on_hover_text(if over_again { tr("Repetirlas o no al guardar").into_owned() } else if over_play { tr("Ejecutar las pruebas de este fichero").into_owned() } else { ft.path.display().to_string() });
                     }
                 }
                 Row::Test(f, i) => {
@@ -344,10 +353,16 @@ impl App {
                     let num = (it.line + 1).to_string();
                     let nw = text_w(&p, &num, ui_font(s * 0.9));
                     // Si falla, la chispa la lleva al agente.
-                    let spark = play.translate(vec2(-s * 1.5, 0.0));
+                    let again = play.translate(vec2(-s * 1.5, 0.0));
+                    let on = self.retest.chosen.contains(&(ft.path.clone(), it.name.clone()));
+                    let over_again = hot && ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| again.contains(m));
+                    if hot || on {
+                        draw_icon(&p, again.shrink(s * 0.15), Icon::Refresh, if on || over_again { t.accent } else { t.muted }, t.muted);
+                    }
+                    let spark = play.translate(vec2(-s * 3.0, 0.0));
                     let can_fix = st == Some(Some(false)) && self.settings.agent_panel;
                     let over_fix = can_fix && hot && ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| spark.contains(m));
-                    let right = if hot { if can_fix { spark.left() - 6.0 } else { play.left() - 6.0 } } else { r.right() - nw - 14.0 };
+                    let right = if hot && can_fix { spark.left() - 6.0 } else if hot || on { again.left() - 6.0 } else { r.right() - nw - 14.0 };
                     let color = if st == Some(Some(false)) { t.red } else { t.fg };
                     let label = elide(&p, short, ui_font(s), (right - x - s * 0.9).max(10.0));
                     p.text(pos2(x + s * 0.9, r.center().y), Align2::LEFT_CENTER, label, ui_font(s), color);
@@ -360,10 +375,10 @@ impl App {
                         p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, num, ui_font(s * 0.9), t.muted);
                     }
                     if resp.clicked() {
-                        act = Some(if over_fix { Action::AiFixTest(ft.path.clone(), it.name.clone()) } else if over_play { Action::RunTestIn(ft.path.clone(), Some(it.name.clone())) } else { Action::OpenAt(ft.path.clone(), it.line, 0) });
+                        act = Some(if over_fix { Action::AiFixTest(ft.path.clone(), it.name.clone()) } else if over_again { Action::Retest(ft.path.clone(), Some(it.name.clone())) } else if over_play { Action::RunTestIn(ft.path.clone(), Some(it.name.clone())) } else { Action::OpenAt(ft.path.clone(), it.line, 0) });
                     }
                     if hot {
-                        resp.on_hover_text(if over_fix { tr("Arreglarla con el agente de IA").into_owned() } else if over_play { tr("Ejecutar esta prueba").into_owned() } else { it.name.clone() });
+                        resp.on_hover_text(if over_fix { tr("Arreglarla con el agente de IA").into_owned() } else if over_again { tr("Repetirla o no al guardar").into_owned() } else if over_play { tr("Ejecutar esta prueba").into_owned() } else { it.name.clone() });
                     }
                 }
             }

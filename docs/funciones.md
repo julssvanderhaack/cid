@@ -172,7 +172,10 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
     Cid, sin `rg` ni `grep`, saltándose lo de `.gitignore`), por palabra completa o expresión regular, agrupado por fichero;
     el clic derecho, en un fichero o en una de sus líneas, da el mismo menú
     que en el explorador («Abrir», en una línea, lleva a ella), y si se
-    renombra o se borra algo, la búsqueda se repite;
+    renombra o se borra algo, la búsqueda se repite. Con «Reemplazar» (o
+    `Ctrl+H` ahí) se ve cómo queda cada línea antes de cambiarla, se quita la
+    que no se quiera y se deshace todo de una vez; el fin de línea y la
+    codificación de cada fichero se respetan;
   - **Git** (`Ctrl+Shift+G`): ver abajo;
   - **Pruebas**: las pruebas unitarias de todo el proyecto (ver abajo).
 
@@ -440,7 +443,10 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
   estadísticas. Además: **cada pareja de paréntesis de un color** según lo
   honda que esté, en HTML / XML **la etiqueta de cierre cambia a la vez** que
   la de apertura (y al revés), las dos se quitan en Ajustes; el paréntesis pareja iluminado, paréntesis y comillas
-  que se cierran solos, margen derecho y quitar espacios al guardar.
+  que se cierran solos, margen derecho y quitar espacios al guardar. Si el
+  proyecto tiene `.editorconfig`, manda él: la sangría al abrir y, al
+  guardar, el fin de línea, los espacios y el salto del final y la
+  codificación (los tabuladores se siguen viendo de 4).
 - **Esqueletos propios** en `~/.config/cid/snippets.toml` (el `+` del panel lo
   crea con ejemplos); se recargan al guardarlo.
 - **Abrir archivo** renovado: lugares (inicio, documentos, proyecto,
@@ -475,7 +481,12 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
   colores del tema. Se abre en la carpeta del proyecto o en la del fichero
   activo, según se elija en Ajustes. Con `Ctrl` pulsado se subrayan los
   `fichero:línea` (de gcc, rustc, Python…) y las direcciones web de la
-  salida; `Ctrl+clic` los abre.
+  salida; `Ctrl+clic` los abre. Con bash distingue las órdenes: una raya dice
+  si cada una acabó bien, falló o sigue en marcha; `Ctrl+Shift+↑`/`↓` van de
+  una a otra, el botón derecho copia la salida de una sola, y junto a la
+  última que ha fallado sale «Que lo arregle el agente». Para eso Cid arranca
+  bash con unas líneas suyas detrás del `.bashrc`, que no se toca (con otra
+  shell, dentro de `ssh` o en Windows, la terminal va sin marcas).
 - **Botones de la ventana** en el estilo que se elija (Ajustes → Apariencia,
   en un desplegable con una muestra de cada uno): GNOME en caja (el de
   serie), Cid, Windows 11, Windows clásico, macOS, Windows XP, GNOME, KDE u
@@ -565,7 +576,9 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
 ### Git en el editor
 
 - **Marcas en el margen** (verde lo nuevo, azul lo cambiado, rojo lo borrado);
-  al pulsarlas se ve el cambio y se puede revertir.
+  al pulsarlas se ve el cambio, y se puede revertir, preparar para el commit
+  o quitar de él, sin llevarse el resto del fichero. También en el comparador,
+  al abrir un fichero desde el panel de git (el botón de cada cambio, o Intro).
 - **Autor de la línea** (blame) en gris al final de la línea del cursor.
 - **Conflictos**: botones «Aceptar la mía / la suya / Ambas / Comparar /
   Fusionar…»; «Fusionar…» abre lo mío, la base y lo suyo lado a lado.
@@ -600,7 +613,9 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
   proyecto, por fichero, con cómo salieron la última vez (sin probar, en
   marcha, ✓ o ✗) y la cuenta de cada cosa. «Ejecutar todas» (un `cargo test`
   por crate y la orden de cada fichero de lo demás), «Las que fallaron», y el
-  ▶ de cada fichero o de cada prueba; un clic en una lleva a ella. Se
+  ▶ de cada fichero o de cada prueba; un clic en una lleva a ella. Las dos
+  flechas la repiten sola al guardar cualquier fichero del proyecto (menos los
+  `.md`), sin poner la salida delante. Se
   actualiza al escribir en el fichero activo. **Crear pruebas** hace las del
   fichero activo: en Rust, un `mod tests` al final; en Python
   `test_<fichero>.py`, en Go `<fichero>_test.go` y en JavaScript /
@@ -683,7 +698,9 @@ Para probar en el CI que se instalan todos de verdad: `gh workflow run ci.yml
   Node (sin él, `node inspect` en la terminal); bash con bashdb o `bash -x`
   y Perl con `perl -d`, en la terminal.
   `F9` o clic a la izquierda del número para los puntos de parada (se
-  guardan con la sesión de la carpeta), `F5`
+  guardan con la sesión de la carpeta); `Shift+F9` o el botón derecho ahí,
+  para darle una condición, desde qué vez para, o un mensaje que apunta sin
+  parar (`n = {n}`). `F5`
   seguir, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` parar.
   Abajo, la pila, las variables (desplegables) y la **consola de
   depuración**: lo que escribe el programa y una línea para evaluar
@@ -1217,7 +1234,7 @@ español o en inglés: un clic lleva a ella y la ilumina.
   pantalla completa y el **orden de los botones** de la barra de arriba y de
   la de abajo, que se arrastran) y **Editor** (minimapa, guías de sangría,
   cabecera fija, ruta y símbolos, muestras de color, paréntesis de colores,
-  tipos deducidos).
+  tipos deducidos, valores al depurar).
 - **Ajustes del editor**: ajuste de línea, margen, al escribir (cerrar
   paréntesis, Emmet, ortografía y su diccionario), al guardar (quitar espacios,
   dar formato, guardar solo), git (marcas, autor de la línea), recordar la
@@ -1282,6 +1299,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/search.rs` | Buscar y reemplazar |
 | `src/complete.rs`, `src/lsp.rs` | Autocompletado: palabras y cliente LSP |
 | `src/terminal.rs` | La terminal (alacritty_terminal) |
+| `src/orders.rs` | Las órdenes de la terminal: dónde empieza cada una y cómo acabó |
 | `src/explorer.rs` | El árbol de archivos |
 | `src/snippets.rs` | Los esqueletos de código de cada lenguaje |
 | `src/gallery.rs` | Plantillas…: las de fichero y de código, por lenguaje |
@@ -1308,6 +1326,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/fileicons.rs` | Los iconos del explorador, por tipo de fichero |
 | `src/fonts.rs` | Las tipografías propias y las del sistema |
 | `src/code.rs`, `src/index.rs` | Ir a la definición, usos, renombrar, errores; el índice del proyecto |
+| `src/replace.rs` | Reemplazar en todo el proyecto y deshacerlo |
 | `src/psearch.rs` | Buscar en todo el proyecto (y los resultados en una pestaña) |
 | `src/lens.rs` | «N referencias» y la jerarquía de llamadas |
 | `src/merge.rs` | Fusionar los conflictos a tres bandas |
@@ -1339,10 +1358,15 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/palette.rs` | Abrir rápido y la paleta de órdenes |
 | `src/fold.rs`, `src/decor.rs`, `src/crumbs.rs` | Plegado y marcadores; guías, colores y cabecera fija; la ruta |
 | `src/emmet.rs` | Emmet, macros y el selector de color |
+| `src/disk.rs` | Lo que cambia en el disco fuera del editor, para los servidores de lenguaje |
+| `src/breakpoint.rs` | Los puntos de parada con condición |
+| `src/values.rs` | Los valores de las variables junto al código, al depurar |
+| `src/gitpart.rs` | Preparar para el commit un bloque suelto |
 | `src/gitline.rs` | Las marcas de git, el blame y los conflictos |
 | `src/tasks.rs` | Tareas, la salida y dar formato |
 | `src/files.rs` | Cambios en el disco, guardar solo, codificación y visor hex |
 | `src/textio.rs` | Leer y escribir ficheros por bloques, sin copias enteras en memoria |
+| `src/edconf.rs` | Lo que pide el `.editorconfig` del proyecto |
 | `src/encoding.rs` | Leer y escribir UTF-8, Latin-1 / Windows-1252 y UTF-16, y adivinar el fin de línea |
 | `src/fuzz.rs` | Las pruebas a lo bruto (solo en `cargo test`): teclas, órdenes y textos al azar |
 | `src/spell.rs` | El corrector ortográfico |
@@ -1352,6 +1376,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/printdlg.rs` | La ventana de imprimir y de exportar a PDF, con la vista de las hojas |
 | `src/debug.rs` | El depurador (cliente DAP: gdb, lldb, debugpy y js-debug) y su consola |
 | `src/testrun.rs` | Las pruebas: encontrarlas (en el fichero y en el proyecto), ejecutarlas, leer qué salió y crear las de un fichero |
+| `src/retest.rs` | Las pruebas que se repiten al guardar |
 | `src/testpanel.rs` | El panel Pruebas de la barra lateral |
 | `src/launch.rs` | Las tareas y lanzadores del proyecto (`.cid/tareas.toml`, `.vscode/tasks.json`, `launch.json`) |
 | `src/run.rs` | Ejecutar, compilar y depurar el fichero activo según su lenguaje |

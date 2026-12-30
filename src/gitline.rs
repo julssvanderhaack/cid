@@ -24,6 +24,8 @@ pub struct Hunk {
     pub start: usize,
     /// Cuántas líneas de ahora ocupa (0 en un borrado).
     pub len: usize,
+    /// La primera línea del cambio en el último commit.
+    pub from: usize,
     /// Lo que había en el último commit.
     pub old: Vec<String>,
     pub kind: HunkKind,
@@ -102,6 +104,7 @@ fn hunks_within(base: &str, now: &str, limit: Duration) -> Vec<Hunk> {
     let diff = TextDiff::configure().deadline(Instant::now() + limit).diff_lines(base, now);
     let old: Vec<&str> = base.lines().collect();
     let mut out = Vec::new();
+    let mut from = 0;
     for op in diff.ops() {
         match *op {
             DiffOp::Equal { .. } => {}
@@ -109,16 +112,19 @@ fn hunks_within(base: &str, now: &str, limit: Duration) -> Vec<Hunk> {
                 start: new_index,
                 len: 0,
                 old: old.iter().skip(old_index).take(old_len).map(|s| s.to_string()).collect(),
+                from,
                 kind: HunkKind::Deleted,
             }),
-            DiffOp::Insert { new_index, new_len, .. } => out.push(Hunk { start: new_index, len: new_len, old: vec![], kind: HunkKind::Added }),
+            DiffOp::Insert { new_index, new_len, .. } => out.push(Hunk { start: new_index, len: new_len, from, old: vec![], kind: HunkKind::Added }),
             DiffOp::Replace { old_index, old_len, new_index, new_len } => out.push(Hunk {
                 start: new_index,
                 len: new_len,
                 old: old.iter().skip(old_index).take(old_len).map(|s| s.to_string()).collect(),
+                from,
                 kind: HunkKind::Modified,
             }),
         }
+        from += op.old_range().len();
     }
     out
 }
@@ -158,6 +164,8 @@ pub struct GitLine {
     caret_at: Option<(u64, usize, Instant)>,
     /// El cambio que se está viendo: (documento, índice, dónde).
     pub view: Option<(u64, usize, egui::Pos2)>,
+    /// De ese cambio: si queda algo por preparar y si algo ya lo está.
+    pub can: (bool, bool),
 }
 
 fn ago(secs: i64) -> String {
@@ -383,6 +391,8 @@ impl App {
         let t = self.theme.clone();
         let font = egui::FontId::new(self.settings.font_size * 0.95, egui::FontFamily::Monospace);
         let mut revert = false;
+        let mut stage = None;
+        let (can_stage, can_unstage) = self.gitline.can;
         let mut close = false;
         let resp = egui::Area::new(egui::Id::unique("cid-hunk")).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(8.0, 6.0)).show(ctx, |ui| {
             egui::Frame::new().fill(t.surface).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
@@ -402,6 +412,11 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
+                    for (can, what, label) in [(can_stage, true, "Preparar para el commit"), (can_unstage, false, "Quitar del commit")] {
+                        if can && ui.button(egui::RichText::new(tr(label)).color(t.fg)).clicked() {
+                            stage = Some(what);
+                        }
+                    }
                     if ui.button(egui::RichText::new(tr("Revertir este cambio")).color(t.fg)).clicked() {
                         revert = true;
                     }
@@ -411,6 +426,10 @@ impl App {
                 });
             });
         });
+        if let Some(what) = stage {
+            self.hunk_stage(idx, what);
+            return;
+        }
         if revert {
             self.revert_hunk(idx);
             return;

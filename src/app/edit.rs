@@ -22,6 +22,11 @@ impl App {
                     pdf.ask_page();
                 }
             }
+            // Ya buscando en el proyecto: reemplazar en él.
+            Action::Replace if self.settings.sidebar && self.side == SideTab::Search && self.psearch.on => {
+                self.psearch.replacing = true;
+                self.psearch.focus_replace = true;
+            }
             Action::Find | Action::Replace => {
                 self.settings.sidebar = true;
                 if self.zen {

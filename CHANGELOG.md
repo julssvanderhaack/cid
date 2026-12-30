@@ -5,8 +5,37 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+### Buscar
+
+- **Reemplazar en todo el proyecto** (en «Buscar en el proyecto», la casilla «Reemplazar» o Ctrl+H): la lista enseña cómo queda cada línea, se quitan las que no se quieran y se deshace todo de una vez. Con expresiones regulares valen `$1`, `$2`…
+
+### Escribir
+
+- **Cid respeta el `.editorconfig` del proyecto**: la sangría al abrir y, al guardar, el fin de línea, los espacios del final, el último salto de línea y la codificación. Manda sobre los ajustes.
+- Al guardar solo, quitar los espacios del final ya no toca la línea en la que estás escribiendo.
+
+### Git
+
+- **Preparar un cambio suelto para el commit**, sin llevarte el fichero entero: al pulsar una marca del margen («Preparar para el commit», «Quitar del commit») o con el botón de cada cambio al abrir un fichero desde el panel de git.
+
+### Depurar
+
+- **Puntos de parada con condición** (Mayús+F9, o el botón derecho donde se ponen): parar solo si se cumple algo, a partir de tal vez, o no parar y apuntar un mensaje en la consola, como `n = {n}`. Se guardan con la sesión de la carpeta.
+- **Los valores, junto al código**: con el programa parado, al final de cada línea de la función sale lo que valen ahora sus variables. Se quita en «Mostrar» o en Ajustes.
+
+### Pruebas
+
+- **Repetir al guardar las pruebas que elijas**: con las dos flechas de cada una (o de su fichero) en el panel Pruebas, o el botón derecho en el código. Su salida va a «Salida» sin ponerse delante, y se recuerdan con la sesión de la carpeta.
+
+### Terminal
+
+- **La terminal distingue tus órdenes** (con bash, también con ble.sh): una raya a la izquierda de cada una dice si acabó bien, si falló o si sigue en marcha. Ctrl+Mayús+↑ y ↓ saltan de una a otra, y el botón derecho copia la salida de esa sola.
+- **Que lo arregle el agente**: un botón junto a la última orden que ha fallado le lleva al agente la orden, lo que escribió y su código.
+
 ### Arreglos
 
+- Cortar unas pruebas lanzando otra tarea ya no las da por falladas.
+- El botón derecho en la terminal abría dos menús, uno encima del otro.
 - **Los errores se ponen al día al guardar**: Cid no avisaba al servidor de lenguaje, y los que comprueban al guardar (rust-analyzer con `cargo check`, clangd con las cabeceras) seguían enseñando lo de antes. Ahora se entera también de lo que cambia fuera del editor: el agente, un `git checkout`, un script.
 - **Escribir en un fichero grande que está en git ya no se frena**: las marcas del margen se calculan aparte, al parar de escribir, y mientras tanto bajan y suben con su texto.
 

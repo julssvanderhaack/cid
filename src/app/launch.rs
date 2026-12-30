@@ -106,6 +106,11 @@ impl App {
                 self.settings.save();
             }
             Action::RunTestIn(p, n) => self.run_test_in(p, n, ctx),
+            Action::Retest(p, n) => self.retest_toggle(p, n),
+            Action::RetestHere => match self.retest_here() {
+                Some((p, n)) => self.retest_toggle(p, Some(n)),
+                None => self.say("No hay ninguna prueba aquí", true),
+            },
             Action::RescanTests => self.rescan_tests(ctx),
             Action::NewTests => self.new_tests(),
             Action::ToggleTestFile(p) => self.toggle_test_file(p),
@@ -113,6 +118,7 @@ impl App {
             Action::DebugStop => self.stop_debug(),
             Action::DebugCmd(c) => self.debug_cmd(c),
             Action::ToggleBreakpoint(l) => self.toggle_breakpoint(l),
+            Action::EditBreakpoint => self.breakpoint_edit(None),
             Action::KeyF5(shift) => {
                 if self.debug_active() {
                     if shift {
@@ -127,6 +133,15 @@ impl App {
             Action::RunProject => {
                 if self.trusted() {
                     self.turn_act(crate::turn::TurnAct::Run, ctx);
+                }
+            }
+            Action::TermCopyOutput(n) => self.copy_order_output(n, ctx),
+            Action::TermJump(up) => {
+                if let Some(tp) = self.terms.get_mut(self.term_cur) {
+                    if !tp.order_jump(up) {
+                        // Es del programa que hay dentro.
+                        tp.write(if up { b"\x1b[1;6A".to_vec() } else { b"\x1b[1;6B".to_vec() });
+                    }
                 }
             }
             Action::TermCopy => {

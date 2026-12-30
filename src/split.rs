@@ -289,6 +289,7 @@ impl App {
                         exec: None,
                         bulb: None,
                         hints: &[],
+                        values: &[],
                         rainbow: self.settings.rainbow,
                 unicode: self.settings.unicode_marks,
                 block_caret: false,

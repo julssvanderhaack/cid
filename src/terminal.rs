@@ -20,7 +20,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 #[derive(Clone)]
-struct Proxy {
+pub(crate) struct Proxy {
     ctx: egui::Context,
     tx: Sender<TermEvent>,
 }
@@ -50,7 +50,7 @@ impl Dimensions for Size {
 }
 
 pub struct TermPane {
-    term: Arc<FairMutex<Term<Proxy>>>,
+    pub(crate) term: Arc<FairMutex<Term<Proxy>>>,
     sender: EventLoopSender,
     rx: Receiver<TermEvent>,
     cols: usize,
@@ -66,6 +66,13 @@ pub struct TermPane {
     pub link: Option<TermLink>,
     /// Se ha pulsado con el botón derecho: dónde poner el menú.
     pub menu_at: Option<Pos2>,
+    /// Y sobre qué orden.
+    pub menu_order: Option<u64>,
+    /// Dónde empieza y cómo ha acabado cada orden.
+    pub orders: crate::orders::Orders,
+    /// Hay a quién pedirle que arregle la que falla, y si se le ha pedido.
+    pub can_fix: bool,
+    pub fix: Option<u64>,
 }
 
 pub enum TermLink {
@@ -91,7 +98,7 @@ impl TermPane {
         #[cfg(windows)]
         let escape = command.as_ref().is_some_and(|(p, _)| !p.eq_ignore_ascii_case("cmd"));
         #[cfg(not(windows))]
-        let command = crate::apart::shell(command);
+        let command = crate::apart::shell(command.or_else(crate::orders::shell));
         // (en Windows tiene un campo más: el de aquí abajo)
         #[allow(unused_mut, clippy::needless_update)]
         let mut options = tty::Options {
@@ -116,7 +123,7 @@ impl TermPane {
         let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
-        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), pid, link: None, menu_at: None })
+        Ok(Self { term, sender, rx, cols, lines, exited: false, title: String::new(), scroll_acc: 0.0, cwd: cwd.to_path_buf(), pid, link: None, menu_at: None, menu_order: None, orders: Default::default(), can_fix: false, fix: None })
     }
 
     /// Lo elegido con el ratón.
@@ -186,6 +193,7 @@ impl TermPane {
             match ev {
                 TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
                 TermEvent::Title(t) => self.title = t,
+                TermEvent::Wakeup => self.orders.dirty = true,
                 TermEvent::Exit | TermEvent::ChildExit(_) => self.exited = true,
                 _ => {}
             }
@@ -217,6 +225,14 @@ impl TermPane {
         }
     }
 
+    /// Otro tamaño para la rejilla (al programa se le dice aparte).
+    pub(crate) fn resize(&mut self, cols: usize, lines: usize) {
+        self.cols = cols;
+        self.lines = lines;
+        self.term.lock().resize(Size { cols, lines });
+        self.orders.dirty = true;
+    }
+
     /// Dibuja la terminal en `rect` y, con el teclado (`focused`), le manda
     /// lo que se escribe. Devuelve true si se ha hecho clic en ella.
     /// Con `live` apagado (hay un menú o un cuadro abierto) se ve, pero no
@@ -232,9 +248,7 @@ impl TermPane {
         let cols = ((inner.width() / cw).floor() as usize).max(2);
         let lines = ((inner.height() / lh).floor() as usize).max(1);
         if cols != self.cols || lines != self.lines {
-            self.cols = cols;
-            self.lines = lines;
-            self.term.lock().resize(Size { cols, lines });
+            self.resize(cols, lines);
             let _ = self.sender.send(Msg::Resize(WindowSize {
                 num_lines: lines as u16,
                 num_cols: cols as u16,
@@ -242,6 +256,7 @@ impl TermPane {
                 cell_height: lh as u16,
             }));
         }
+        self.orders_tick(ui.ctx());
 
         let resp = ui.interact(rect, ui.scope_id().with("term"), if live { Sense::click_and_drag() } else { Sense::hover() });
         let clicked = resp.clicked() || resp.drag_started();
@@ -279,8 +294,10 @@ impl TermPane {
                 term.selection = None;
             }
         }
+        let mut menu_line = None;
         if resp.secondary_clicked() {
             self.menu_at = resp.interact_pointer_pos();
+            menu_line = self.menu_at.map(|p| cell_at(p, offset).0.line);
         }
         // Con Ctrl, los `fichero:línea` y las direcciones se subrayan y se abren al pulsar.
         let mut hot: Option<(usize, usize, usize)> = None;
@@ -368,14 +385,33 @@ impl TermPane {
                     _ => {}
                 }
             }
-            if !out.is_empty() && offset != 0 {
-                term.scroll_display(Scroll::Bottom);
+            if !out.is_empty() {
+                self.orders.at = None;
+                if offset != 0 {
+                    term.scroll_display(Scroll::Bottom);
+                }
             }
         }
 
         // El dibujo.
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, t.surface);
+        // Las órdenes: una raya al empezar cada una, del color de cómo ha acabado.
+        let shown = if mode.contains(TermMode::ALT_SCREEN) { vec![] } else { self.orders_shown(term.grid()) };
+        for (v, n, st) in &shown {
+            use crate::orders::State;
+            let y = inner.top() + *v as f32 * lh;
+            if self.orders.at == Some(*n) {
+                painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), egui::vec2(rect.width(), lh)), 0.0, alpha(t.accent, 0.12));
+            }
+            let color = match st {
+                Some(State::Done(0)) => alpha(t.green, 0.7),
+                Some(State::Done(_)) => t.red,
+                Some(State::Running) => t.accent,
+                None => continue,
+            };
+            painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 1.0, y + 1.0), egui::vec2(3.0, lh - 2.0)), 1.0, color);
+        }
         let content = term.renderable_content();
         let sel = content.selection;
         let cursor = content.cursor;
@@ -493,27 +529,28 @@ impl TermPane {
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.fg), StrokeKind::Inside);
             }
         }
-        let copy_sel = term.selection_to_string();
-        let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
+        // La última que ha fallado: que la arregle el agente. (130: se cortó con Ctrl+C.)
+        let bad = |st: &Option<crate::orders::State>| matches!(st, Some(crate::orders::State::Done(c)) if !matches!(c, 0 | 130));
+        if let Some((v, n, _)) = shown.iter().find(|(_, n, st)| self.can_fix && self.orders.newest == Some(*n) && bad(st)) {
+            let small = FontId::new((font_size * 0.85).round(), FontFamily::Proportional);
+            let g = painter.layout_no_wrap(crate::i18n::tr("Que lo arregle el agente").into_owned(), small, t.on_accent);
+            let size = egui::vec2(g.size().x + 14.0, lh);
+            let r = Rect::from_min_size(Pos2::new(inner.right() - size.x, inner.top() + *v as f32 * lh), size);
+            let b = ui.interact(r, ui.scope_id().with("term-fix"), if live { Sense::click() } else { Sense::hover() });
+            painter.rect_filled(r, 4.0, if b.hovered() { t.accent } else { mix(t.accent, t.surface, 0.2) });
+            painter.galley(r.center() - g.size() * 0.5, g, t.on_accent);
+            if b.hovered() && live {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if b.clicked() {
+                self.fix = Some(*n);
+            }
+        }
         drop(term);
+        if let Some(l) = menu_line {
+            self.menu_order = self.order_at(l);
+        }
         self.write(out);
-        // El menú del clic derecho: copiar lo elegido y pegar.
-        resp.context_menu(|ui| {
-            if ui.add_enabled(copy_sel.is_some(), egui::Button::new(crate::i18n::tr("Copiar"))).clicked() {
-                if let Some(s) = &copy_sel {
-                    ui.ctx().copy_text(s.clone());
-                }
-                ui.close();
-            }
-            if ui.button(crate::i18n::tr("Pegar")).clicked() {
-                if let Some(s) = crate::sys::clip_text() {
-                    let mut bytes = Vec::new();
-                    paste_bytes(&mut bytes, &s, bracketed);
-                    self.write(bytes);
-                }
-                ui.close();
-            }
-        });
         clicked
     }
 }

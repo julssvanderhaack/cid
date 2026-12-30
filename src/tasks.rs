@@ -413,6 +413,7 @@ impl App {
     pub fn run_task(&mut self, title: String, cmd: String, ctx: &egui::Context) {
         if self.output.running {
             self.stop_task();
+            self.tests_dropped();
         }
         self.after_task = None;
         self.pending_run = None;
@@ -434,7 +435,8 @@ impl App {
         self.launch_task(title, cmd, ctx);
     }
 
-    fn launch_task(&mut self, title: String, cmd: String, ctx: &egui::Context) {
+    pub(crate) fn launch_task(&mut self, title: String, cmd: String, ctx: &egui::Context) {
+        self.retest.mine = false;
         let root = self.root.clone();
         let (tx, rx) = channel();
         let child = crate::procs::own_group(&mut crate::apart::with(crate::fsutil::shell(&cmd)))

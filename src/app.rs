@@ -264,6 +264,7 @@ pub struct App {
     /// El texto que espera a que se elija el fichero con el que compararlo.
     pub compare_pending: Option<(String, String)>,
     pub psearch: crate::psearch::ProjectSearch,
+    pub retest: crate::retest::Watch,
     pub split: crate::split::SplitState,
     pub user_snippets: crate::snippets::UserSnippets,
     pub git: crate::git::GitState,
@@ -447,6 +448,7 @@ impl App {
             pending_exit: None,
             compare_pending: None,
             psearch: Default::default(),
+            retest: Default::default(),
             split: Default::default(),
             user_snippets: Default::default(),
             git: Default::default(),
@@ -1276,6 +1278,9 @@ impl App {
         if key == Key::F9 && !term && !ctrl && !m.shift {
             return Some(Action::ToggleBreakpoint(None));
         }
+        if key == Key::F9 && !term && !ctrl && m.shift {
+            return Some(Action::EditBreakpoint);
+        }
         if key == Key::F10 && !term && !ctrl && !m.shift {
             return Some(Action::DebugCmd("next"));
         }
@@ -1300,6 +1305,7 @@ impl App {
         }
         if ctrl && m.shift {
             return match key {
+                Key::ArrowUp | Key::ArrowDown if term => Some(Action::TermJump(key == Key::ArrowUp)),
                 Key::B => Some(Action::ToggleSidebar),
                 Key::E => Some(Action::ShowSide(SideTab::Explorer)),
                 Key::O if !term => Some(Action::OpenFolderDialog),

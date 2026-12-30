@@ -368,6 +368,7 @@ impl App {
         self.disk = Default::default();
         self.lsp_failed.clear();
         self.trust = None;
+        self.retest = Default::default();
         self.code = Default::default();
         Settings::add_recent(&mut self.settings.recent_folders, &dir.to_string_lossy());
         self.settings.last_root = dir.to_string_lossy().into_owned();
@@ -440,8 +441,12 @@ impl App {
         let Some(doc) = self.docs.get_mut(i) else { return false };
         if !doc.is_media() && !doc.temp && !doc.office {
             doc.format = None;
-            if self.settings.trim_on_save && !doc.big() {
-                doc.trim_trailing();
+            // Lo que diga el proyecto en su .editorconfig, y si no, los ajustes.
+            let trim = crate::edconf::Conf::of(&path).trim.unwrap_or(self.settings.trim_on_save);
+            if trim && !doc.big() {
+                // Si se guarda solo, sin tocar la línea en la que se escribe.
+                let here = self.quiet_save.then(|| doc.buf.line_of(doc.caret));
+                doc.trim_trailing_but(here);
             }
             if format && self.settings.format_on_save && self.begin_format(i, &path, true, save_as, close) {
                 return false;
@@ -451,8 +456,18 @@ impl App {
     }
 
     pub(crate) fn commit_save(&mut self, i: usize, path: PathBuf, save_as: bool, close: bool) -> bool {
+        if let Some(doc) = self.docs.get_mut(i).filter(|d| !d.is_media() && !d.temp && !d.office) {
+            crate::edconf::Conf::of(&path).prepare(doc);
+        }
         if !self.save_doc_to(i, path.clone()) {
             return false;
+        }
+        if path.file_name().is_some_and(|n| n == ".editorconfig") {
+            for d in self.docs.iter_mut().filter(|d| !d.is_media()) {
+                if let Some(p) = &d.path {
+                    d.indent = crate::edconf::Conf::of(p).indent(&d.indent);
+                }
+            }
         }
         if save_as {
             Settings::add_recent(&mut self.settings.recent_files, &path.to_string_lossy());
@@ -471,7 +486,7 @@ impl App {
         true
     }
 
-    pub(super) fn save_doc_to(&mut self, i: usize, path: PathBuf) -> bool {
+    pub(crate) fn save_doc_to(&mut self, i: usize, path: PathBuf) -> bool {
         let Some(doc) = self.docs.get_mut(i) else { return false };
         let began = std::time::Instant::now();
         let changed_path = doc.path.as_ref() != Some(&path);
@@ -539,6 +554,7 @@ impl App {
         self.explorer.refresh();
         self.index_changed(&path);
         self.lsp_saved(&path);
+        self.retest_saved(&path);
         true
     }
 

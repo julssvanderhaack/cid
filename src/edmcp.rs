@@ -1913,7 +1913,7 @@ mod tests {
         d.debug(json!({"action": "continue", "breakpoints": []}), &["ha acabado con el código 3"]);
         // El del usuario también vale, y se dice de quién es.
         let main_cpp = d.dir.join("src/main.cpp");
-        d.app.debug.breakpoints.insert(main_cpp, [14].into());
+        d.app.debug.breakpoints.insert(main_cpp, [(14, Default::default())].into());
         d.debug(json!({"action": "start"}), &["en un punto de parada del usuario en src/main.cpp:15"]);
         d.app.debug.breakpoints.clear();
         // Donde se rompe, se para solo.

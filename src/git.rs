@@ -86,6 +86,8 @@ pub enum GitOp {
     Init,
     Run(Vec<String>),
     DiffFile(String, bool),
+    /// Preparar (o quitar del commit) ese bloque del comparador que se ve.
+    Block(usize),
     CommitFile(String, String, Option<String>),
     FileAt(String, String),
     ShowCommit(String),
@@ -309,6 +311,13 @@ enum Row {
     File(usize, bool),
 }
 
+#[cfg(test)]
+impl GitState {
+    pub fn changed(&self, path: &str) -> Option<&GFile> {
+        self.files.iter().find(|f| f.path == path)
+    }
+}
+
 impl App {
     pub fn git_refresh(&mut self) {
         if self.git.look.is_some() {
@@ -441,6 +450,19 @@ impl App {
 
     pub(crate) fn git_show(&self, spec: &str) -> String {
         self.git.repo.as_ref().and_then(|r| git(r, &["show", spec]).ok()).unwrap_or_default()
+    }
+
+    /// Los dos lados de los cambios de un fichero, con sus nombres: lo
+    /// preparado con el último commit, o lo de ahora con lo preparado.
+    pub(crate) fn git_sides(&self, p: &str, staged: bool) -> (String, String, String, String) {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        if staged {
+            return (format!("{name} (HEAD)"), self.git_show(&format!("HEAD:{p}")), format!("{name} ({})", tr("preparado")), self.git_show(&format!(":{p}")));
+        }
+        let full = self.git.repo.as_ref().map(|r| r.join(p)).unwrap_or_default();
+        let open = self.docs.iter().find(|d| d.path.as_deref() == Some(full.as_path())).map(|d| d.buf.text());
+        let now = open.unwrap_or_else(|| std::fs::read(&full).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
+        (format!("{name} ({})", tr("antes")), self.git_show(&format!(":{p}")), name.to_string(), now)
     }
 
     /// La ruta del fichero activo dentro del repositorio.
@@ -644,22 +666,19 @@ impl App {
             }
             GitOp::DiffFile(p, staged) => {
                 let Some(repo) = self.git.repo.clone() else { return };
-                let name = p.rsplit('/').next().unwrap_or(&p).to_string();
-                if staged {
-                    let (old, new) = (self.git_show(&format!("HEAD:{p}")), self.git_show(&format!(":{p}")));
-                    self.open_diff(&format!("{name} (HEAD)"), &old, &format!("{name} ({})", tr("preparado")), &new);
-                } else {
-                    let full = repo.join(&p);
-                    let tracked = self.git.files.iter().any(|f| f.path == p && f.x != '?');
-                    if !tracked || full.is_dir() {
-                        self.open_path(&full);
-                        return;
-                    }
-                    let old = self.git_show(&format!(":{p}"));
-                    let new = self.docs.iter().find(|d| d.path.as_deref() == Some(full.as_path())).map(|d| d.buf.text()).unwrap_or_else(|| std::fs::read(&full).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
-                    self.open_diff(&format!("{name} ({})", tr("antes")), &old, &name, &new);
+                let full = repo.join(&p);
+                let tracked = self.git.files.iter().any(|f| f.path == p && f.x != '?');
+                if !staged && (!tracked || full.is_dir()) {
+                    self.open_path(&full);
+                    return;
+                }
+                let (left_name, left, right_name, right) = self.git_sides(&p, staged);
+                self.open_diff(&left_name, &left, &right_name, &right);
+                if let Some(d) = self.docs.last_mut().and_then(|d| d.diff.as_mut()) {
+                    d.stage = Some(crate::gitpart::Stage { rel: p, staged });
                 }
             }
+            GitOp::Block(k) => self.diff_stage(k),
             GitOp::CommitFile(h, p, orig) => {
                 let short: String = h.chars().take(7).collect();
                 let name = p.rsplit('/').next().unwrap_or(&p).to_string();

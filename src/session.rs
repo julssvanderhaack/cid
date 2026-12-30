@@ -39,6 +39,41 @@ struct Session {
     /// Los puntos de parada: fichero → líneas.
     #[serde(default)]
     breakpoints: std::collections::BTreeMap<String, Vec<usize>>,
+    /// Y los que llevan condición, con ella.
+    #[serde(default)]
+    rules: std::collections::BTreeMap<String, Vec<(usize, crate::breakpoint::Rule)>>,
+    /// Las pruebas que se repiten al guardar.
+    #[serde(default)]
+    retest: std::collections::BTreeSet<(PathBuf, String)>,
+}
+
+type Points = std::collections::BTreeMap<PathBuf, crate::breakpoint::Lines>;
+/// Las líneas de cada fichero (como las guardaban los Cid de antes) y las condiciones.
+type Kept = (std::collections::BTreeMap<String, Vec<usize>>, std::collections::BTreeMap<String, Vec<(usize, crate::breakpoint::Rule)>>);
+
+pub fn points_out(all: &Points) -> Kept {
+    let name = |p: &PathBuf| p.to_string_lossy().into_owned();
+    let lines = all.iter().map(|(p, l)| (name(p), l.keys().copied().collect())).collect();
+    let rules = all
+        .iter()
+        .map(|(p, l)| (name(p), l.iter().filter(|r| !r.1.plain()).map(|(l, r)| (*l, r.clone())).collect::<Vec<_>>()))
+        .filter(|r| !r.1.is_empty())
+        .collect();
+    (lines, rules)
+}
+
+pub fn points_in((lines, mut rules): Kept) -> Points {
+    let mut out = Points::new();
+    for (p, l) in lines.into_iter().filter(|l| !l.1.is_empty()) {
+        let mut set: crate::breakpoint::Lines = l.into_iter().map(|l| (l, Default::default())).collect();
+        for (l, r) in rules.remove(&p).unwrap_or_default() {
+            if let Some(there) = set.get_mut(&l) {
+                *there = r;
+            }
+        }
+        out.insert(PathBuf::from(p), set);
+    }
+    out
 }
 
 fn dir_for(root: &Path) -> Option<PathBuf> {
@@ -166,9 +201,14 @@ impl App {
         // Los puntos de parada, resumidos en un número.
         let mut h: u64 = 0xcbf29ce484222325;
         for (p, lines) in &self.debug.breakpoints {
-            for b in p.to_string_lossy().bytes().chain(lines.iter().flat_map(|l| l.to_le_bytes())) {
+            for b in p.to_string_lossy().bytes().chain(lines.iter().flat_map(|(l, r)| {
+                l.to_le_bytes().into_iter().chain(r.hits.to_le_bytes()).chain(r.cond.bytes()).chain([0]).chain(r.log.bytes()).chain([0]).collect::<Vec<u8>>()
+            })) {
                 h = (h ^ b as u64).wrapping_mul(0x100000001b3);
             }
+        }
+        for b in self.retest.chosen.iter().flat_map(|(p, n)| p.to_string_lossy().bytes().chain(n.bytes()).chain([0]).collect::<Vec<u8>>()) {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
         k.push((u64::MAX - 1, h, 0));
         k
@@ -195,7 +235,8 @@ impl App {
         let mut keep: Vec<String> = Vec::new();
         let tag = self.backups_tag;
         let mut s = Session { untitled: self.untitled, ..Default::default() };
-        s.breakpoints = self.debug.breakpoints.iter().map(|(p, l)| (p.to_string_lossy().into_owned(), l.iter().copied().collect())).collect();
+        (s.breakpoints, s.rules) = points_out(&self.debug.breakpoints);
+        s.retest = self.retest.chosen.clone();
         for (i, d) in self.docs.iter().enumerate() {
             if i == self.active {
                 // (no todas las pestañas se guardan: el sitio entre las que sí)
@@ -437,11 +478,8 @@ impl App {
         if !self.docs.is_empty() {
             self.active = active.unwrap_or(s.active).min(self.docs.len() - 1);
         }
-        for (p, lines) in s.breakpoints {
-            if !lines.is_empty() {
-                self.debug.breakpoints.insert(PathBuf::from(p), lines.into_iter().collect());
-            }
-        }
+        self.debug.breakpoints.extend(points_in((s.breakpoints, s.rules)));
+        self.retest.chosen.extend(s.retest);
         self.say("", false);
         // Una copia que no se ha podido poner en su sitio no se pierde: el
         // próximo guardado borraría las que no reconoce.

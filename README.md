@@ -912,7 +912,7 @@ Claude, Codex, Copilot, OpenCode y Gemini reciben dos juegos de herramientas de 
 
 ### Elegir otro agente
 
-Pulsando el nombre del agente, arriba del panel, o en **Ajustes → Modelos de IA → Agente**. Hace falta la CLI de cada uno con tu sesión iniciada; si no está en el `PATH`, se indica en **Ajustes → Modelos de IA → Programa**.
+Pulsando el nombre del agente, arriba del panel, o en **Ajustes → Modelos de IA → Agente**. Hace falta la CLI de cada uno con tu sesión iniciada; en **Ajustes → Modelos de IA → Programa** se ve cuáles están y su versión, con un botón para instalar o actualizar cada una. Si usas otra que no está en el `PATH`, se indica ahí mismo.
 
 | Agente | Programa | Iniciar sesión |
 |---|---|---|

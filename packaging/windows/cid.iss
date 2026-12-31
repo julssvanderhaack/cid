@@ -32,6 +32,13 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ChangesEnvironment=yes
+; Desde la 6.7, Inno se prohíbe pasar por enlaces de carpeta que no haya creado
+; un administrador, y lo que lanza lo hereda. El instalador de Codex se hace los
+; suyos y se quedaba a medias («no se encuentra …\current\bin»). Aquí no protege
+; de nada: se instala con los permisos del usuario.
+#if Ver >= EncodeVer(6, 7, 0)
+RedirectionGuard=no
+#endif
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"

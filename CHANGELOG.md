@@ -5,6 +5,15 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+### Agentes de IA
+
+- **Instalar y actualizar los agentes desde Cid**: en Ajustes → Modelos de IA → Programa, cada uno (Claude, Copilot, OpenCode, Codex, Antigravity y Gemini) dice si está, su versión y dónde, con un botón que lo instala o lo pone al día en la terminal. Antigravity se actualiza solo. Lo recién instalado se encuentra sin reiniciar Cid.
+
+### Arreglos
+
+- **El instalador de Windows deja Codex bien puesto**: se descargaba, pero quedaba a medias y sin poder usarse.
+- El instalador de Windows ya no pone un segundo OpenCode (ni otro agente) si lo tenías por winget o por npm: actualiza el que hay.
+
 ## 0.9.12 · 30 de diciembre de 2026
 
 ### Buscar

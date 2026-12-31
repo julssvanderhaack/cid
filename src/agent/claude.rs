@@ -384,6 +384,8 @@ impl App {
                 self.claude_do_fix(p);
             }
             x += w + 12.0;
+        } else if self.settings.agent_cli.trim().is_empty() {
+            x = self.cli_button(ui, pos2(x, at.y), bh, lk, id, clis::CLAUDE_ID);
         }
         let text = match (&self.agent.cli.status, problem) {
             (None, _) => "Claude Code".to_string(),

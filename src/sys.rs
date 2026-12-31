@@ -487,6 +487,46 @@ pub fn python() -> &'static str {
     })
 }
 
+/// Añade al `PATH` de Cid las carpetas que han apuntado en Windows los
+/// programas instalados después de abrirlo: el de un proceso no cambia solo.
+#[cfg(not(windows))]
+pub fn refresh_path() {}
+
+#[cfg(windows)]
+pub fn refresh_path() {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, out: *mut u16, len: *mut u32) -> i32;
+    }
+    // HKEY_LOCAL_MACHINE y HKEY_CURRENT_USER.
+    let keys = [(0x8000_0002u32, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (0x8000_0001, "Environment")];
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let now = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&now).collect();
+    let had = dirs.len();
+    for (key, sub) in keys {
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let (sub, name) = (wide(sub), wide("Path"));
+        // RRF_RT_REG_SZ (2): un texto, con sus %VARIABLES% ya puestas.
+        let r = unsafe { RegGetValueW(key as i32 as isize, sub.as_ptr(), name.as_ptr(), 2, std::ptr::null_mut(), buf.as_mut_ptr(), &mut len) };
+        if r != 0 {
+            continue;
+        }
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        for d in std::env::split_paths(&std::ffi::OsString::from_wide(&buf[..end])) {
+            if !d.as_os_str().is_empty() && !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    if dirs.len() > had {
+        if let Ok(p) = std::env::join_paths(dirs) {
+            std::env::set_var("PATH", p);
+        }
+    }
+}
 /// Si ese punto de la pantalla (en píxeles) cae en algún monitor: una ventana
 /// que se recuerda de otra vez puede haber estado en uno que ya no está.
 pub fn on_screen(x: f32, y: f32) -> bool {

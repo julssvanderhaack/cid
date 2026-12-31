@@ -90,7 +90,9 @@ El instalador lo hace el CI con Inno Setup (`packaging/windows/cid.iss`), y lo
 prueba: lo instala, mira que Cid conteste y lo desinstala. Los programas y los
 agentes que se marcan los instala `dependencias.ps1`, cada uno por su vía
 oficial (winget, npm o el instalador del agente); si uno falla, sigue con los
-demás y lo dice. Queda en la carpeta de Cid, para añadir otro más tarde:
+demás y lo dice. El que ya está se actualiza por donde se puso. Cid lleva dentro
+el mismo guion para los botones de **Ajustes → Modelos de IA → Programa**
+(`src/agent/clis.rs`), y queda también en su carpeta, para usarlo a mano:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Cid\dependencias.ps1" -Que gemini
@@ -1383,6 +1385,7 @@ formato al guardar, guardar solo y el corrector. Sin página propia:
 | `src/remote.rs` | Las sesiones SSH |
 | `src/pdfexport.rs` | Exportar un PDF a Word, PowerPoint, texto, HTML e imágenes |
 | `src/agent.rs` | El panel del agente (Claude y, con `acp.rs` y `codex.rs`, GitHub Copilot, OpenCode, Codex y Gemini) |
+| `src/agent/clis.rs` | Los programas de los agentes: cuáles están, instalarlos y actualizarlos |
 | `src/agent/claude.rs` | El programa de Claude Code: encontrarlo, su versión, la sesión, instalarlo y entrar |
 | `src/agent/acp.rs` | GitHub Copilot, OpenCode y Gemini por el Agent Client Protocol (`copilot --acp`, `opencode acp`, `agy acp`, `gemini --acp`): sesión, mensajes, permisos, modos e historial |
 | `src/agent/codex.rs` | Codex por su `codex app-server`: conversación, mensajes, permisos, modos e historial |

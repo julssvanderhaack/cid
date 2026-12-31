@@ -108,11 +108,16 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$v" packaging\windows\cid.iss
           if ($LASTEXITCODE) { exit 1 }
           if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target\release\cid.exe')) -match '(?i)vcruntime140') { throw 'cid.exe necesita vcruntime140.dll' }
-          $p = Start-Process "dist\cid-$v-windows-x86_64-setup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/TASKS=""', "/LOG=$pwd\instalar.log" -Wait -PassThru
+          # A mano (`probar_agentes`), también Codex: lanzado desde el instalador se
+          # quedaba a medias, y con el guion suelto no se ve.
+          $codex = '${{ inputs.probar_agentes }}' -eq 'true'
+          $tareas = if ($codex) { '/TASKS="codex"' } else { '/TASKS=""' }
+          $p = Start-Process "dist\cid-$v-windows-x86_64-setup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', $tareas, "/LOG=$pwd\instalar.log" -Wait -PassThru
           if ($p.ExitCode) { Get-Content instalar.log; exit 1 }
           $dir = "$env:LOCALAPPDATA\Programs\Cid"
           $said = & "$dir\cid.exe" --version | Out-String
           if ($said -notmatch [regex]::Escape($v)) { throw "cid --version: «$said»" }
+          if ($codex -and -not (Test-Path "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe")) { throw 'el instalador no ha dejado Codex' }
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT' -Wait
           Start-Sleep 3
           if (Test-Path "$dir\cid.exe") { throw 'no se ha desinstalado' }

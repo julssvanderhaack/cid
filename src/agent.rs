@@ -58,6 +58,7 @@ pub const CLIS: &[(&str, &str, &str)] = &[
 mod acp;
 mod form;
 pub(crate) mod claude;
+mod clis;
 mod codex;
 
 pub use claude::find_cli;
@@ -451,6 +452,8 @@ pub struct AgentState {
     pub(crate) codex: codex::Codex,
     /// El programa de Claude: si está y con la sesión iniciada (ver `claude.rs`).
     pub(crate) cli: claude::Cli,
+    /// Los programas de todos los agentes, para Ajustes (ver `clis.rs`).
+    clis: clis::Clis,
     /// Lo que Claude propone como mensaje siguiente al acabar el turno: se ve
     /// en gris en la caja vacía, y Tab lo pone.
     pub(crate) next_prompt: Option<String>,
@@ -2247,14 +2250,19 @@ impl App {
     fn start_agent(&mut self, key: &Key, ctx: &egui::Context) -> bool {
         let copilot = self.agent.is_copilot();
         let cur = self.agent.cur.clone();
-        let cli = if self.agent.is_claude() { find_cli(&key.2) } else { find_agent_cli(&cur, &key.2) };
+        let find = || if cur.is_empty() { find_cli(&key.2) } else { find_agent_cli(&cur, &key.2) };
+        // Recién instalado, puede no estar aún en el `PATH` de este Cid.
+        let cli = find().or_else(|| {
+            crate::sys::refresh_path();
+            find()
+        });
         let Some(cli) = cli else {
             let e = match cur.as_str() {
-                COPILOT_ID => tr("No se encuentra GitHub Copilot CLI: instálalo («copilot») o indica el programa en Ajustes → Modelos de IA"),
-                OPENCODE_ID => tr("No se encuentra OpenCode: instálalo («opencode») o indica el programa en Ajustes → Modelos de IA"),
-                ANTIGRAVITY_ID => tr("No se encuentra Antigravity: instálalo («agy») o indica el programa en Ajustes → Modelos de IA"),
-                GEMINI_ID => tr("No se encuentra Gemini CLI: instálalo («gemini») o indica el programa en Ajustes → Modelos de IA"),
-                CODEX_ID => tr("No se encuentra Codex: instálalo («codex») o indica el programa en Ajustes → Modelos de IA"),
+                COPILOT_ID => tr("No se encuentra GitHub Copilot CLI: instálalo o indica el programa en Ajustes → Modelos de IA"),
+                OPENCODE_ID => tr("No se encuentra OpenCode: instálalo o indica el programa en Ajustes → Modelos de IA"),
+                ANTIGRAVITY_ID => tr("No se encuentra Antigravity: instálalo o indica el programa en Ajustes → Modelos de IA"),
+                GEMINI_ID => tr("No se encuentra Gemini CLI: instálalo o indica el programa en Ajustes → Modelos de IA"),
+                CODEX_ID => tr("No se encuentra Codex: instálalo o indica el programa en Ajustes → Modelos de IA"),
                 _ => tr("No se encuentra Claude Code: instálalo con el botón de arriba o indica el programa en Ajustes → Modelos de IA"),
             };
             self.agent.msgs.push(Msg { role: Role::Error, text: e.into_owned(), streaming: false });
@@ -4223,31 +4231,36 @@ impl App {
         if crate::widgets::field(ui, fr, id.with("ai-copilot-cli"), &mut self.settings.copilot_cli, "copilot", lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "GitHub Copilot CLI", ui_font(s * 0.9), t.muted);
+        let own = !self.settings.copilot_cli.trim().is_empty();
+        self.cli_note(ui, pos2(fr.right() + 12.0, fr.center().y), bh, lk, id, COPILOT_ID, "GitHub Copilot CLI", own);
         *y += row_h;
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-opencode-cli"), &mut self.settings.opencode_cli, "opencode", lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "OpenCode", ui_font(s * 0.9), t.muted);
+        let own = !self.settings.opencode_cli.trim().is_empty();
+        self.cli_note(ui, pos2(fr.right() + 12.0, fr.center().y), bh, lk, id, OPENCODE_ID, "OpenCode", own);
         *y += row_h;
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-codex-cli"), &mut self.settings.codex_cli, "codex", lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Codex CLI", ui_font(s * 0.9), t.muted);
+        let own = !self.settings.codex_cli.trim().is_empty();
+        self.cli_note(ui, pos2(fr.right() + 12.0, fr.center().y), bh, lk, id, CODEX_ID, "Codex CLI", own);
         *y += row_h;
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-antigravity-cli"), &mut self.settings.antigravity_cli, "agy", lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Antigravity CLI (Gemini)", ui_font(s * 0.9), t.muted);
+        let own = !self.settings.antigravity_cli.trim().is_empty();
+        self.cli_note(ui, pos2(fr.right() + 12.0, fr.center().y), bh, lk, id, ANTIGRAVITY_ID, "Antigravity CLI (Gemini)", own);
         *y += row_h;
         let fr = Rect::from_min_size(pos2(x_ctl, *y), vec2(300.0, bh));
         if crate::widgets::field(ui, fr, id.with("ai-gemini-cli"), &mut self.settings.gemini_cli, "gemini", lk, false).changed() {
             *changed = true;
         }
-        ui.painter().text(pos2(fr.right() + 12.0, fr.center().y), Align2::LEFT_CENTER, "Gemini CLI", ui_font(s * 0.9), t.muted);
+        let own = !self.settings.gemini_cli.trim().is_empty();
+        self.cli_note(ui, pos2(fr.right() + 12.0, fr.center().y), bh, lk, id, GEMINI_ID, "Gemini CLI", own);
         *y += row_h;
         ui.painter().text(
             pos2(x_label, *y + bh * 0.5),

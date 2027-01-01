@@ -5,6 +5,10 @@ se ha publicado va en «Sin publicar», y de ahí sale la nota de la versión.
 
 ## Sin publicar
 
+- En Hyprland, las ventanas flotantes muestran el botón de maximizar y solo al maximizar pasan a mostrar el de restaurar.
+
+- **Minimizar y maximizar con los botones de Cid ya funciona en Hyprland** (Omarchy), y también el doble clic en la barra: minimizada, la ventana espera en el dock.
+
 ## 0.9.12 · 30 de diciembre de 2026
 
 ### Buscar

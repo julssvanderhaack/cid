@@ -221,6 +221,32 @@ pub fn shell(cmd: &str) -> Command {
     }
 }
 
+/// Hyprland recibe la petición de minimizar de una ventana y la descarta, y la
+/// de maximizar se suele desactivar en su configuración (Omarchy lo hace): hay
+/// que pedírselo por sus órdenes, que actúan sobre la ventana con el foco, la
+/// que se acaba de pulsar. `false` si aquí no se puede: se pide como siempre.
+pub fn hypr_minimize() -> bool {
+    hypr("omarchy-hyprland-window-minimize", &[])
+}
+
+/// Maximiza la ventana o la devuelve a su tamaño (ver `hypr_minimize`).
+pub fn hypr_toggle_maximized() -> bool {
+    // Con la configuración en Lua y, si no, con la de antes.
+    const MAXIMIZE: &str =
+        r#"[ "$(hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })')" = ok ] || hyprctl dispatch fullscreen 1"#;
+    hypr("sh", &["-c", MAXIMIZE])
+}
+
+fn hypr(program: &str, args: &[&str]) -> bool {
+    use std::process::Stdio;
+    // Las pruebas no deben tocar las ventanas del escritorio.
+    if cfg!(test) || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return false;
+    }
+    let child = command(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    child.map(|mut c| std::thread::spawn(move || c.wait())).is_ok()
+}
+
 /// Para un proceso y los que haya lanzado (en Windows `kill` solo para el
 /// primero: `cmd` se iría y `cargo` seguiría).
 pub fn kill_tree(child: &mut Child) {
@@ -998,4 +1024,100 @@ mod tests {
         assert!(cid_alive(std::process::id()));
         assert!(!cid_alive(u32::MAX - 7));
     }
+}
+
+// Hyprland puede anunciar «maximizada» por Wayland incluso en flotante.
+// Cid puede tener varias ventanas. Asociamos cada una a su dirección al recibir
+// el foco. Consultamos el estado al abrir
+// y cuando cambia, fuera del hilo de dibujo.
+pub fn hypr_maximized(address: &mut String, focused: bool, native: bool, repaint: impl Fn() + Send + 'static) -> bool {
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixStream;
+        use std::sync::{Once, RwLock};
+        static START: Once = Once::new();
+        static MAX: RwLock<Vec<HyprWindow>> = RwLock::new(Vec::new());
+        START.call_once(|| {
+            let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE") else { return };
+            let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
+            let dir = std::path::PathBuf::from(runtime).join("hypr").join(sig);
+            std::thread::spawn(move || {
+                let Ok(events) = UnixStream::connect(dir.join(".socket2.sock")) else { return };
+                let update = |value| {
+                    let mut state = MAX.write().unwrap();
+                    if *state != value {
+                        *state = value;
+                        drop(state);
+                        repaint();
+                    }
+                };
+                let refresh = || {
+                    if let Ok(out) = Command::new("hyprctl").args(["-j", "clients"]).output() {
+                        update(hypr_windows(&out.stdout, std::process::id()));
+                    }
+                };
+                refresh();
+                for line in BufReader::new(events).lines().map_while(Result::ok) {
+                    if matches!(line.split_once(">>"), Some(("fullscreen" | "openwindow" | "closewindow" | "changefloatingmode" | "activewindowv2", _))) {
+                        refresh();
+                    }
+                }
+                update(Vec::new());
+            });
+        });
+        return hypr_restore(&MAX.read().unwrap(), address, focused).unwrap_or(native);
+    }
+    let _ = (address, focused, repaint);
+    native
+}
+
+#[cfg(target_os = "linux")]
+#[derive(PartialEq)]
+struct HyprWindow {
+    address: String,
+    focused: bool,
+    maximized: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn hypr_windows(json: &[u8], pid: u32) -> Vec<HyprWindow> {
+    let clients: Vec<serde_json::Value> = serde_json::from_slice(json).unwrap_or_default();
+    clients
+        .iter()
+        .filter(|c| c["pid"] == pid && c["mapped"] != false)
+        .filter_map(|c| {
+            Some(HyprWindow { address: c["address"].as_str()?.to_owned(), focused: c["focusHistoryID"] == 0, maximized: c["fullscreen"].as_u64()? & 1 != 0 })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn hypr_restore(windows: &[HyprWindow], address: &mut String, focused: bool) -> Option<bool> {
+    // Al abrir sin foco aún no conocemos la dirección de la ventana.
+    if let [only] = windows {
+        if focused && only.focused && address.is_empty() {
+            address.clone_from(&only.address);
+        }
+        return Some(only.maximized);
+    }
+    let window = windows.iter().find(|w| w.address == *address).or_else(|| windows.iter().find(|w| focused && w.focused))?;
+    if address.is_empty() {
+        address.clone_from(&window.address);
+    }
+    Some(window.maximized)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn hyprland_maximized() {
+    let json = br#"[{"pid":1,"address":"a","fullscreen":1},{"pid":2,"address":"b","fullscreen":1},
+        {"pid":2,"address":"c","focusHistoryID":0,"floating":true,"fullscreen":0,"fullscreenClient":1}]"#;
+    let windows = hypr_windows(json, 2);
+    assert_eq!(windows.len(), 2);
+    assert_eq!(hypr_restore(&windows[..1], &mut String::new(), false), Some(true));
+    let mut address = String::new();
+    assert_eq!(hypr_restore(&windows, &mut address, true), Some(false));
+    assert_eq!(hypr_restore(&windows, &mut address, false), Some(false));
+    assert_eq!(hypr_restore(&windows, &mut "b".to_owned(), false), Some(true));
 }

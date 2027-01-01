@@ -142,6 +142,7 @@ pub struct App {
     pub tabs: Vec<Modifiers>, // los Tab que egui no debe usar para cambiar de foco
     pub own_keys: bool,       // el teclado es del editor o de la terminal
     visuals_for: String,
+    pub(crate) hypr_address: String,
     title: String,
     pub settings_dirty: bool,
     quitting: bool,
@@ -369,6 +370,7 @@ impl App {
             tabs: vec![],
             own_keys: true,
             visuals_for: String::new(),
+            hypr_address: String::new(),
             title: String::new(),
             settings_dirty: false,
             quitting: false,

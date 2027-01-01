@@ -28,6 +28,18 @@ const DEBUG_TAB: usize = usize::MAX;
 pub const BIG_NOTE: &str =
     "Archivo grande: sin coloreado, plegado, símbolos, marcas de git, corrector, autocompletado del servidor, vista previa ni formato y recorte al guardar";
 
+fn minimize(ctx: &egui::Context) {
+    if !crate::sys::hypr_minimize() {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+}
+
+fn toggle_maximized(ctx: &egui::Context, maximized: bool) {
+    if !crate::sys::hypr_toggle_maximized() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    }
+}
+
 impl App {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -432,7 +444,7 @@ impl App {
         let drag = ui.interact(bar, Id::unique("topbar"), Sense::click_and_drag());
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if drag.double_clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            toggle_maximized(&ctx, maximized);
         } else if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -490,12 +502,14 @@ impl App {
             self.menu = Some(self.logo_menu(pos2(logo.left(), bar.bottom() + 2.0)));
         }
 
-        let pressed = crate::winbtn::window_buttons(ui, bar, style, position, t, maximized);
+        let repaint = ctx.clone();
+        let show_restore = crate::sys::hypr_maximized(&mut self.hypr_address, ctx.input(|i| i.focused), maximized, move || repaint.request_repaint());
+        let pressed = crate::winbtn::window_buttons(ui, bar, style, position, t, show_restore);
         match pressed {
             // Con más ventanas abiertas cierra solo esta; si no, es salir.
             Some(crate::winbtn::Btn::Close) => self.actions.push(Action::CloseWindow),
-            Some(crate::winbtn::Btn::Maximize) => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
-            Some(crate::winbtn::Btn::Minimize) => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            Some(crate::winbtn::Btn::Maximize) => toggle_maximized(&ctx, maximized),
+            Some(crate::winbtn::Btn::Minimize) => minimize(&ctx),
             None => {}
         }
         // Junto al logo: Edición, guardar, deshacer y rehacer, y la vista.
